@@ -81,7 +81,13 @@ record EmitCtx {
     // quadratic in the runtime map), plus the one-level guard.
     chain_values: {str: str},
     chain_types: {str: str},
-    chain_level: bool
+    chain_level: bool,
+    // Per-function growable-string candidates (name ->
+    // owner id) and whether the body contains try, both
+    // set by the scan in stmt-mark-var.gw before emitting
+    // a function or the toplevel.
+    grow_strs: {str: str},
+    fn_has_try: bool
 }
 
 // A fresh context sharing every registry of the base; callers
@@ -120,7 +126,9 @@ fn clone_ctx(base: EmitCtx) -> EmitCtx {
         default_nodes: base.default_nodes,
         chain_values: base.chain_values,
         chain_types: base.chain_types,
-        chain_level: base.chain_level}
+        chain_level: base.chain_level,
+        grow_strs: base.grow_strs,
+        fn_has_try: base.fn_has_try}
 }
 
 fn fresh_fn_ctx(base: EmitCtx, scope: str) -> EmitCtx {
@@ -138,6 +146,8 @@ fn fresh_fn_ctx(base: EmitCtx, scope: str) -> EmitCtx {
     ctx.finally_scopes = empty_scopes
     ctx.finally_loop_depths = empty_loops
     ctx.loop_depths = empty_depths
+    ctx.grow_strs = {}
+    ctx.fn_has_try = false
     ctx.ret_type = "void"
     for name in boxed_names_for(base.info, scope) {
         ctx.boxed[name] = true

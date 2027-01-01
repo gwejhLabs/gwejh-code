@@ -52,7 +52,8 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
             let body = emit_block(node.kids[1], ctx)
             out = "{ long long " + start_tmp + " = " + start +
                 "; long long " + end_tmp + " = " + end_expr +
-                "; for (volatile long long " + cname + " = " +
+                "; for (" + (ctx.fn_has_try ? "volatile " : "") +
+                "long long " + cname + " = " +
                 start_tmp + "; " + cname + " < " + end_tmp + "; " +
                 cname + "++) {\n" + body + "} }\n"
         }
@@ -121,6 +122,8 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
     let name = fn_name_of(node)
     let lambda = is_lambda_name(name)
     let ctx = fresh_fn_ctx(base, name)
+    ctx.fn_has_try = body_has_try(node.kids)
+    ctx.grow_strs = grow_str_candidates(node.kids, ctx)
     ctx.subst = subst
     let mono = ctx.mono
     let param_names: [str] = []
@@ -325,17 +328,23 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
 // arr_Nama) without sort/min/max: native menolak sort record.
 fn arr_helpers(sfx: str, arr: str, elem: str) -> str {
     let out = ""
+    // Append/concat go through gw_grow_reserve: in place
+    // when this value is the buffer tip with spare
+    // capacity, else a doubling copy (see the registry
+    // comment in stmt-c-header.gw). The source array is
+    // never changed observably: an older alias has a
+    // shorter len than the tip and always copies.
     out = out + "static __attribute__((unused)) " + arr + " gw_append_" + sfx + "(" + arr +
         " a, " + elem + " v) { " + arr + " r; r.len = a.len + 1; " +
-        "r.data = malloc(sizeof(" + elem + ") * (size_t)r.len); " +
-        "for (long long i = 0; i < a.len; i++) r.data[i] = a.data[i]; " +
+        "r.data = (" + elem + " *)gw_grow_reserve(a.data, a.len, r.len, " +
+        "(long long)sizeof(" + elem + "), r.len); " +
         "r.data[a.len] = v; return r; }\n"
     out = out + "static __attribute__((unused)) " + arr + " gw_arr_concat_" + sfx + "(" + arr +
         " a, " + arr + " b) { " + arr + " r; r.len = a.len + b.len; " +
-        "r.data = r.len ? malloc(sizeof(" + elem + ") * (size_t)r.len) " +
-        ": NULL; for (long long i = 0; i < a.len; i++) " +
-        "r.data[i] = a.data[i]; for (long long i = 0; i < b.len; i++) " +
-        "r.data[a.len + i] = b.data[i]; return r; }\n"
+        "r.data = (" + elem + " *)gw_grow_reserve(a.data, a.len, r.len, " +
+        "(long long)sizeof(" + elem + "), r.len); " +
+        "memmove(r.data + a.len, b.data, sizeof(" + elem +
+        ") * (size_t)b.len); return r; }\n"
     out = out + "static __attribute__((unused)) " + arr + " gw_slice_" + sfx + "(" + arr +
         " a, long long lo, long long hi) { if (lo < 0 || hi < lo || " +
         "hi > a.len) { fprintf(stderr, \"R003 slice out of bounds\\n\"); " +

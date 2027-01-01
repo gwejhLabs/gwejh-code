@@ -81,6 +81,314 @@ fn exc_boxed_type(ty: str, ctx: EmitCtx) -> bool {
     return is_record_type(ty, ctx) || is_object_type(ty, ctx)
 }
 
+
+// ---- Growable owned strings ----
+// A bare str value is a char pointer with no per-value
+// length, so gw_concat must copy: extending a buffer in
+// place would change what every older alias of the same
+// pointer reads. The one sound exception is a variable
+// the emitter can prove has no other alias in its
+// function: every occurrence is either the concat-assign
+// itself (x = x + rhs, x += rhs) or a read that consumes
+// the value without retaining the pointer (operand,
+// whitelisted read-only builtin, discarded result). Such
+// a variable gets an owner id and its concat-assigns go
+// through gw_concat_owned, which extends its registered
+// buffer in place with doubling capacity; the first
+// assign (or one after the variable was rebound to a
+// foreign string) copies into a fresh owned buffer, so
+// an alias created outside the function is never
+// touched. The scan is name-based and conservative:
+// shadowing, capture (boxed), storing, passing to a
+// user function, returning/throwing the bare value from
+// a function with try (finally could extend it after
+// the value is staged), or any unclassified occurrence
+// disqualifies the name, and the plain copying concat
+// is emitted instead.
+
+fn grow_contains_var(node: Node, name: str) -> bool {
+    if node.kind == "var" && node_rest(node) == name {
+        return true
+    }
+    for kid in node.kids {
+        if grow_contains_var(kid, name) { return true }
+    }
+    return false
+}
+
+fn body_has_try(nodes: [Node]) -> bool {
+    for node in nodes {
+        if node.kind == "try" || body_has_try(node.kids) {
+            return true
+        }
+    }
+    return false
+}
+
+// Read-only builtins that consume a str argument without
+// retaining its pointer; the result is always a fresh
+// value or a scalar. A user function shadowing the name
+// disqualifies it (fn_rets holds every user function).
+fn grow_readonly_call(name: str, ctx: EmitCtx) -> bool {
+    if map_has(ctx.fn_rets, name) { return false }
+    return list_has(["print", "len", "contains",
+        "starts_with", "ends_with", "substr", "upper",
+        "lower", "trim", "trim_start", "trim_end", "split",
+        "replace", "index_of", "last_index_of", "repeat",
+        "pad_start", "pad_end", "int", "float", "bool",
+        "format", "join", "regex_match", "regex_find",
+        "regex_find_all", "regex_split", "regex_replace",
+        "regex_valid", "write_file", "append_file",
+        "assert", "assert_eq", "bytes", "json_stringify"],
+        name)
+}
+
+fn grow_readonly_method(name: str) -> bool {
+    return list_has(["upper", "lower", "trim", "contains",
+        "starts_with", "ends_with", "split", "replace",
+        "len", "index_of", "last_index_of", "repeat",
+        "pad_start", "pad_end"], name)
+}
+
+// Every occurrence of name in this expression is a
+// consumed read. allow_bare says a bare occurrence in
+// this position is itself consumed (operand, discarded)
+// rather than stored as a value (let init, container
+// element, stored assignment), where it would alias.
+fn grow_safe_expr(node: Node, name: str, ctx: EmitCtx,
+    allow_bare: bool) -> bool {
+    if !grow_contains_var(node, name) { return true }
+    if node.kind == "var" { return allow_bare }
+    if node.kind == "binary" || node.kind == "unary" ||
+        node.kind == "index" || node.kind == "slice" ||
+        node.kind == "template" {
+        for kid in node.kids {
+            if !grow_safe_expr(kid, name, ctx, true) {
+                return false
+            }
+        }
+        return true
+    }
+    if node.kind == "call" {
+        if !grow_readonly_call(node_rest(node), ctx) {
+            return false
+        }
+        for kid in node.kids {
+            if !grow_safe_expr(kid, name, ctx, true) {
+                return false
+            }
+        }
+        return true
+    }
+    if node.kind == "method" || node.kind == "opt-method" {
+        if !grow_readonly_method(node_rest(node)) {
+            return false
+        }
+        for kid in node.kids {
+            if !grow_safe_expr(kid, name, ctx, true) {
+                return false
+            }
+        }
+        return true
+    }
+    if node.kind == "choose" && len(node.kids) == 3 {
+        return grow_safe_expr(node.kids[0], name, ctx, true) &&
+            grow_safe_expr(node.kids[1], name, ctx,
+                allow_bare) &&
+            grow_safe_expr(node.kids[2], name, ctx, allow_bare)
+    }
+    if node.kind == "array" || node.kind == "tuple" ||
+        node.kind == "map" || node.kind == "record-lit" ||
+        node.kind == "some" || node.kind == "ok" ||
+        node.kind == "err" || node.kind == "spread" {
+        for kid in node.kids {
+            if !grow_safe_expr(kid, name, ctx, false) {
+                return false
+            }
+        }
+        return true
+    }
+    return false
+}
+
+// The right-hand parts of a concat-assign value
+// x + a + b (left spine), or an empty list when the
+// value is not that pattern for name.
+fn grow_concat_parts(node: Node, name: str) -> [Node] {
+    let parts: [Node] = []
+    if node.kind != "binary" || node_rest(node) != "+" ||
+        len(node.kids) != 2 {
+        return parts
+    }
+    let left = node.kids[0]
+    if left.kind == "var" && node_rest(left) == name {
+        return append(parts, node.kids[1])
+    }
+    let inner = grow_concat_parts(left, name)
+    if len(inner) == 0 { return parts }
+    return append(inner, node.kids[1])
+}
+
+fn grow_safe_node(node: Node, name: str, ctx: EmitCtx) -> bool {
+    if node.kind == "assign" && len(node.kids) == 2 {
+        let target = node.kids[0]
+        let value = node.kids[1]
+        if target.kind == "var" && node_rest(target) == name {
+            if node_rest(node) == "+" {
+                return grow_safe_expr(value, name, ctx, true)
+            }
+            if node_rest(node) != "" { return false }
+            let parts = grow_concat_parts(value, name)
+            if len(parts) > 0 {
+                for part in parts {
+                    if !grow_safe_expr(part, name, ctx, true) {
+                        return false
+                    }
+                }
+                return true
+            }
+            return grow_safe_expr(value, name, ctx, false)
+        }
+        if grow_contains_var(target, name) { return false }
+        return grow_safe_expr(value, name, ctx, false)
+    }
+    if node.kind == "let" {
+        return grow_safe_expr(node.kids[0], name, ctx, false)
+    }
+    if node.kind == "let-pattern" {
+        let names = split(node_rest(node), " ")
+        if list_has(names, name) { return false }
+        return grow_safe_expr(node.kids[0], name, ctx, false)
+    }
+    if node.kind == "return" || node.kind == "throw" {
+        if len(node.kids) == 0 { return true }
+        return grow_safe_expr(node.kids[0], name, ctx,
+            !ctx.fn_has_try)
+    }
+    if node.kind == "expr" {
+        return grow_safe_expr(node.kids[0], name, ctx, true)
+    }
+    if node.kind == "if" || node.kind == "while" {
+        if !grow_safe_expr(node.kids[0], name, ctx, true) {
+            return false
+        }
+        for i in range(1, len(node.kids)) {
+            if !grow_safe_node(node.kids[i], name, ctx) {
+                return false
+            }
+        }
+        return true
+    }
+    if node.kind == "for" || node.kind == "for-pair" {
+        if list_has(split(node_rest(node), " "), name) {
+            return false
+        }
+        if !grow_safe_expr(node.kids[0], name, ctx, true) {
+            return false
+        }
+        for i in range(1, len(node.kids)) {
+            if !grow_safe_node(node.kids[i], name, ctx) {
+                return false
+            }
+        }
+        return true
+    }
+    if node.kind == "if-let" || node.kind == "if-ok" {
+        if node_rest(node) == name { return false }
+        if !grow_safe_expr(node.kids[0], name, ctx, false) {
+            return false
+        }
+        for i in range(1, len(node.kids)) {
+            if !grow_safe_node(node.kids[i], name, ctx) {
+                return false
+            }
+        }
+        return true
+    }
+    if node.kind == "match" {
+        if !grow_safe_expr(node.kids[0], name, ctx, true) {
+            return false
+        }
+        for i in range(1, len(node.kids)) {
+            if !grow_safe_node(node.kids[i], name, ctx) {
+                return false
+            }
+        }
+        return true
+    }
+    if node.kind == "case" {
+        if len(node.kids) > 0 &&
+            grow_contains_var(node.kids[0], name) {
+            return false
+        }
+        for i in range(1, len(node.kids)) {
+            if !grow_safe_node(node.kids[i], name, ctx) {
+                return false
+            }
+        }
+        return true
+    }
+    if node.kind == "catch" {
+        let bound = split(node_rest(node), " ")
+        if len(bound) > 0 && bound[0] == name { return false }
+    }
+    if node.kind == "body" || node.kind == "then" ||
+        node.kind == "else" || node.kind == "finally" ||
+        node.kind == "catch" || node.kind == "try" ||
+        node.kind == "provide" || node.kind == "toplevel" {
+        for kid in node.kids {
+            if !grow_safe_node(kid, name, ctx) { return false }
+        }
+        return true
+    }
+    if node.kind == "break" || node.kind == "continue" {
+        return true
+    }
+    return !grow_contains_var(node, name)
+}
+
+fn grow_collect_names(node: Node, names: [str]) -> [str] {
+    if node.kind == "assign" && len(node.kids) == 2 &&
+        node.kids[0].kind == "var" {
+        let name = node_rest(node.kids[0])
+        let hit = node_rest(node) == "+" ||
+            (node_rest(node) == "" &&
+                len(grow_concat_parts(node.kids[1], name)) > 0)
+        if hit && !list_has(names, name) {
+            names = append(names, name)
+        }
+    }
+    for kid in node.kids {
+        names = grow_collect_names(kid, names)
+    }
+    return names
+}
+
+fn grow_str_candidates(nodes: [Node],
+    ctx: EmitCtx) -> {str: str} {
+    let out: {str: str} = {}
+    let names: [str] = []
+    for node in nodes {
+        names = grow_collect_names(node, names)
+    }
+    for name in names {
+        if map_has(ctx.boxed, name) && ctx.boxed[name] {
+            continue
+        }
+        let safe = true
+        for node in nodes {
+            if !grow_safe_node(node, name, ctx) {
+                safe = false
+            }
+        }
+        if safe {
+            ctx.counter["n"] = ctx.counter["n"] + 1
+            out[name] = str(ctx.counter["n"])
+        }
+    }
+    return out
+}
+
 fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
     if node.kind == "provide" {
         // Effect provision is checker-enforced; emit the block
@@ -271,11 +579,22 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
             if op == "+" && kind == "str" && vt == "str" {
                 let emitted_s = emit_expr(value, ctx)
                 let pre_s = lval.prefix
-                if contains_call(value) {
+                let tname = node.kids[0].kind == "var" ?
+                    node_rest(node.kids[0]) : ""
+                if contains_call(value) ||
+                    (tname != "" &&
+                        grow_contains_var(value, tname)) {
                     let vtmp = fresh(ctx, "v")
                     pre_s = pre_s + decl_of(kind, vtmp, ctx) + " = " +
                         emitted_s + ";\n"
                     emitted_s = vtmp
+                }
+                if tname != "" &&
+                    map_has(ctx.grow_strs, tname) {
+                    return pre_s + target +
+                        " = gw_concat_owned(" + target + ", " +
+                        emitted_s + ", " +
+                        ctx.grow_strs[tname] + "LL);\n"
                 }
                 return pre_s + target + " = gw_concat(" + target +
                     ", " + emitted_s + ");\n"
@@ -326,6 +645,31 @@ fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
         if !kind_fits(kind, value, ctx) {
             return emit_fail("assign to " + target + ": " + kind +
                 " needs value " + kind)
+        }
+        // Owned builder: x = x + a + b extends the proven
+        // alias-free buffer in place, part by part in
+        // evaluation order (see grow_str_candidates).
+        if kind == "str" && node.kids[0].kind == "var" &&
+            map_has(ctx.grow_strs, node_rest(node.kids[0])) {
+            let tname = node_rest(node.kids[0])
+            let parts = grow_concat_parts(value, tname)
+            if len(parts) > 0 {
+                let out = lval.prefix
+                for part in parts {
+                    let emitted_p = emit_expr(part, ctx)
+                    if contains_call(part) ||
+                        grow_contains_var(part, tname) {
+                        let vtmp = fresh(ctx, "v")
+                        out = out + decl_of(kind, vtmp, ctx) +
+                            " = " + emitted_p + ";\n"
+                        emitted_p = vtmp
+                    }
+                    out = out + target + " = gw_concat_owned(" +
+                        target + ", " + emitted_p + ", " +
+                        ctx.grow_strs[tname] + "LL);\n"
+                }
+                return out
+            }
         }
         return lval.prefix + target + " = " +
             emit_expr_want(value, ctx, kind) + ";\n"

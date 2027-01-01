@@ -14,8 +14,7 @@ fn c_header_json(ctx: EmitCtx) -> str {
         "};\n" +
         "static __attribute__((unused)) GwArrJson gw_append_json(GwArrJson a, GwJson *v) {\n" +
         "    GwArrJson r; r.len = a.len + 1; r.bare = a.bare;\n" +
-        "    r.data = malloc(sizeof(GwJson *) * (size_t)r.len);\n" +
-        "    for (long long i = 0; i < a.len; i++) r.data[i] = a.data[i];\n" +
+        "    r.data = (GwJson **)gw_grow_reserve(a.data, a.len, r.len, (long long)sizeof(GwJson *), r.len);\n" +
         "    r.data[a.len] = v; return r;\n" +
         "}\n" +
         "static __attribute__((unused)) GwJson *gw_json_new(long long kind) {\n" +
@@ -407,9 +406,8 @@ fn c_header_json(ctx: EmitCtx) -> str {
     out = out +
         "static __attribute__((unused)) GwArrJson gw_arr_concat_json(GwArrJson a, GwArrJson b) {\n" +
         "    GwArrJson r; r.len = a.len + b.len; r.bare = a.bare;\n" +
-        "    r.data = r.len ? malloc(sizeof(GwJson *) * (size_t)r.len) : NULL;\n" +
-        "    for (long long i = 0; i < a.len; i++) r.data[i] = a.data[i];\n" +
-        "    for (long long i = 0; i < b.len; i++) r.data[a.len + i] = b.data[i];\n" +
+        "    r.data = (GwJson **)gw_grow_reserve(a.data, a.len, r.len, (long long)sizeof(GwJson *), r.len);\n" +
+        "    memmove(r.data + a.len, b.data, sizeof(GwJson *) * (size_t)b.len);\n" +
         "    return r;\n}\n" +
         "static __attribute__((unused)) GwArrJson gw_slice_json(GwArrJson a, long long lo, long long hi) {\n" +
         "    if (lo < 0 || hi < lo || hi > a.len) {\n" +

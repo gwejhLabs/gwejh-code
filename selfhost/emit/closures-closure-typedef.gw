@@ -191,18 +191,16 @@ fn fn_array_helpers(ty: str, ctx: EmitCtx) -> str {
     out = out + "static __attribute__((unused)) " + arr +
         " gw_append_" + sfx + "(" + arr + " a, " + elem_c +
         " v) { " + arr + " r; r.len = a.len + 1; " +
-        "r.data = malloc(sizeof(" + elem_c +
-        ") * (size_t)r.len); " +
-        "for (long long i = 0; i < a.len; i++) r.data[i] = a.data[i]; " +
+        "r.data = (" + elem_c + " *)gw_grow_reserve(a.data, a.len, r.len, " +
+        "(long long)sizeof(" + elem_c + "), r.len); " +
         "r.data[a.len] = v; return r; }\n"
     out = out + "static __attribute__((unused)) " + arr +
         " gw_arr_concat_" + sfx + "(" + arr + " a, " + arr +
         " b) { " + arr + " r; r.len = a.len + b.len; " +
-        "r.data = r.len ? malloc(sizeof(" + elem_c +
-        ") * (size_t)r.len) : NULL; " +
-        "for (long long i = 0; i < a.len; i++) r.data[i] = a.data[i]; " +
-        "for (long long i = 0; i < b.len; i++) " +
-        "r.data[a.len + i] = b.data[i]; return r; }\n"
+        "r.data = (" + elem_c + " *)gw_grow_reserve(a.data, a.len, r.len, " +
+        "(long long)sizeof(" + elem_c + "), r.len); " +
+        "memmove(r.data + a.len, b.data, sizeof(" + elem_c +
+        ") * (size_t)b.len); return r; }\n"
     out = out + "static __attribute__((unused)) " + arr +
         " gw_slice_" + sfx + "(" + arr +
         " a, long long lo, long long hi) { if (lo < 0 || hi < lo || " +
@@ -575,11 +573,20 @@ fn declare_var(ctx: EmitCtx, name: str, kind: str) -> str {
     return cname
 }
 
-// Variable user volatile: nilainya can berubah between setjmp
-// and longjmp then dibaca in catch/finally; without volatile C
-// menganggapnya tak tentu after longjmp.
+// Variable user volatile only in a function containing
+// try: nilainya can berubah between setjmp and longjmp
+// then dibaca in catch/finally; without volatile C
+// menganggapnya tak tentu after longjmp. A function with
+// no try never reads a local after a longjmp into its own
+// frame (a throw through it discards the frame), so plain
+// declarations there keep values in registers instead of
+// forcing a stack load/store per use.
 fn user_decl(ty: str, cname: str, ctx: EmitCtx) -> str {
     let decl = c_type(ty, ctx)
+    if !ctx.fn_has_try {
+        return decl + (substr(decl, len(decl) - 1, len(decl)) == "*" ?
+            "" : " ") + cname
+    }
     if substr(decl, len(decl) - 1, len(decl)) == "*" {
         return decl + " volatile " + cname
     }

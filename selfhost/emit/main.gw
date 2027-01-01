@@ -203,7 +203,8 @@ fn emit_program(entry_path: str) -> str {
         method_sigs: {}, method_has_body: {}, method_required: {},
         fn_required: {}, decl_order: [], method_order: [],
         default_keys: [], default_nodes: [],
-        chain_values: {}, chain_types: {}, chain_level: false}
+        chain_values: {}, chain_types: {}, chain_level: false,
+        grow_strs: {}, fn_has_try: false}
     mono.plain = ctx.records
     // Enums first, so signatures can name them; a declared enum
     // name becomes the internal enum:Name type everywhere.
@@ -848,6 +849,9 @@ fn emit_program(entry_path: str) -> str {
             c_fn_name(name), ""))
     }
     let top_ctx = fresh_fn_ctx(ctx, "__toplevel")
+    top_ctx.fn_has_try = body_has_try(loader.toplevel)
+    top_ctx.grow_strs = grow_str_candidates(loader.toplevel,
+        top_ctx)
     let main_body: [str] = []
     for stmt in loader.toplevel {
         main_body = append(main_body, emit_stmt(stmt, top_ctx))

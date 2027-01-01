@@ -612,6 +612,10 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     // match native exactly. Invalid pattern/flags/replacement
     // behave like native: match false, find/find_all empty,
     // split [text], replace the original text, valid [error].
+    // Like native, the last compiled pattern is cached in a
+    // one-entry refcounted cache (search takes a const prog,
+    // so it is shareable across threads), and find/find_all/
+    // split fill preallocated rows instead of appending.
     out = out + gw_regex_core_c()
     out = out +
         "static __attribute__((unused)) gw_emit_re_prog *gw_regex_compile_dyn(const char *pat, const char *flags) {\n" +
@@ -620,66 +624,130 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "        gw_str_byte_len(flags), &prog, NULL, 0) != GW_EMIT_RE_OK)\n" +
         "        return NULL;\n" +
         "    return prog;\n}\n" +
+        "typedef struct { gw_emit_re_prog *prog; int refs; int cached; } GwRegexEntry;\n" +
+        "static pthread_mutex_t gw_regex_cache_mu = PTHREAD_MUTEX_INITIALIZER;\n" +
+        "static GwRegexEntry *gw_regex_cached = NULL;\n" +
+        "static char *gw_regex_cached_pat = NULL;\n" +
+        "static long long gw_regex_cached_pat_len = 0;\n" +
+        "static char *gw_regex_cached_flags = NULL;\n" +
+        "static long long gw_regex_cached_flags_len = 0;\n" +
+        "static GwRegexEntry *gw_regex_acquire(const char *pat, const char *flags) {\n" +
+        "    long long plen = gw_str_byte_len(pat);\n" +
+        "    long long flen = gw_str_byte_len(flags);\n" +
+        "    pthread_mutex_lock(&gw_regex_cache_mu);\n" +
+        "    if (gw_regex_cached && gw_regex_cached_pat_len == plen &&\n" +
+        "        gw_regex_cached_flags_len == flen &&\n" +
+        "        memcmp(gw_regex_cached_pat, pat, (size_t)plen) == 0 &&\n" +
+        "        memcmp(gw_regex_cached_flags, flags, (size_t)flen) == 0) {\n" +
+        "        gw_regex_cached->refs++;\n" +
+        "        GwRegexEntry *entry = gw_regex_cached;\n" +
+        "        pthread_mutex_unlock(&gw_regex_cache_mu);\n" +
+        "        return entry;\n" +
+        "    }\n" +
+        "    pthread_mutex_unlock(&gw_regex_cache_mu);\n" +
+        "    gw_emit_re_prog *prog = gw_regex_compile_dyn(pat, flags);\n" +
+        "    if (!prog) return NULL;\n" +
+        "    GwRegexEntry *entry = malloc(sizeof(GwRegexEntry));\n" +
+        "    char *pat_copy = malloc((size_t)plen + 1);\n" +
+        "    char *flags_copy = malloc((size_t)flen + 1);\n" +
+        "    memcpy(pat_copy, pat, (size_t)plen); pat_copy[plen] = 0;\n" +
+        "    memcpy(flags_copy, flags, (size_t)flen); flags_copy[flen] = 0;\n" +
+        "    entry->prog = prog; entry->refs = 1; entry->cached = 1;\n" +
+        "    pthread_mutex_lock(&gw_regex_cache_mu);\n" +
+        "    if (gw_regex_cached) {\n" +
+        "        gw_regex_cached->cached = 0;\n" +
+        "        if (gw_regex_cached->refs == 0) {\n" +
+        "            gw_emit_re_free(gw_regex_cached->prog);\n" +
+        "            free(gw_regex_cached);\n" +
+        "        }\n" +
+        "    }\n" +
+        "    free(gw_regex_cached_pat); free(gw_regex_cached_flags);\n" +
+        "    gw_regex_cached = entry;\n" +
+        "    gw_regex_cached_pat = pat_copy;\n" +
+        "    gw_regex_cached_pat_len = plen;\n" +
+        "    gw_regex_cached_flags = flags_copy;\n" +
+        "    gw_regex_cached_flags_len = flen;\n" +
+        "    pthread_mutex_unlock(&gw_regex_cache_mu);\n" +
+        "    return entry;\n}\n" +
+        "static void gw_regex_release(GwRegexEntry *entry) {\n" +
+        "    if (!entry) return;\n" +
+        "    pthread_mutex_lock(&gw_regex_cache_mu);\n" +
+        "    entry->refs--;\n" +
+        "    int dead = entry->refs == 0 && !entry->cached;\n" +
+        "    pthread_mutex_unlock(&gw_regex_cache_mu);\n" +
+        "    if (dead) { gw_emit_re_free(entry->prog); free(entry); }\n}\n" +
         "static __attribute__((unused)) const char *gw_regex_span_dyn(const char *text, gw_emit_re_span span) {\n" +
         "    if (span.start < 0) return \"\";\n" +
         "    return gw_dup_range(text + span.start, (size_t)(span.end - span.start));\n}\n" +
         "static __attribute__((unused)) int gw_regex_match(const char *pat, const char *text, const char *flags) {\n" +
-        "    gw_emit_re_prog *prog = gw_regex_compile_dyn(pat, flags);\n" +
-        "    if (!prog) return 0;\n" +
+        "    GwRegexEntry *entry = gw_regex_acquire(pat, flags);\n" +
+        "    if (!entry) return 0;\n" +
+        "    gw_emit_re_prog *prog = entry->prog;\n" +
         "    gw_emit_re_span *spans = malloc(sizeof(gw_emit_re_span) * (size_t)(gw_emit_re_ngroups(prog) + 1));\n" +
         "    int rc = gw_emit_re_search(prog, text, gw_str_byte_len(text), 0, spans, NULL, 0);\n" +
-        "    free(spans); gw_emit_re_free(prog);\n" +
+        "    free(spans); gw_regex_release(entry);\n" +
         "    return rc == 1;\n}\n" +
         "static __attribute__((unused)) GwArrS gw_regex_find(const char *pat, const char *text, const char *flags) {\n" +
         "    GwArrS row; row.data = NULL; row.len = 0;\n" +
-        "    gw_emit_re_prog *prog = gw_regex_compile_dyn(pat, flags);\n" +
-        "    if (!prog) return row;\n" +
+        "    GwRegexEntry *entry = gw_regex_acquire(pat, flags);\n" +
+        "    if (!entry) return row;\n" +
+        "    gw_emit_re_prog *prog = entry->prog;\n" +
         "    int groups = gw_emit_re_ngroups(prog);\n" +
         "    gw_emit_re_span *spans = malloc(sizeof(gw_emit_re_span) * (size_t)(groups + 1));\n" +
         "    if (gw_emit_re_search(prog, text, gw_str_byte_len(text), 0, spans, NULL, 0) == 1) {\n" +
+        "        row.len = groups + 1;\n" +
+        "        row.data = malloc(sizeof(const char *) * (size_t)row.len);\n" +
         "        for (int i = 0; i <= groups; i++)\n" +
-        "            row = gw_append_s(row, gw_regex_span_dyn(text, spans[i]));\n" +
+        "            row.data[i] = gw_regex_span_dyn(text, spans[i]);\n" +
         "    }\n" +
-        "    free(spans); gw_emit_re_free(prog);\n" +
+        "    free(spans); gw_regex_release(entry);\n" +
         "    return row;\n}\n" +
         "static __attribute__((unused)) GwArr__91_91str_93_93 gw_regex_find_all(const char *pat, const char *text, const char *flags) {\n" +
         "    GwArr__91_91str_93_93 rows; rows.data = NULL; rows.len = 0;\n" +
-        "    gw_emit_re_prog *prog = gw_regex_compile_dyn(pat, flags);\n" +
-        "    if (!prog) return rows;\n" +
+        "    GwRegexEntry *entry = gw_regex_acquire(pat, flags);\n" +
+        "    if (!entry) return rows;\n" +
+        "    gw_emit_re_prog *prog = entry->prog;\n" +
         "    gw_emit_re_matches matches;\n" +
         "    if (gw_emit_re_find_all(prog, text, gw_str_byte_len(text), &matches, NULL, 0) == GW_EMIT_RE_OK) {\n" +
         "        int stride = matches.ngroups + 1;\n" +
+        "        rows.len = matches.count;\n" +
+        "        rows.data = matches.count ? malloc(sizeof(GwArrS) * (size_t)matches.count) : NULL;\n" +
         "        for (long i = 0; i < matches.count; i++) {\n" +
-        "            GwArrS row; row.data = NULL; row.len = 0;\n" +
+        "            GwArrS row; row.len = stride;\n" +
+        "            row.data = malloc(sizeof(const char *) * (size_t)stride);\n" +
         "            for (int g = 0; g < stride; g++)\n" +
-        "                row = gw_append_s(row, gw_regex_span_dyn(text, matches.spans[i * stride + g]));\n" +
-        "            rows = gw_append__91_91str_93_93(rows, row);\n" +
+        "                row.data[g] = gw_regex_span_dyn(text, matches.spans[i * stride + g]);\n" +
+        "            rows.data[i] = row;\n" +
         "        }\n" +
         "        gw_emit_re_matches_free(&matches);\n" +
         "    }\n" +
-        "    gw_emit_re_free(prog);\n" +
+        "    gw_regex_release(entry);\n" +
         "    return rows;\n}\n" +
         "static __attribute__((unused)) GwArrS gw_regex_split(const char *pat, const char *text, const char *flags) {\n" +
         "    GwArrS parts; parts.data = NULL; parts.len = 0;\n" +
-        "    gw_emit_re_prog *prog = gw_regex_compile_dyn(pat, flags);\n" +
-        "    if (!prog) return gw_append_s(parts, text);\n" +
+        "    GwRegexEntry *entry = gw_regex_acquire(pat, flags);\n" +
+        "    if (!entry) return gw_append_s(parts, text);\n" +
+        "    gw_emit_re_prog *prog = entry->prog;\n" +
         "    gw_emit_re_spans spans;\n" +
         "    if (gw_emit_re_split(prog, text, gw_str_byte_len(text), &spans, NULL, 0) != GW_EMIT_RE_OK) {\n" +
-        "        gw_emit_re_free(prog);\n" +
+        "        gw_regex_release(entry);\n" +
         "        return gw_append_s(parts, text);\n" +
         "    }\n" +
+        "    parts.len = spans.count;\n" +
+        "    parts.data = spans.count ? malloc(sizeof(const char *) * (size_t)spans.count) : NULL;\n" +
         "    for (long i = 0; i < spans.count; i++)\n" +
-        "        parts = gw_append_s(parts, gw_regex_span_dyn(text, spans.spans[i]));\n" +
+        "        parts.data[i] = gw_regex_span_dyn(text, spans.spans[i]);\n" +
         "    gw_emit_re_spans_free(&spans);\n" +
-        "    gw_emit_re_free(prog);\n" +
+        "    gw_regex_release(entry);\n" +
         "    return parts;\n}\n" +
         "static __attribute__((unused)) const char *gw_regex_replace(const char *pat, const char *text, const char *repl, const char *flags) {\n" +
-        "    gw_emit_re_prog *prog = gw_regex_compile_dyn(pat, flags);\n" +
-        "    if (!prog) return text;\n" +
+        "    GwRegexEntry *entry = gw_regex_acquire(pat, flags);\n" +
+        "    if (!entry) return text;\n" +
+        "    gw_emit_re_prog *prog = entry->prog;\n" +
         "    char *buf = NULL; long len = 0;\n" +
         "    int rc = gw_emit_re_replace(prog, text, gw_str_byte_len(text), repl,\n" +
         "        gw_str_byte_len(repl), &buf, &len, NULL, 0);\n" +
-        "    gw_emit_re_free(prog);\n" +
+        "    gw_regex_release(entry);\n" +
         "    if (rc != GW_EMIT_RE_OK) return text;\n" +
         "    return gw_str_finish(buf, len);\n}\n" +
         "static __attribute__((unused)) GwArrS gw_regex_valid(const char *pat, const char *flags) {\n" +

@@ -1,0 +1,82 @@
+// Growable append/concat: extending a buffer in place must
+// never change an older alias. Arrays/bytes carry their own
+// len, so the tip check copies for a shorter alias; a bare
+// str has no per-value len, so only a variable proven
+// alias-free in its function extends in place, and a
+// variable with a live alias keeps copying.
+fn build(n: int) -> str {
+    let out = ""
+    for i in range(n) { out = out + "ab" + str(i % 10) }
+    return out
+}
+
+fn build_plus(n: int) -> str {
+    let out = ""
+    for i in range(n) { out += "xyz" }
+    return out
+}
+
+fn aliased(n: int) -> str {
+    let out = ""
+    let keep = out
+    for i in range(n) { out = out + "q" }
+    print(len(keep), keep == "")
+    return out
+}
+
+let xs: [int] = []
+for i in range(2000) { xs = append(xs, i) }
+let ys = append(xs, 9000)
+let zs = append(xs, 7000)
+print(len(xs), xs[1999], len(ys), ys[2000], len(zs), zs[2000])
+let base = [1, 2, 3]
+let grown = base + [4, 5]
+let grown2 = base + [9]
+print(base, grown, grown2)
+let words: [str] = []
+for i in range(500) { words = append(words, "w" + str(i)) }
+print(len(words), words[0], words[499])
+let nested: [[int]] = []
+for i in range(200) { nested = append(nested, [i, i + 1]) }
+print(len(nested), nested[199])
+let raw = bytes("")
+for i in range(1000) { raw = append(raw, 65) }
+print(len(raw), raw[0], raw[999])
+let s = build(1000)
+print(len(s), s[0:6])
+let s2 = build_plus(1000)
+print(len(s2), s2[0:6])
+let s3 = aliased(1000)
+print(len(s3))
+let a = "x"
+let b = a + "y"
+print(a, b)
+let text = ""
+for i in range(300) { text = text + "abc123 def456 " }
+let total = 0
+for hit in regex_find_all("[a-z]+[0-9]+", text) {
+    total += len(hit[0])
+}
+print(len(text), total)
+let doc = json_array()
+for i in range(500) { json_push(doc, json_int(i)) }
+print(len(json_stringify(doc)))
+let acc = 0
+try {
+    for i in range(10) {
+        acc = acc + i
+        if i == 5 { throw "stop" }
+    }
+} catch (e) {
+    print("caught", e, acc)
+} finally {
+    print("finally", acc)
+}
+let fib_a = 0
+let fib_b = 1
+for i in range(20) {
+    let next = fib_a + fib_b
+    fib_a = fib_b
+    fib_b = next
+}
+print(fib_a)

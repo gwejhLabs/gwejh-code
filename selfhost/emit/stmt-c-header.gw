@@ -496,11 +496,139 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    if (len && memchr(out, 0, (size_t)len))\n" +
         "        return gw_str_register(out, len);\n" +
         "    return out;\n}\n"
+    // Growable-buffer registry: array/bytes data and owned
+    // string buffers carry spare capacity past their length,
+    // recorded here by buffer pointer (the array struct and
+    // the bare str pointer have no cap field to hold it).
+    // tip is the length of the newest value sharing the
+    // buffer: append/concat may extend in place only when
+    // the incoming length equals tip, so an older alias
+    // (shorter len, same data) always copies and keeps its
+    // own elements, and two appends from one base cannot
+    // overwrite each other. Capacity doubles, so a builder
+    // loop is amortized linear instead of copy-per-append
+    // quadratic. Entries are GC roots through the table, so
+    // a registered buffer is never freed under its entry;
+    // to bound that pinning the table is cleared whole
+    // once 32768 buffers are registered (live builders
+    // then copy once and re-register, dead buffers become
+    // collectable again). A mutex guards the table once
+    // spawn/extern/foreign threads may exist, with the
+    // same single-thread fast path the GC allocator uses
+    // before that. owner is nonzero only
+    // for a string buffer the emitter proved has no other
+    // alias (see grow_str_candidates): a bare str has no
+    // per-value length, so extending it in place is sound
+    // only for that one owned variable.
+    out = out + "typedef struct { void *ptr; long long cap; long long tip; long long owner; } GwGrow;\n" +
+        "static GwGrow *volatile gw_grows = NULL;\n" +
+        "static size_t gw_grows_cap = 0;\n" +
+        "static size_t gw_grows_used = 0;\n" +
+        "static pthread_mutex_t gw_grows_mu = PTHREAD_MUTEX_INITIALIZER;\n" +
+        "static int gw_grow_single(void) {\n" +
+        "    return !gw_gc_spawn_seen && !gw_gc_extern_seen &&\n" +
+        "        !gw_gc_foreign_active && gw_gc_is_main();\n}\n" +
+        "static void gw_grow_lock(int single) {\n" +
+        "    if (!single) pthread_mutex_lock(&gw_grows_mu);\n}\n" +
+        "static void gw_grow_unlock(int single) {\n" +
+        "    if (!single) pthread_mutex_unlock(&gw_grows_mu);\n}\n" +
+        "static size_t gw_grow_hash(void *ptr, size_t mask) {\n" +
+        "    return (size_t)(((uintptr_t)ptr >> 4) * (uintptr_t)0x9e3779b97f4a7c15ULL >> 32) & mask;\n" +
+        "}\n" +
+        "static long long gw_grow_find_locked(void *ptr) {\n" +
+        "    if (!gw_grows || !ptr) return -1;\n" +
+        "    size_t mask = gw_grows_cap - 1;\n" +
+        "    size_t i = gw_grow_hash(ptr, mask);\n" +
+        "    while (gw_grows[i].ptr) {\n" +
+        "        if (gw_grows[i].ptr == ptr) return (long long)i;\n" +
+        "        i = (i + 1) & mask;\n" +
+        "    }\n" +
+        "    return -1;\n}\n" +
+        "static void gw_grow_put_locked(void *ptr, long long cap, long long tip, long long owner) {\n" +
+        "    if (gw_grow_find_locked(ptr) < 0 && gw_grows_used >= 32768) {\n" +
+        "        memset(gw_grows, 0, gw_grows_cap * sizeof(GwGrow));\n" +
+        "        gw_grows_used = 0;\n" +
+        "    }\n" +
+        "    if (gw_grows_used * 2 >= gw_grows_cap) {\n" +
+        "        size_t cap2 = gw_grows_cap ? gw_grows_cap * 2 : 1024;\n" +
+        "        GwGrow *next = calloc(cap2, sizeof(GwGrow));\n" +
+        "        for (size_t i = 0; i < gw_grows_cap; i++) {\n" +
+        "            if (!gw_grows[i].ptr) continue;\n" +
+        "            size_t j = gw_grow_hash(gw_grows[i].ptr, cap2 - 1);\n" +
+        "            while (next[j].ptr) j = (j + 1) & (cap2 - 1);\n" +
+        "            next[j] = gw_grows[i];\n" +
+        "        }\n" +
+        "        free(gw_grows); gw_grows = next; gw_grows_cap = cap2;\n" +
+        "    }\n" +
+        "    size_t mask = gw_grows_cap - 1;\n" +
+        "    size_t i = gw_grow_hash(ptr, mask);\n" +
+        "    while (gw_grows[i].ptr && gw_grows[i].ptr != ptr) i = (i + 1) & mask;\n" +
+        "    if (!gw_grows[i].ptr) gw_grows_used++;\n" +
+        "    gw_grows[i].ptr = ptr; gw_grows[i].cap = cap;\n" +
+        "    gw_grows[i].tip = tip; gw_grows[i].owner = owner;\n}\n" +
+        "static __attribute__((unused)) void *gw_grow_reserve(void *ptr, long long len, long long need, long long elem, long long new_tip) {\n" +
+        "    int single = gw_grow_single();\n" +
+        "    gw_grow_lock(single);\n" +
+        "    long long at = gw_grow_find_locked(ptr);\n" +
+        "    if (at >= 0 && gw_grows[at].tip == len && gw_grows[at].cap >= need) {\n" +
+        "        gw_grows[at].tip = new_tip;\n" +
+        "        gw_grow_unlock(single);\n" +
+        "        return ptr;\n" +
+        "    }\n" +
+        "    long long cap = len > 8 ? len : 8;\n" +
+        "    while (cap < need) {\n" +
+        "        if (cap > 4611686018427387903LL) { cap = need; break; }\n" +
+        "        cap *= 2;\n" +
+        "    }\n" +
+        "    void *fresh = malloc((size_t)cap * (size_t)elem);\n" +
+        "    if (ptr && len > 0) memcpy(fresh, ptr, (size_t)len * (size_t)elem);\n" +
+        "    gw_grow_put_locked(fresh, cap, new_tip, 0);\n" +
+        "    gw_grow_unlock(single);\n" +
+        "    return fresh;\n}\n"
+    // Plain concat still copies (a bare str alias must keep
+    // its own bytes), but it no longer scans the whole
+    // result for a NUL: a NUL-bearing operand is always in
+    // the length registry, so registering the result when
+    // either side is registered preserves the invariant.
     out = out + "static __attribute__((unused)) const char *gw_concat(const char *a, const char *b) {\n" +
         "    long long la = gw_str_byte_len(a), lb = gw_str_byte_len(b);\n" +
         "    char *out = (char *)malloc((size_t)(la + lb) + 1);\n" +
         "    memcpy(out, a, (size_t)la); memcpy(out + la, b, (size_t)lb);\n" +
-        "    return gw_str_finish(out, la + lb);\n}\n"
+        "    out[la + lb] = 0;\n" +
+        "    if (gw_str_registered_len(a) >= 0 || gw_str_registered_len(b) >= 0)\n" +
+        "        return gw_str_register(out, la + lb);\n" +
+        "    return out;\n}\n" +
+        "static __attribute__((unused)) const char *gw_concat_owned(const char *a, const char *b, long long owner) {\n" +
+        "    long long lb = gw_str_byte_len(b);\n" +
+        "    int reg = gw_str_registered_len(a) >= 0 || gw_str_registered_len(b) >= 0;\n" +
+        "    int single = gw_grow_single();\n" +
+        "    gw_grow_lock(single);\n" +
+        "    long long at = gw_grow_find_locked((void *)a);\n" +
+        "    if (at >= 0 && gw_grows[at].owner == owner) {\n" +
+        "        long long la = gw_grows[at].tip;\n" +
+        "        if (gw_grows[at].cap >= la + lb + 1) {\n" +
+        "            gw_grows[at].tip = la + lb;\n" +
+        "            gw_grow_unlock(single);\n" +
+        "            char *out = (char *)a;\n" +
+        "            memmove(out + la, b, (size_t)lb); out[la + lb] = 0;\n" +
+        "            return reg ? gw_str_register(out, la + lb) : out;\n" +
+        "        }\n" +
+        "    }\n" +
+        "    gw_grow_unlock(single);\n" +
+        "    long long la = gw_str_byte_len(a);\n" +
+        "    long long cap = la > 8 ? la : 8;\n" +
+        "    while (cap < la + lb + 1) {\n" +
+        "        if (cap > 4611686018427387903LL) { cap = la + lb + 1; break; }\n" +
+        "        cap *= 2;\n" +
+        "    }\n" +
+        "    char *out = (char *)malloc((size_t)cap);\n" +
+        "    memcpy(out, a, (size_t)la); memmove(out + la, b, (size_t)lb);\n" +
+        "    out[la + lb] = 0;\n" +
+        "    single = gw_grow_single();\n" +
+        "    gw_grow_lock(single);\n" +
+        "    gw_grow_put_locked(out, cap, la + lb, owner);\n" +
+        "    gw_grow_unlock(single);\n" +
+        "    return reg ? gw_str_register(out, la + lb) : out;\n}\n"
     // Raw pointer builtins, mirroring the native runtime: alloc
     // zero-fills, reads and writes memcpy at a byte offset, and
     // str_ptr/ptr_str copy across the NUL-terminated boundary.
@@ -543,14 +671,12 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    return gw_bytes_lit(s, gw_str_byte_len(s));\n}\n"
     out = out + "static __attribute__((unused)) GwBytes gw_bytes_append(GwBytes a, long long v) {\n" +
         "    GwBytes r; r.len = a.len + 1;\n" +
-        "    r.data = (unsigned char *)malloc((size_t)r.len);\n" +
-        "    memcpy(r.data, a.data, (size_t)a.len);\n" +
+        "    r.data = (unsigned char *)gw_grow_reserve(a.data, a.len, r.len, 1, r.len);\n" +
         "    r.data[a.len] = (unsigned char)(v & 0xff); return r;\n}\n"
     out = out + "static __attribute__((unused)) GwBytes gw_bytes_concat(GwBytes a, GwBytes b) {\n" +
         "    GwBytes r; r.len = a.len + b.len;\n" +
-        "    r.data = (unsigned char *)malloc(r.len ? (size_t)r.len : 1);\n" +
-        "    memcpy(r.data, a.data, (size_t)a.len);\n" +
-        "    memcpy(r.data + a.len, b.data, (size_t)b.len); return r;\n}\n"
+        "    r.data = (unsigned char *)gw_grow_reserve(a.data, a.len, r.len, 1, r.len);\n" +
+        "    memmove(r.data + a.len, b.data, (size_t)b.len); return r;\n}\n"
     out = out + "static __attribute__((unused)) long long gw_bytes_at(GwBytes a, long long i) {\n" +
         "    if (i < 0 || i >= a.len) {\n" +
         "        fprintf(stderr, \"index out of bounds\\n\"); exit(1); }\n" +
