@@ -518,6 +518,7 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
     let sep = substr(decl, len(decl) - 1, len(decl)) == "*" ? "" : " "
     out = out + "static __attribute__((unused)) " + decl + sep +
         "gw_extern_" + name + "(" + wrapper_sig + ") {\n" +
+        "    gw_sandbox_require_process();\n" +
         "    gw_gc_note_extern();\n"
     let has_callback = false
     for ty in param_types {

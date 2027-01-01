@@ -152,7 +152,13 @@ A program is either top-level statements or a `fn main()`. Semicolons are
 optional. `gw check` never runs your code; on failure it prints one
 diagnostic such as `main.gw:2:11 E205 unknown variable 'missing_var'`, or
 structured JSON with `gw check --json`. Note that `gw run` and `gw eval`
-execute the code you give them — they are not a sandbox.
+execute the code you give them — they are not a sandbox unless you
+ask for one: `gwc run --allow=fs,net,env,process file.gw` (or
+`--allow=none`) grants only the listed runtime capabilities and
+refuses the rest fail-closed (`R012`) before the operation starts.
+It is a capability gate on the language builtins, not OS
+isolation: a granted `process` capability (subprocesses, FFI
+externs, raw `ptr_*` memory) is full trust.
 
 ## Features
 

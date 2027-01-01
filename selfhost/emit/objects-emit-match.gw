@@ -382,7 +382,8 @@ fn emit_checked_call(node: Node, ctx: EmitCtx, callee: str) -> str {
     let pins: [str] = []
     let has_callback = false
     if variadic {
-        prefix = "gw_gc_note_extern(); "
+        prefix = "gw_sandbox_require_process(); " +
+            "gw_gc_note_extern(); "
         for i in range(len(wants)) {
             if is_fn_type(wants[i]) { has_callback = true }
         }

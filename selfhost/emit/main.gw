@@ -1019,7 +1019,8 @@ debug_lines: bool) -> str {
         "gw_main_state = gw_exc_state(); " +
         "gw_main_tid = pthread_self(); gw_main_ready = 1;\n" +
         "GwExcState *_gw_st = gw_main_state; (void)_gw_st;\n" +
-        "gw_argc = _gw_argc; gw_argv = _gw_argv;\n",
+        "gw_argc = _gw_argc; gw_argv = _gw_argv;\n" +
+        "gw_sandbox_init();\n",
         join(main_body, ""), "return 0;\n}\n"], "")
     collect_declared_types(ctx, record_names, loader.records)
     // Embedded-runtime marker: the first line names the runtime

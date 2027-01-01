@@ -157,7 +157,13 @@ Titik koma opsional. `gw check` tidak menjalankan kode; kalau salah, ia
 mencetak satu diagnostik seperti
 `main.gw:2:11 E205 unknown variable 'belum_ada'`, atau JSON terstruktur
 dengan `gw check --json`. Perlu diingat: `gw run` dan `gw eval`
-menjalankan kode yang diberikan — keduanya bukan sandbox.
+menjalankan kode yang diberikan — keduanya bukan sandbox kecuali
+diminta: `gwc run --allow=fs,net,env,process file.gw` (atau
+`--allow=none`) hanya memberi kapabilitas runtime yang disebut
+dan menolak sisanya secara fail-closed (`R012`) sebelum operasi
+dimulai. Ini gerbang kapabilitas pada builtin bahasa, bukan
+isolasi OS: kapabilitas `process` yang diberikan (subproses,
+extern FFI, memori mentah `ptr_*`) berarti kepercayaan penuh.
 
 ## Fitur
 

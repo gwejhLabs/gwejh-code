@@ -26,7 +26,65 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "#elif defined(_WIN32)\n" +
         "#ifndef WIN32_LEAN_AND_MEAN\n#define WIN32_LEAN_AND_MEAN\n#endif\n" +
         "#include <windows.h>\n#endif\n" +
-        "#ifndef MSG_NOSIGNAL\n#define MSG_NOSIGNAL 0\n#endif\n"
+        "#ifndef MSG_NOSIGNAL\n#define MSG_NOSIGNAL 0\n#endif\n" +
+        "/* Capability sandbox (gw run --allow=fs,net,env,process):\n" +
+        "   gwc passes the granted set to the program it runs in\n" +
+        "   GW_SANDBOX_ALLOW; unset means unrestricted (a plain\n" +
+        "   build/run), set -- even empty -- means only the listed\n" +
+        "   capabilities may be used, everything else is refused\n" +
+        "   fail-closed with R012 before the operation starts. The\n" +
+        "   mask is parsed once, in main before user code (and\n" +
+        "   lazily on first use), so env_set or a later environment\n" +
+        "   change cannot widen it. fs covers the file builtins,\n" +
+        "   net the tcp and https_request builtins, env the\n" +
+        "   environment builtins (env/env_get/env_has/cwd/home_dir/\n" +
+        "   temp_dir; args and exit stay available), and process\n" +
+        "   run_cmd/run_cmd_input, extern (FFI) calls, and the raw\n" +
+        "   ptr_* memory builtins, because native code can do\n" +
+        "   anything. This is a runtime capability gate on the\n" +
+        "   language builtins, not OS isolation: a granted process\n" +
+        "   capability is full trust, and io/clock/random are not\n" +
+        "   governed by these four names. */\n" +
+        "static int gw_sandbox_mask = -1;\n" +
+        "static int gw_sandbox_ready = 0;\n" +
+        "static __attribute__((unused)) void gw_sandbox_init(void) {\n" +
+        "    if (gw_sandbox_ready) return;\n" +
+        "    gw_sandbox_ready = 1;\n" +
+        "    const char *spec = getenv(\"GW_SANDBOX_ALLOW\");\n" +
+        "    if (!spec) return;\n" +
+        "    gw_sandbox_mask = 0;\n" +
+        "    if (!*spec) return;\n" +
+        "    const char *at = spec;\n" +
+        "    for (;;) {\n" +
+        "        const char *comma = strchr(at, ',');\n" +
+        "        size_t len = comma ? (size_t)(comma - at) : strlen(at);\n" +
+        "        int bit = 0;\n" +
+        "        if (len == 2 && strncmp(at, \"fs\", 2) == 0) bit = 1;\n" +
+        "        else if (len == 3 && strncmp(at, \"net\", 3) == 0) bit = 2;\n" +
+        "        else if (len == 3 && strncmp(at, \"env\", 3) == 0) bit = 4;\n" +
+        "        else if (len == 7 && strncmp(at, \"process\", 7) == 0) bit = 8;\n" +
+        "        if (!bit || (gw_sandbox_mask & bit)) {\n" +
+        "            fprintf(stderr, \"R012 sandbox: invalid GW_SANDBOX_ALLOW '%s'; use a comma list of fs,net,env,process\\n\", spec);\n" +
+        "            exit(1);\n" +
+        "        }\n" +
+        "        gw_sandbox_mask |= bit;\n" +
+        "        if (!comma) break;\n" +
+        "        at = comma + 1;\n" +
+        "    }\n" +
+        "}\n" +
+        "static __attribute__((unused)) void gw_sandbox_require(int bit, const char *name) {\n" +
+        "    gw_sandbox_init();\n" +
+        "    if (gw_sandbox_mask >= 0 && !(gw_sandbox_mask & bit)) {\n" +
+        "        fprintf(stderr, \"R012 sandbox: %s capability not allowed; grant it with gw run --allow=%s\\n\", name, name);\n" +
+        "        fflush(stderr);\n" +
+        "        exit(1);\n" +
+        "    }\n" +
+        "}\n" +
+        "static __attribute__((unused)) void gw_sandbox_require_fs(void) { gw_sandbox_require(1, \"fs\"); }\n" +
+        "static __attribute__((unused)) void gw_sandbox_require_net(void) { gw_sandbox_require(2, \"net\"); }\n" +
+        "static __attribute__((unused)) void gw_sandbox_require_env(void) { gw_sandbox_require(4, \"env\"); }\n" +
+        "static __attribute__((unused)) void gw_sandbox_require_process(void) { gw_sandbox_require(8, \"process\"); }\n" +
+        ""
     // The native runtime-error line: gw_file is the entry
     // file basename (the native gc_file) and a location is
     // a packed line:column pair (line << 32 | column, see
@@ -805,26 +863,26 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
     // Raw pointer builtins, mirroring the native runtime: alloc
     // zero-fills, reads and writes memcpy at a byte offset, and
     // str_ptr/ptr_str copy across the NUL-terminated boundary.
-    out = out + "static __attribute__((unused)) void *gw_ptr_alloc(long long bytes) {\n" +
+    out = out + "static __attribute__((unused)) void *gw_ptr_alloc(long long bytes) {\n    gw_sandbox_require_process();\n" +
         "    void *p = calloc(1, bytes > 0 ? (size_t)bytes : 1);\n" +
         "    if (!p) gw_fail(0, \"R004 out of memory\");\n" +
         "    return p;\n}\n"
     out = out + "static __attribute__((unused)) void gw_ptr_free(void *p) { free(p); }\n"
-    out = out + "static __attribute__((unused)) long long gw_ptr_read_int(void *p, long long off) {\n" +
+    out = out + "static __attribute__((unused)) long long gw_ptr_read_int(void *p, long long off) {\n    gw_sandbox_require_process();\n" +
         "    long long v; memcpy(&v, (char *)p + off, sizeof(v)); return v;\n}\n"
-    out = out + "static __attribute__((unused)) void gw_ptr_write_int(void *p, long long off, long long v) {\n" +
+    out = out + "static __attribute__((unused)) void gw_ptr_write_int(void *p, long long off, long long v) {\n    gw_sandbox_require_process();\n" +
         "    memcpy((char *)p + off, &v, sizeof(v));\n}\n"
-    out = out + "static __attribute__((unused)) long long gw_ptr_read_byte(void *p, long long off) {\n" +
+    out = out + "static __attribute__((unused)) long long gw_ptr_read_byte(void *p, long long off) {\n    gw_sandbox_require_process();\n" +
         "    return ((unsigned char *)p)[off];\n}\n"
-    out = out + "static __attribute__((unused)) void gw_ptr_write_byte(void *p, long long off, long long v) {\n" +
+    out = out + "static __attribute__((unused)) void gw_ptr_write_byte(void *p, long long off, long long v) {\n    gw_sandbox_require_process();\n" +
         "    ((unsigned char *)p)[off] = (unsigned char)v;\n}\n"
-    out = out + "static __attribute__((unused)) void *gw_ptr_read_ptr(void *p, long long off) {\n" +
+    out = out + "static __attribute__((unused)) void *gw_ptr_read_ptr(void *p, long long off) {\n    gw_sandbox_require_process();\n" +
         "    void *v; memcpy(&v, (char *)p + off, sizeof(v)); return v;\n}\n"
-    out = out + "static __attribute__((unused)) void gw_ptr_write_ptr(void *p, long long off, void *v) {\n" +
+    out = out + "static __attribute__((unused)) void gw_ptr_write_ptr(void *p, long long off, void *v) {\n    gw_sandbox_require_process();\n" +
         "    memcpy((char *)p + off, &v, sizeof(v));\n}\n"
-    out = out + "static __attribute__((unused)) double gw_ptr_read_float(void *p, long long off) {\n" +
+    out = out + "static __attribute__((unused)) double gw_ptr_read_float(void *p, long long off) {\n    gw_sandbox_require_process();\n" +
         "    double v; memcpy(&v, (char *)p + off, sizeof(v)); return v;\n}\n"
-    out = out + "static __attribute__((unused)) void gw_ptr_write_float(void *p, long long off, double v) {\n" +
+    out = out + "static __attribute__((unused)) void gw_ptr_write_float(void *p, long long off, double v) {\n    gw_sandbox_require_process();\n" +
         "    memcpy((char *)p + off, &v, sizeof(v));\n}\n"
     // Same format as the native runtime: "ptr:%p". The null
     // spelling follows the linked libc (glibc ptr:(nil), musl

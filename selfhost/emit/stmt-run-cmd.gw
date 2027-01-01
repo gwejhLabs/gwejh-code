@@ -71,6 +71,7 @@ fn run_cmd_helpers() -> str {
     out = out + "static __attribute__((unused)) GwRunResult " +
         "gw_run_cmd(GwArrS argv, const char *stdin_data,\n" +
         "    long long timeout_ms, long long max_output) {\n" +
+        "    gw_sandbox_require_process();\n" +
         "    GwRunResult result;\n" +
         "    result.f0 = -2; result.f1 = \"\"; result.f2 = \"\";\n" +
         "    if (argv.len < 1 || argv.len > 256) {\n" +
@@ -243,9 +244,11 @@ fn run_cmd_helpers() -> str {
     // build output; both report success as bool, like native.
     out = out + "static __attribute__((unused)) int " +
         "gw_delete_file(const char *path) {\n" +
+        "    gw_sandbox_require_fs();\n" +
         "    return unlink(path) == 0;\n}\n"
     out = out + "static __attribute__((unused)) int " +
         "gw_rename_file(const char *from, const char *to) {\n" +
+        "    gw_sandbox_require_fs();\n" +
         "    return rename(from, to) == 0;\n}\n"
     // Non-overlapping occurrences, empty needle counts 0,
     // matching the native byte-oriented count_substr.

@@ -52,6 +52,7 @@
 //             silent on success, as in gw, except that a
 //             payload build still says so -- see below)
 //   gwc run [--no-check] [--static] [--strict-effects]
+//             [--allow=fs,net,env,process]
 //             file.gw [-- program-args...]
 //             ('-' reads the program from stdin for both;
 //             build from stdin needs an output, as in gw)
@@ -76,6 +77,21 @@
 // does not; --strict-effects (build/run/test/eval, as in
 // gw) always runs the checker in strict mode, so it wins
 // over --no-check rather than being silently dropped.
+// run --allow=fs,net,env,process (repeatable, comma lists
+// accumulate; --allow=none grants nothing) is the runtime
+// capability sandbox: the granted set is handed to the
+// program in GW_SANDBOX_ALLOW and the emitted runtime
+// refuses every ungranted capability fail-closed (R012)
+// before the operation starts -- fs the file builtins, net
+// tcp_*/https_request, env the environment builtins, and
+// process run_cmd, extern (FFI) calls, and the raw ptr_*
+// memory builtins. Without --allow the program is
+// unrestricted, as before. An unknown, empty, or combined
+// --allow value is E_CLI before anything is checked or
+// built, and --allow on build is unexpected, so a grant can
+// never be silently dropped. gwc clears an inherited
+// GW_SANDBOX_ALLOW at startup: the marker sandboxes the
+// program gwc runs, never the compiler itself.
 // The generic instantiation convergence check is the one
 // exception --no-check cannot skip: emit, emit-wasm/wasm,
 // and --no-check build/run still refuse a recursively
@@ -293,12 +309,55 @@ import "wasm/std-extra.gw"
 import "wasm/import.gw"
 import "wasm/main.gw"
 
+// One --allow value folded into the granted set. Anything
+// but a comma list of fs/net/env/process (or none alone)
+// is E_CLI: a typo must refuse the run, never widen or
+// silently drop the grant.
+fn gwc_allow_add(granted: [str], spec: str) -> [str] {
+    if spec == "" {
+        gwc_cli_error("--allow needs a value "
+            + "(fs,net,env,process or none)")
+    }
+    if spec == "none" {
+        if len(granted) > 0 {
+            gwc_cli_error("--allow=none cannot be combined "
+                + "with granted capabilities")
+        }
+        return granted
+    }
+    for part in split(spec, ",") {
+        if part == "none" {
+            gwc_cli_error("--allow=none cannot be combined "
+                + "with granted capabilities")
+        }
+        if !(part in ["fs", "net", "env", "process"]) {
+            gwc_cli_error("unknown capability '" + part
+                + "' in --allow; supported: fs, net, env, "
+                + "process, none")
+        }
+        if !(part in granted) {
+            granted = append(granted, part)
+        }
+    }
+    return granted
+}
+
+// The granted set in canonical order, "" for none: the
+// GW_SANDBOX_ALLOW value the emitted runtime parses.
+fn gwc_allow_canonical(granted: [str]) -> str {
+    let out: [str] = []
+    for cap in ["fs", "net", "env", "process"] {
+        if cap in granted { out = append(out, cap) }
+    }
+    return join(out, ",")
+}
+
 fn gwc_usage() -> str {
     return "usage: gwc <check|emit|emit-c|emit-wasm|wasm|ast|lex"
     + "|signatures|fuzz> file.gw\n"
     + "       gwc check file.gw [--json] [--lib] [--strict-effects]\n"
     + "       gwc build [--no-check] [--release] [-g] [--static] [--target aarch64] [--strict-effects] file.gw [-o output | output]\n"
-    + "       gwc run [--no-check] [--static] [--strict-effects] file.gw [-- program-args...]\n"
+    + "       gwc run [--no-check] [--static] [--strict-effects] [--allow=fs,net,env,process] file.gw [-- program-args...]\n"
     + "       gwc test file.gw [--strict-effects] [-- program-args...]\n"
     + "       gwc eval 'snippet' [--strict-effects] [-- program-args...]\n"
     + "       gwc fmt file.gw [--check] | gwc pkg ... | gwc lsp\n"
@@ -316,7 +375,7 @@ fn gwc_usage() -> str {
     + "  signatures  print function signatures as JSON lines\n"
     + "  fuzz   deterministic parse mutations, count parsed/rejected\n"
     + "  build  check, emit, then payload/cc, silent on success (payload builds say so; -O2, --release -O3+gc+strip, -g DWARF debug -O0 unstripped, --static, --target aarch64; no -o: file name without extension)\n"
-    + "  run    check, emit, payload/cc, then execute the program\n"
+    + "  run    check, emit, payload/cc, then execute the program (--allow=fs,net,env,process|none sandboxes it: ungranted capabilities are refused, R012)\n"
     + "  test   run a test file, print ok FILE on success\n"
     + "  eval   run a snippet, print its last value\n"
     + "  fmt    format a file in place (or --check)\n"
@@ -398,6 +457,13 @@ fn gwc_payload_valid(dir: str) -> bool {
 // directory, so it finds no companion; $GW_GWC_PAYLOAD
 // still names one explicitly.
 extern fn getpid() -> int
+// The sandbox grant reaches the run child through the
+// environment (see gwc_run_code); there is no env_set
+// builtin in the emit subset, so setenv/unsetenv are
+// externs like getpid above.
+extern fn setenv(name: str, value: str,
+    overwrite: int) -> int
+extern fn unsetenv(name: str) -> int
 
 fn gwc_exe_payload() -> str {
     let exe = gwc_self_exe()
@@ -3020,7 +3086,8 @@ have_target: bool, strict: bool, debug: bool) -> void {
 // or emit refusal still exits the process directly with
 // that stage's message, before anything runs.
 fn gwc_run_code(src: str, prog_args: [str], do_check: bool,
-static_link: bool, strict: bool) -> int {
+static_link: bool, strict: bool, allow: str,
+have_allow: bool) -> int {
     let c_path = src + ".gw-run.c"
     let bin_path = src + ".gw-run-bin"
     if exists(c_path) || exists(bin_path) {
@@ -3051,7 +3118,21 @@ static_link: bool, strict: bool) -> int {
         gwc_env_positive("GW_DRIVER_TIMEOUT_MS", 120000))
     let max_output = gwc_env_positive("GW_DRIVER_MAX_OUTPUT",
         67108864)
+    // The sandbox grant, set only around the child exec:
+    // the emitted runtime parses GW_SANDBOX_ALLOW once in
+    // main and refuses ungranted capabilities (R012). If
+    // the grant cannot be set, refuse to run at all rather
+    // than run unsandboxed.
+    if have_allow
+        && setenv("GW_SANDBOX_ALLOW", allow, 1) != 0 {
+        delete_file(bin_path)
+        gwc_write_err("error: gwc run: cannot set the "
+            + "sandbox capability environment; refusing "
+            + "to run unsandboxed\n")
+        return 1
+    }
     let result = run_cmd(argv, timeout_ms, max_output)
+    if have_allow { unsetenv("GW_SANDBOX_ALLOW") }
     delete_file(bin_path)
     if result[0] == -1 {
         gwc_write_err("error: gwc run: program '" + src
@@ -3067,9 +3148,10 @@ static_link: bool, strict: bool) -> int {
 }
 
 fn gwc_run(src: str, prog_args: [str], do_check: bool,
-static_link: bool, strict: bool) -> void {
+static_link: bool, strict: bool, allow: str,
+have_allow: bool) -> void {
     exit(gwc_run_code(src, prog_args, do_check,
-        static_link, strict))
+        static_link, strict, allow, have_allow))
 }
 
 // gwc run - [-- program-args...]: the program comes
@@ -3081,7 +3163,8 @@ static_link: bool, strict: bool) -> void {
 // emitter refuses; stdout, stderr, and the exit code
 // are forwarded exactly.
 fn gwc_run_stdin(prog_args: [str], do_check: bool,
-static_link: bool, strict: bool) -> void {
+static_link: bool, strict: bool, allow: str,
+have_allow: bool) -> void {
     let path = gwc_temp_source("<stdin>",
         gwc_read_stdin_text())
     let sub_argv = [gwc_self_exe(), "run"]
@@ -3093,6 +3176,10 @@ static_link: bool, strict: bool) -> void {
     }
     if strict {
         sub_argv = append(sub_argv, "--strict-effects")
+    }
+    if have_allow {
+        sub_argv = append(sub_argv,
+            "--allow=" + (allow == "" ? "none" : allow))
     }
     sub_argv = append(sub_argv, path)
     sub_argv = append(sub_argv, "--")
@@ -3168,6 +3255,10 @@ debug: bool) -> void {
 }
 
 fn main() {
+    // An inherited sandbox marker never sandboxes the
+    // compiler itself; --allow sets it again, only around
+    // the program being run (see gwc_run_code).
+    unsetenv("GW_SANDBOX_ALLOW")
     let argv = args()
     if len(argv) == 0 {
         write_str(gwc_usage())
@@ -3285,6 +3376,8 @@ fn main() {
         let positional_out = ""
         let have_positional = false
         let prog_args: [str] = []
+        let granted: [str] = []
+        let have_allow = false
         let i = 1
         while i < len(argv) {
             let arg = argv[i]
@@ -3295,6 +3388,19 @@ fn main() {
                     i += 1
                 }
                 break
+            } else if !is_build
+                && starts_with(arg, "--allow=") {
+                granted = gwc_allow_add(granted,
+                    substr(arg, 8, len(arg)))
+                have_allow = true
+            } else if !is_build && arg == "--allow" {
+                if i + 1 >= len(argv) {
+                    gwc_cli_error("--allow needs a value "
+                        + "(fs,net,env,process or none)")
+                }
+                granted = gwc_allow_add(granted, argv[i + 1])
+                have_allow = true
+                i += 1
             } else if arg == "--no-check" && !have_no_check {
                 do_check = false
                 have_no_check = true
@@ -3369,10 +3475,12 @@ fn main() {
             }
         } else if input == "-" {
             gwc_run_stdin(prog_args, do_check, static_link,
-                strict)
+                strict, gwc_allow_canonical(granted),
+                have_allow)
         } else {
             gwc_run(input, prog_args, do_check,
-                static_link, strict)
+                static_link, strict,
+                gwc_allow_canonical(granted), have_allow)
         }
         return
     }

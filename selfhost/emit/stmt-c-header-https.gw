@@ -35,6 +35,7 @@ fn c_header_https() -> str {
         "static GwRes gw_https_request(const char *method, const char *url,\n" +
         "        const char *headers, const char *body,\n" +
         "        long long timeout_ms, long long max_bytes) {\n" +
+        "    gw_sandbox_require_net();\n" +
         "#ifdef _WIN32\n" +
         "    (void)method; (void)url; (void)headers; (void)body;\n" +
         "    (void)timeout_ms; (void)max_bytes;\n" +

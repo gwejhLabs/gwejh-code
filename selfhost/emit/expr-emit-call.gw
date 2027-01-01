@@ -542,8 +542,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         if node_type(node.kids[0], ctx) != "str" {
             return emit_fail("env_has needs str")
         }
-        return "(getenv(" +
-            emit_expr_want(node.kids[0], ctx, "str") + ") != NULL)"
+        return "gw_env_has(" +
+            emit_expr_want(node.kids[0], ctx, "str") + ")"
     }
     if name == "duration_str" {
         need_args(name, node, 1)
@@ -1267,7 +1267,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         }
         let arg = emit_expr(node.kids[0], ctx)
         return name == "ptr_alloc" ? "gw_ptr_alloc(" + arg + ")" :
-            "((void *)(long long)(" + arg + "))"
+            "({ gw_sandbox_require_process(); " +
+            "((void *)(long long)(" + arg + ")); })"
     }
     if name == "ptr_free" || name == "ptr_to_int" ||
         name == "ptr_is_null" || name == "ptr_str" {
@@ -1281,7 +1282,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             return "((long long)(" + arg + "))"
         }
         if name == "ptr_is_null" { return "(" + arg + " == 0)" }
-        return "({ const char *_gw_s = (const char *)(" + arg +
+        return "({ gw_sandbox_require_process(); " +
+            "const char *_gw_s = (const char *)(" + arg +
             "); _gw_s == NULL ? \"\" : gw_concat(_gw_s, \"\"); })"
     }
     if name == "str_ptr" {
