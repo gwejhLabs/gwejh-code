@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-2.0.0-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-2.0.1-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -139,7 +139,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 2.0.0
+./gw --version  # Gwejh Code 2.0.1
 ```
 
 ## Langsung coba
@@ -253,7 +253,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 2.0.0 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 2.0.1 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -343,6 +343,28 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **2.0.1** — leg CI/rilis platform, HTTPS/SQL dlopen,
+  builtin filesystem emitter, dan skill adopsi agent: CI
+  mendapat build gw Linux arm64 dan artefak seed
+  arm64/macOS, runner-pending sampai run hijau
+  pertamanya, dengan arsip rilis hanya diterbitkan bila
+  job runner-nya lolos. Program HTTPS dan `std:sql`
+  tidak menautkan OpenSSL maupun SQLite;
+  `libssl`/`libsqlite3` di-dlopen pada panggilan pertama
+  (`GW_LIBSSL` / `GW_LIBSQLITE3` menimpa jalurnya), jadi
+  program tetap ter-build dan jalan tanpa keduanya dan
+  hanya panggilan itu yang mengembalikan `err` jelas
+  yang menyebut library yang hilang, di semua rute
+  termasuk stub Wasm. Emitter C self-hosted menurunkan
+  `list_dir`, `file_size`, `temp_dir`, `file_mode`,
+  `path_stem`, dan `path_is_within` dengan semantik
+  native termasuk pemisahan NUL tertanam, dan
+  `path_extname` kini menyamai native. SKILL.md mendapat
+  bagian adopsi agent dengan tiga contoh yang bisa
+  dijalankan untuk skrip batch .gw internal. Korpus emit
+  160 positif dan 42 negatif. Seed diperbarui sekali di
+  rilis ini.
+
 - **2.0.0** — suite paritas CI, effects/ownership Wasm,
   dan paritas lambda/builtin emitter: suite paritas
   self-hosting (check, check-wasm, check-tools,
@@ -428,20 +450,6 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   diambil dari korpusnya sendiri, bukan angka hard-coded.
   Seed diperbarui sekali di rilis ini.
 
-- **1.9.6** — paritas checker untuk urutan argumen builtin
-  dan panggilan, method Channel/Future opsional, diagnostik
-  instansiasi generik, tipe kembali rekursif, basis void,
-  penugasan indeks, dan literal kosong (korpus persis pada
-  303 kasus tolak, 45 ok, dan 8 strict); callback extern
-  Wasm lewat tabel function-pointer dan bridge host (kasus
-  superset 57 menjadi 59, atexit/qsort/bsearch di atas
-  tabel dengan handler berbeda urutan terakhir-terdaftar
-  dulu, parameter dan hasil record diratakan ke field
-  daun); dan batas
-  tinggi ekspresi parser dihapus, jadi rantai datar panjang
-  di-parse, dicek, dan di-emit linear di Rust dan .gw
-  sementara nesting sejati tetap ditolak di kedalaman 48.
-  Seed diperbarui sekali di rilis ini.
 
 ## Berkontribusi
 

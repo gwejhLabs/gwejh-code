@@ -169,6 +169,7 @@ for f in examples/*.gw; do
     detail=""
     src="$root/$f"
     extra_env=""
+    extra_args=""
     note="-"
     fixture_skip=""
 
@@ -227,6 +228,18 @@ for f in examples/*.gw; do
             ;;
         gc)
             note="arena numbers normalized"
+            ;;
+        agent-report)
+            note="fixture report file"
+            extra_args="report.txt"
+            ;;
+        agent-file-check)
+            note="fixture files"
+            extra_args="txt a.txt b.md"
+            ;;
+        agent-text-transform)
+            note="fixture input file"
+            extra_args="in.txt out.txt FROM TO"
             ;;
     esac
 
@@ -293,6 +306,12 @@ for f in examples/*.gw; do
                 fi
             else
                 mkdir -p "$tmp/$name.ref" "$tmp/$name.bin.dir"
+                for d in "$tmp/$name.ref" "$tmp/$name.bin.dir"; do
+                    printf 'alpha=1\nbeta=2\nalpha=3\n' >"$d/report.txt"
+                    printf 'a\n' >"$d/a.txt"
+                    printf 'b\n' >"$d/b.md"
+                    printf 'FROM here\n' >"$d/in.txt"
+                done
                 for guide in guide.gw guide-mini.gw; do
                     if [ -f "$guide" ]; then
                         cp "$guide" "$tmp/$name.ref/$guide"
@@ -301,7 +320,7 @@ for f in examples/*.gw; do
                 done
                 # extra_env is a fixed fixture assignment list
                 # built above; word splitting is intended.
-                (cd "$tmp/$name.bin.dir" && env $extra_env timeout -k 2s "${timeout_s}s" "$tmp/$name.bin" </dev/null) >"$tmp/$name.got" 2>"$tmp/$name.got.err"
+                (cd "$tmp/$name.bin.dir" && env $extra_env timeout -k 2s "${timeout_s}s" "$tmp/$name.bin" $extra_args </dev/null) >"$tmp/$name.got" 2>"$tmp/$name.got.err"
                 bin_rc=$?
                 if is_timeout "$bin_rc"; then
                     emitter=wrong
@@ -310,7 +329,7 @@ for f in examples/*.gw; do
                     emitter=wrong
                     detail="binary-exit rc=$bin_rc${detail:+; $detail}"
                 else
-                    (cd "$tmp/$name.ref" && env $extra_env timeout -k 2s "${timeout_s}s" "$root/gw" run "$src" </dev/null) >"$tmp/$name.want" 2>"$tmp/$name.want.err"
+                    (cd "$tmp/$name.ref" && env $extra_env timeout -k 2s "${timeout_s}s" "$root/gw" run "$src" -- $extra_args </dev/null) >"$tmp/$name.want" 2>"$tmp/$name.want.err"
                     ref_rc=$?
                     if is_timeout "$ref_rc"; then
                         emitter=wrong

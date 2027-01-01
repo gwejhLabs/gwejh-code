@@ -389,7 +389,7 @@ without `.` and `..`, `[]` when unreadable), `file_size`
 (permission bits, `-1` when missing), `temp_dir` (`$TMPDIR`,
 `/tmp` only when unset), and the lexical `path_stem` /
 `path_is_within` helpers like the native runtime;
-`emit-cases/116-list-dir-fs.gw` pins those against `gw run`.
+`emit-cases/120-list-dir-fs.gw` pins those against `gw run`.
 
 The runtime a built program carries is not `runtime/gw.c`:
 it is the template text in `emit/*.gw` (GC, containers,

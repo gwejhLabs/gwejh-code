@@ -1,6 +1,6 @@
 # Gwejh Code — agent skill
 
-Version 2.0.0. `selfhost/gwc.gw` is the unified self-hosted subset
+Version 2.0.1. `selfhost/gwc.gw` is the unified self-hosted subset
 compiler (check + emit + emit-wasm + fmt + pkg local/git/registry/publish
 + bindgen + full lsp + eval/test/fuzz/signatures/guide/--licenses +
 check --json/--lib + stdin + --version + build/run
