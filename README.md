@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-2.0.4-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.0.5-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -135,7 +135,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 2.0.4
+./gw --version  # Gwejh Code 2.0.5
 ```
 
 ## Quick start
@@ -290,7 +290,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 2.0.4 is an early release aimed at small CLI programs, with
+Version 2.0.5 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -397,6 +397,34 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **2.0.5** — checker unknown holes, spawn-captured
+  calls, Wasm value refusals, driver CLI parity, and
+  honest benchmarks: the .gw checker now rejects unknown
+  type arguments in generic instantiations, parses
+  nested fn types at the top-level arrow (FFI nested
+  callbacks refused), and checks inferred generic call
+  arguments against the pattern type with leaf-level
+  mismatch reports, matching Rust `gw check`. The C
+  emitter captures a called closure variable through
+  spawn, rejects core-builtin fn names (E202) and
+  record methods used as values (E217) by name. The
+  Wasm backend refuses inlined builtins taken as values
+  and a result on the left of `??`, and its
+  https_request stub runs the native scheme/host
+  validation before the stub error. The gwc driver
+  matches gw on empty and not-a-directory paths (E_IO),
+  eval BOM snippets, emit-c/wasm refusals on stderr,
+  and the build output guard. Benchmarks re-measured on
+  2.0.4: gw --release fastest on fib, regex, map, and
+  startup, Rust faster on append and concatenation, and
+  gwc output DNF past 20 seconds on append,
+  concatenation, and regex -- quadratic
+  copy-on-append/concatenate in the emitted code, a
+  known emitter gap. Checker parity is 520 cases,
+  parser 171 files, emit corpus 165 positive and 44
+  negative, Wasm 18 positive and 62 superset. Seed
+  refreshed once in this release.
+
 - **2.0.4** — GC resumes after spawn, an async main
   entry point, and a single-sourced Wasm std table: the
   emitted mark-sweep collector no longer disables itself
@@ -480,30 +508,6 @@ stated plainly so you can decide whether the language fits your program.
   now matches native. SKILL.md gains an agent adoption
   section with three runnable examples for internal .gw
   batch scripts. Emit corpus 160 positive and 42
-  negative. Seed refreshed once in this release.
-
-- **2.0.0** — CI parity suites, Wasm effects/ownership,
-  and emitter lambda/builtin parity: the self-hosting
-  parity suites (check, check-wasm, check-tools,
-  check-gwc, measure-parity) now run in CI on Linux
-  x86-64 from one cached gw build, each bounded by its
-  own job timeout, with measure-parity gated on zero
-  rejects and zero skips; arm64/macOS/Windows parity is
-  not claimed, and the first green CI run is the runner
-  proof. The self-hosted Wasm backend lowers `needs`
-  clauses, `provide` blocks, and `move`/`borrow` exactly
-  as the Rust backend does, so the last two Wasm reject
-  cases join the corpus and the reject directory is
-  empty; float literals cross at their exact source
-  spelling. The self-hosted C emitter resolves lambda
-  free names against the lexical environment -- consts
-  and every checker builtin are globals, user shadows
-  still capture -- treats `fn() -> int?` as a function
-  returning an optional everywhere, gains the scalar and
-  random builtins it used to reject, and matches native
-  `parse_date`. Corpus exact on 316 reject, 52 ok, and 8
-  strict cases; emit corpus 158 positive and 42
-  negative, Wasm 18 positive and 61 superset with 0
   negative. Seed refreshed once in this release.
 
 ## Contributing

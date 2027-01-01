@@ -1,31 +1,48 @@
 # Self-hosting parity inventory
 
-Measured 2027-01-01 on the 2.0.4 tree (the 2.0.3 release
-42ba2c0 plus lane gw204-std 08c9baf cherry-picked as
-20328b5, lane gw204-gc 2521895 cherry-picked as 93268d2,
-and lane gw204-asyncmain e071072 cherry-picked as
-f545f21 with its emit case renumbered 122-async-main to
-123-async-main, since 122 is gc-after-spawn, then the
-2.0.4 version bump and docs ledger): the release suites
-pass on the merged tree, run one at a time, bounded.
+Measured 2027-01-01 on the 2.0.5 tree (the 2.0.4 release
+ae23b14 plus lane gw205-emitter 4487141 cherry-picked as
+5eebac8, lane gw205-checker cf3c1da as 46aa9b9, lane
+gw205-wasm 3ba11df as 16c1952, lane gw205-wasmvalue
+3c76d15 as bc7863f, lane gw205-cli a60af7a as f2e1c8e,
+and lane gw205-docsbench 7bc0137 as e228efb, then the
+2.0.5 version bump and docs ledger; the only conflicts
+were this file's lane sections, kept in full, and the
+benchmark README version line, where the measured-2.0.4
+text stands): the release suites pass on the merged
+tree, run one at a time, bounded nice 19 on cores 0-6.
 The Rust sources are unchanged apart from the version
 bump (163 tests; no cargo on the lab box, so cargo test
 itself is CI's to run, and the ./gw oracle binary still
-reports 2.0.2). sh selfhost/check-emit.sh passes (163
-positive cases match gw run exactly, 42 negative
-rejected clearly, 122-gc-after-spawn and 123-async-main
-included). sh selfhost/check.sh passes (parser 171 files
-byte-identical to gw ast, checker 505 cases including
-the std-table guard, emit corpus 163 positive and 42
-negative, emitter fixed point 3,264,378 bytes).
-sh selfhost/check-tools.sh passes (LSP diagnostics
-332/332; its one initial difference was the LSP
-serverInfo version, 2.0.4 in the .gw tools against the
-stale 2.0.2 oracle binary, and with the oracle's version
-string at 2.0.4 the comparison is exact). The seed is
-refreshed once from the merged tree after this
-measurement; its provenance and size are recorded in
-selfhost/seed/README.md and the release commit. The
+reports 2.0.2). sh selfhost/check.sh passes (parser 171
+files byte-identical to gw ast, checker 520 cases
+including the std-table guard, emit corpus 165 positive
+and 44 negative, emitter fixed point 3,267,757 bytes).
+sh selfhost/check-emit.sh passes (165 positive cases
+match gw run exactly, 44 negative rejected clearly,
+124-spawn-captured-fn-call and 125-bytes-slice-positions
+included). sh selfhost/check-wasm.sh passes (18 positive
+cases match gw wasm byte for byte, 62 superset cases
+match gw run including 80-https-request-validation, 0
+negative, 4 invalid cases refused by both).
+sh selfhost/check-driver.sh and sh selfhost/check-tools.sh
+each stop at exactly one version-skew comparison against
+the stale 2.0.2 oracle -- gwc --version and the LSP
+serverInfo version, both 2.0.5 in the .gw tools -- and
+with the .gw version strings temporarily aligned to
+2.0.2 both pass in full (driver 30 cases, LSP
+diagnostics 344/344); the strings were restored to
+2.0.5 afterwards. Benchmarks were re-measured on 2.0.4
+(benchmark/README.md): gw --release fastest on fib,
+regex, map, and startup, Rust faster on append and
+concatenation, and the self-hosted gwc output DNF past
+20 seconds on append, concatenation, and regex -- the
+emitted copy-on-append/concatenate behaviour is
+quadratic, a known emitter gap recorded here and in
+the benchmark docs, not a fastest-on-everything claim.
+The seed is refreshed once from the merged tree after
+this measurement; its provenance and size are recorded
+in selfhost/seed/README.md and the release commit. The
 pinned CI legs are runner-pending until their first
 green run on this tree.
 
