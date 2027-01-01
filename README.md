@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-2.0.3-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.0.4-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -135,7 +135,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 2.0.3
+./gw --version  # Gwejh Code 2.0.4
 ```
 
 ## Quick start
@@ -290,7 +290,7 @@ execute the code you give them — they are not a sandbox.
 
 ## Status and limitations
 
-Version 2.0.3 is an early release aimed at small CLI programs, with
+Version 2.0.4 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -397,6 +397,29 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **2.0.4** — GC resumes after spawn, an async main
+  entry point, and a single-sourced Wasm std table: the
+  emitted mark-sweep collector no longer disables itself
+  for good at the first spawn; workers are counted
+  through a central trampoline and collection resumes
+  once they finish, while a foreign FFI thread still
+  latches it off because its stack is never scanned
+  (case 122-gc-after-spawn). `async fn main` is now a
+  valid entry point in the emitter: the C main awaits
+  its Future[void], so the body runs to completion and
+  a throw surfaces as the native uncaught exception
+  instead of the process exiting with the worker
+  (123-async-main); slice out-of-bounds aborts in
+  emitted C now read `R003 slice out of bounds`,
+  matching native. The Wasm backend routes std:queue,
+  std:db, std:https, std:task, std:ai, std:time,
+  std:uuid, and std:base32 to the one shared
+  emit/std-*.gw copy instead of carrying its own
+  duplicates, guarded by check-std-table.sh. Checker
+  parity is 505 cases, parser 171 files, emit corpus 163
+  positive and 42 negative. Seed refreshed once in
+  this release.
+
 - **2.0.3** — macOS seed self-executable fallback, builtin
   record checker types, and map typedef order: `gwc`
   spawning itself no longer goes through the Linux-only
@@ -482,27 +505,6 @@ stated plainly so you can decide whether the language fits your program.
   strict cases; emit corpus 158 positive and 42
   negative, Wasm 18 positive and 61 superset with 0
   negative. Seed refreshed once in this release.
-
-- **1.9.9** — binding match patterns and stored-closure
-  spawn in the emitter: `case some(v)` / `case ok(v)` /
-  `case err(e)` bind the payload (`_` discards; sibling
-  cases may bind the same name at different types; a
-  wrong subject shape is E211 and a name already in use
-  is E204, identical from both checkers) in the Rust
-  checker, C emitter, and Wasm backend and in the .gw
-  checker, emitter, and Wasm backend. The Rust Wasm
-  backend also matches over optional, result, and array
-  subjects by structural equality, as the .gw Wasm
-  backend already did. The self-hosted C emitter now
-  spawns a stored closure value -- a variable, container
-  element, or record field -- through one cached helper
-  per closure type, with captures read through their
-  shared cells at call time and a worker throw
-  reappearing at await; which stored closures may spawn
-  stays the checker's E233 call. Corpus exact on 316
-  reject, 51 ok, and 8 strict cases; emit corpus 155
-  positive and 42 negative, Wasm positive cases 15 to
-  16. Seed refreshed once in this release.
 
 ## Contributing
 

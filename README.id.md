@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-2.0.3-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-2.0.4-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -139,7 +139,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 2.0.3
+./gw --version  # Gwejh Code 2.0.4
 ```
 
 ## Langsung coba
@@ -253,7 +253,7 @@ menjalankan kode yang diberikan — keduanya bukan sandbox.
 
 ## Status dan batasan
 
-Versi 2.0.3 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 2.0.4 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -342,6 +342,29 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **2.0.4** — GC jalan lagi sesudah spawn, entry point
+  async main, dan tabel std Wasm satu sumber: kolektor
+  mark-sweep hasil emit tidak lagi mematikan dirinya
+  selamanya pada spawn pertama; worker dihitung lewat
+  trampoline pusat dan koleksi jalan lagi sesudah
+  mereka selesai, sedangkan thread FFI asing tetap
+  menguncinya mati karena stack-nya tidak pernah
+  di-scan (kasus 122-gc-after-spawn). `async fn main`
+  kini entry point yang sah di emitter: main C
+  meng-await Future[void]-nya, jadi badannya jalan
+  sampai selesai dan throw muncul sebagai uncaught
+  exception native, bukan proses keluar bersama
+  worker-nya (123-async-main); abort slice di luar
+  batas pada C hasil emit kini berbunyi
+  `R003 slice out of bounds`, menyamai native. Backend
+  Wasm merutekan std:queue, std:db, std:https,
+  std:task, std:ai, std:time, std:uuid, dan
+  std:base32 ke satu salinan bersama emit/std-*.gw,
+  bukan lagi duplikatnya sendiri, dijaga
+  check-std-table.sh. Paritas checker 505 kasus, parser
+  171 berkas, korpus emit 163 positif dan 42 negatif.
+  Seed diperbarui sekali di rilis ini.
 
 - **2.0.3** — fallback self-executable seed macOS, tipe
   record bawaan checker, dan urutan typedef map: `gwc`
@@ -432,28 +455,6 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   8 strict; korpus emit 158 positif dan 42 negatif, Wasm
   18 positif dan 61 superset dengan 0 negatif. Seed
   diperbarui sekali di rilis ini.
-
-- **1.9.9** — pola match pengikat dan spawn closure
-  tersimpan di emitter: `case some(v)` / `case ok(v)` /
-  `case err(e)` mengikat payload-nya (`_` membuang;
-  kasus bersaudara boleh mengikat nama sama dengan tipe
-  berbeda; bentuk subjek yang salah adalah E211 dan
-  nama yang sudah dipakai adalah E204, identik dari
-  kedua checker) di checker Rust, emitter C, dan
-  backend Wasm serta di checker, emitter, dan backend
-  Wasm .gw. Backend Wasm Rust juga kini match atas
-  subjek optional, result, dan array dengan kesetaraan
-  struktural, seperti backend Wasm .gw sebelumnya.
-  Emitter C self-hosted kini men-spawn nilai closure
-  tersimpan -- variabel, elemen kontainer, atau field
-  record -- lewat satu helper ter-cache per tipe
-  closure, dengan capture dibaca lewat sel bersamanya
-  saat dipanggil dan throw worker muncul lagi di await;
-  closure tersimpan mana yang boleh di-spawn tetap
-  keputusan E233 checker. Korpus persis pada 316 kasus
-  tolak, 51 ok, dan 8 strict; korpus emit 155 positif
-  dan 42 negatif, kasus positif Wasm 15 menjadi 16.
-  Seed diperbarui sekali di rilis ini.
 
 ## Berkontribusi
 
