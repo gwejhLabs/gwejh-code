@@ -1554,32 +1554,65 @@ fn inferred_effects(
     type Site = Vec<String>;
     let mut direct: HashMap<String, Vec<(String, Site)>> = HashMap::new();
     let mut edges: HashMap<String, Vec<(String, Site)>> = HashMap::new();
+    // Bound names at each site: parameters, lets, loop and
+    // pattern bindings, and comprehension/reduce variables.
+    // A call or reference to a bound name is the local value,
+    // never the builtin or declared function it shadows, so
+    // it records no direct effect and no call edge. A lambda
+    // body starts from its parameters plus the names bound
+    // at its reference site (its captures); reference sites
+    // are collected while walking, so the walk repeats until
+    // those sets stop growing (a lambda inside a lambda).
+    type Bound = Vec<String>;
     fn walk_expr(
         e: &Expr,
         current: &str,
         provided: &Site,
+        bound: &Bound,
         program: &[Function],
         ids: &HashMap<&str, usize>,
         externs: &HashMap<&str, &ExternDecl>,
         direct: &mut Vec<(String, Site)>,
         edges: &mut Vec<(String, Site)>,
+        lambda_bound: &mut HashMap<String, Bound>,
     ) {
-        walk_expr_preorder(e, &mut |node| match &node.kind {
-            ExprKind::Call(name, _) => {
-                let base = split_mangled(name).map(|(b, _)| b).unwrap_or(name.as_str());
-                if ids.contains_key(base) {
-                    edges.push((base.to_string(), provided.clone()));
-                } else if externs.contains_key(name.as_str()) {
-                    direct.push(("process".to_string(), provided.clone()));
-                } else if let Some(effect) = builtin_effect_strict(name) {
-                    direct.push((effect.to_string(), provided.clone()));
+        let walk = |e: &Expr,
+                        bound: &Bound,
+                        direct: &mut Vec<(String, Site)>,
+                        edges: &mut Vec<(String, Site)>,
+                        lambda_bound: &mut HashMap<String, Bound>| {
+            walk_expr(
+                e, current, provided, bound, program, ids, externs,
+                direct, edges, lambda_bound,
+            );
+        };
+        match &e.kind {
+            ExprKind::Call(name, args) => {
+                if !bound.iter().any(|b| b == name) {
+                    let base = split_mangled(name)
+                        .map(|(b, _)| b)
+                        .unwrap_or(name.as_str());
+                    if ids.contains_key(base) {
+                        edges.push((base.to_string(), provided.clone()));
+                    } else if externs.contains_key(name.as_str()) {
+                        direct.push(("process".to_string(), provided.clone()));
+                    } else if let Some(effect) =
+                        builtin_effect_strict(name)
+                    {
+                        direct.push((effect.to_string(), provided.clone()));
+                    }
+                }
+                for arg in args {
+                    walk(arg, bound, direct, edges, lambda_bound);
                 }
             }
-            ExprKind::MethodCall(object, method, _, _) => {
+            ExprKind::MethodCall(object, method, args, _) => {
                 let mut targets: Vec<String> = Vec::new();
                 if let ExprKind::Var(name) = &object.kind {
                     if name == "self" {
-                        if let Some((record, _)) = current.rsplit_once('.') {
+                        if let Some((record, _)) =
+                            current.rsplit_once('.')
+                        {
                             let full = format!("{record}.{method}");
                             if ids.contains_key(full.as_str()) {
                                 targets.push(full);
@@ -1589,7 +1622,10 @@ fn inferred_effects(
                 }
                 if targets.is_empty() {
                     for f in program {
-                        if f.name.rsplit_once('.').is_some_and(|(_, m)| m == method) {
+                        if f.name
+                            .rsplit_once('.')
+                            .is_some_and(|(_, m)| m == method)
+                        {
                             targets.push(f.name.clone());
                         }
                     }
@@ -1597,90 +1633,227 @@ fn inferred_effects(
                 for target in targets {
                     edges.push((target, provided.clone()));
                 }
+                walk(object, bound, direct, edges, lambda_bound);
+                for arg in args {
+                    walk(arg, bound, direct, edges, lambda_bound);
+                }
             }
             ExprKind::Var(name) => {
-                if ids.contains_key(name.as_str()) {
+                if name.starts_with("__lambda_") {
+                    let entry =
+                        lambda_bound.entry(name.clone()).or_default();
+                    for b in bound {
+                        if !entry.contains(b) {
+                            entry.push(b.clone());
+                        }
+                    }
+                }
+                if !bound.iter().any(|b| b == name)
+                    && ids.contains_key(name.as_str())
+                {
                     edges.push((name.clone(), provided.clone()));
                 }
             }
-            _ => {}
-        });
+            ExprKind::Comprehension(projection, name, source, filter) => {
+                walk(source, bound, direct, edges, lambda_bound);
+                let mut inner = bound.clone();
+                inner.push(name.clone());
+                walk(projection, &inner, direct, edges, lambda_bound);
+                if let Some(filter) = filter {
+                    walk(filter, &inner, direct, edges, lambda_bound);
+                }
+            }
+            ExprKind::Reduce(_, projection, name, source, predicate) => {
+                walk(source, bound, direct, edges, lambda_bound);
+                let mut inner = bound.clone();
+                inner.push(name.clone());
+                walk(projection, &inner, direct, edges, lambda_bound);
+                if let Some(predicate) = predicate {
+                    walk(predicate, &inner, direct, edges, lambda_bound);
+                }
+            }
+            ExprKind::Array(items)
+            | ExprKind::Tuple(items)
+            | ExprKind::Template(items) => {
+                for item in items {
+                    walk(item, bound, direct, edges, lambda_bound);
+                }
+            }
+            ExprKind::Record(_, fields) => {
+                for (_, value) in fields {
+                    walk(value, bound, direct, edges, lambda_bound);
+                }
+            }
+            ExprKind::Map(entries) => {
+                for (key, value) in entries {
+                    walk(key, bound, direct, edges, lambda_bound);
+                    walk(value, bound, direct, edges, lambda_bound);
+                }
+            }
+            ExprKind::Index(base, index)
+            | ExprKind::Binary(_, base, index) => {
+                walk(base, bound, direct, edges, lambda_bound);
+                walk(index, bound, direct, edges, lambda_bound);
+            }
+            ExprKind::Choose(cond, yes, no) => {
+                walk(cond, bound, direct, edges, lambda_bound);
+                walk(yes, bound, direct, edges, lambda_bound);
+                walk(no, bound, direct, edges, lambda_bound);
+            }
+            ExprKind::CallExpr(callee, args) => {
+                walk(callee, bound, direct, edges, lambda_bound);
+                for arg in args {
+                    walk(arg, bound, direct, edges, lambda_bound);
+                }
+            }
+            ExprKind::Slice(base, lo, hi) => {
+                walk(base, bound, direct, edges, lambda_bound);
+                if let Some(lo) = lo {
+                    walk(lo, bound, direct, edges, lambda_bound);
+                }
+                if let Some(hi) = hi {
+                    walk(hi, bound, direct, edges, lambda_bound);
+                }
+            }
+            ExprKind::Field(base, _)
+            | ExprKind::OptField(base, _)
+            | ExprKind::Await(base)
+            | ExprKind::Move(base)
+            | ExprKind::Borrow(base)
+            | ExprKind::Spread(base)
+            | ExprKind::Try(base)
+            | ExprKind::Unary(_, base) => {
+                walk(base, bound, direct, edges, lambda_bound);
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::NoneLit => {}
+        }
     }
     fn walk_stmts(
         stmts: &[Stmt],
         current: &str,
         provided: &Site,
+        bound: &Bound,
         program: &[Function],
         ids: &HashMap<&str, usize>,
         externs: &HashMap<&str, &ExternDecl>,
         direct: &mut Vec<(String, Site)>,
         edges: &mut Vec<(String, Site)>,
+        lambda_bound: &mut HashMap<String, Bound>,
     ) {
+        let mut bound = bound.clone();
         for stmt in stmts {
             match &stmt.kind {
-                StmtKind::Let(_, _, e)
-                | StmtKind::LetPattern(_, _, e)
-                | StmtKind::Expr(e)
-                | StmtKind::Throw(e) => {
-                    walk_expr(e, current, provided, program, ids, externs, direct, edges);
+                StmtKind::Let(name, _, e) => {
+                    walk_expr(e, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
+                    bound.push(name.clone());
+                }
+                StmtKind::LetPattern(names, _, e) => {
+                    walk_expr(e, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
+                    bound.extend(names.iter().cloned());
+                }
+                StmtKind::Expr(e) | StmtKind::Throw(e) => {
+                    walk_expr(e, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
                 }
                 StmtKind::Assign(target, _, e) => {
-                    walk_expr(target, current, provided, program, ids, externs, direct, edges);
-                    walk_expr(e, current, provided, program, ids, externs, direct, edges);
+                    walk_expr(target, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
+                    walk_expr(e, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
                 }
                 StmtKind::If(cond, yes, no) => {
-                    walk_expr(cond, current, provided, program, ids, externs, direct, edges);
-                    walk_stmts(yes, current, provided, program, ids, externs, direct, edges);
-                    walk_stmts(no, current, provided, program, ids, externs, direct, edges);
+                    walk_expr(cond, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
+                    walk_stmts(yes, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
+                    walk_stmts(no, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
                 }
                 StmtKind::While(cond, body) => {
-                    walk_expr(cond, current, provided, program, ids, externs, direct, edges);
-                    walk_stmts(body, current, provided, program, ids, externs, direct, edges);
+                    walk_expr(cond, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
+                    walk_stmts(body, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
                 }
-                StmtKind::For(_, source, body) | StmtKind::ForPair(_, _, source, body) => {
-                    walk_expr(source, current, provided, program, ids, externs, direct, edges);
-                    walk_stmts(body, current, provided, program, ids, externs, direct, edges);
+                StmtKind::For(name, source, body) => {
+                    walk_expr(source, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
+                    let mut inner = bound.clone();
+                    inner.push(name.clone());
+                    walk_stmts(body, current, provided, &inner, program, ids, externs, direct, edges, lambda_bound);
+                }
+                StmtKind::ForPair(first, second, source, body) => {
+                    walk_expr(source, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
+                    let mut inner = bound.clone();
+                    inner.push(first.clone());
+                    inner.push(second.clone());
+                    walk_stmts(body, current, provided, &inner, program, ids, externs, direct, edges, lambda_bound);
                 }
                 StmtKind::Match(subject, cases, otherwise) => {
-                    walk_expr(subject, current, provided, program, ids, externs, direct, edges);
+                    walk_expr(subject, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
                     for (pattern, body) in cases {
-                        walk_expr(pattern, current, provided, program, ids, externs, direct, edges);
-                        walk_stmts(body, current, provided, program, ids, externs, direct, edges);
+                        let mut inner = bound.clone();
+                        if let Some((_, name, _)) =
+                            match_binding(pattern)
+                        {
+                            inner.push(name.to_string());
+                        } else {
+                            walk_expr(pattern, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
+                        }
+                        walk_stmts(body, current, provided, &inner, program, ids, externs, direct, edges, lambda_bound);
                     }
-                    walk_stmts(otherwise, current, provided, program, ids, externs, direct, edges);
+                    walk_stmts(otherwise, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
                 }
-                StmtKind::IfLet(_, source, yes, no, _) => {
-                    walk_expr(source, current, provided, program, ids, externs, direct, edges);
-                    walk_stmts(yes, current, provided, program, ids, externs, direct, edges);
-                    walk_stmts(no, current, provided, program, ids, externs, direct, edges);
+                StmtKind::IfLet(name, source, yes, no, _) => {
+                    walk_expr(source, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
+                    let mut inner = bound.clone();
+                    inner.push(name.clone());
+                    walk_stmts(yes, current, provided, &inner, program, ids, externs, direct, edges, lambda_bound);
+                    walk_stmts(no, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
                 }
                 StmtKind::Return(e) => {
                     if let Some(e) = e {
-                        walk_expr(e, current, provided, program, ids, externs, direct, edges);
+                        walk_expr(e, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
                     }
                 }
-                StmtKind::TryCatch(body, _, _, catch, finally) => {
-                    walk_stmts(body, current, provided, program, ids, externs, direct, edges);
-                    walk_stmts(catch, current, provided, program, ids, externs, direct, edges);
-                    walk_stmts(finally, current, provided, program, ids, externs, direct, edges);
+                StmtKind::TryCatch(body, name, _, catch, finally) => {
+                    walk_stmts(body, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
+                    let mut inner = bound.clone();
+                    inner.push(name.clone());
+                    walk_stmts(catch, current, provided, &inner, program, ids, externs, direct, edges, lambda_bound);
+                    walk_stmts(finally, current, provided, &bound, program, ids, externs, direct, edges, lambda_bound);
                 }
                 StmtKind::Provide(effects, body) => {
                     let mut inner = provided.clone();
                     for effect in effects {
                         inner.push(normalize_effect(effect).to_string());
                     }
-                    walk_stmts(body, current, &inner, program, ids, externs, direct, edges);
+                    walk_stmts(body, current, &inner, &bound, program, ids, externs, direct, edges, lambda_bound);
                 }
                 StmtKind::Break | StmtKind::Continue => {}
             }
         }
     }
-    for f in program {
-        let mut d = Vec::new();
-        let mut e = Vec::new();
-        walk_stmts(&f.body, &f.name, &Vec::new(), program, ids, externs, &mut d, &mut e);
-        direct.insert(f.name.clone(), d);
-        edges.insert(f.name.clone(), e);
+    let mut lambda_bound: HashMap<String, Bound> = HashMap::new();
+    loop {
+        let before: usize =
+            lambda_bound.values().map(|b| b.len()).sum();
+        for f in program {
+            let mut d = Vec::new();
+            let mut e = Vec::new();
+            let mut bound: Bound =
+                f.args.iter().map(|(name, _)| name.clone()).collect();
+            if let Some(captures) = lambda_bound.get(&f.name) {
+                for name in captures {
+                    if !bound.contains(name) {
+                        bound.push(name.clone());
+                    }
+                }
+            }
+            walk_stmts(&f.body, &f.name, &Vec::new(), &bound, program, ids, externs, &mut d, &mut e, &mut lambda_bound);
+            direct.insert(f.name.clone(), d);
+            edges.insert(f.name.clone(), e);
+        }
+        let after: usize =
+            lambda_bound.values().map(|b| b.len()).sum();
+        if after == before {
+            break;
+        }
     }
     let mut inferred: HashMap<String, Vec<String>> = HashMap::new();
     loop {
@@ -6452,13 +6625,21 @@ impl<'a> Body<'a, '_> {
                     }
                     return Err(Error::new(e.pos, "E211", format!("expected {want}, got {got}")));
                 }
-                (Type::Result(ok, _), ExprKind::Call(name, args)) if name == "ok" && args.len() == 1 => {
+                (Type::Result(ok, _), ExprKind::Call(name, args))
+                    if name == "ok" && args.len() == 1
+                        && !self.locals.contains_key(name.as_str())
+                        && !self.ids.contains_key(name.as_str()) =>
+                {
                     let got = self.value_expected(&args[0], Some(ok))?;
                     self.expect(args[0].pos, "ok value", ok, got.clone())?;
                     self.types.expr.insert((self.current_fn.to_string(), e.pos), want.clone());
                     return Ok(want.clone());
                 }
-                (Type::Result(_, err), ExprKind::Call(name, args)) if name == "err" && args.len() == 1 => {
+                (Type::Result(_, err), ExprKind::Call(name, args))
+                    if name == "err" && args.len() == 1
+                        && !self.locals.contains_key(name.as_str())
+                        && !self.ids.contains_key(name.as_str()) =>
+                {
                     let got = self.value_expected(&args[0], Some(err))?;
                     self.expect(args[0].pos, "err value", err, got.clone())?;
                     self.types.expr.insert((self.current_fn.to_string(), e.pos), want.clone());
@@ -8125,8 +8306,13 @@ impl<'a> Body<'a, '_> {
         };
         // A user function may reuse a builtin's name; then the
         // call is the user's, charged through charge_callee.
+        // A local or parameter binding shadows the builtin the
+        // same way: chr(66) under `let chr = fn...` calls the
+        // local, and charges no builtin effect.
         if let Some(effect) = effect {
-            if !self.ids.contains_key(name) {
+            if !self.ids.contains_key(name)
+                && !self.locals.contains_key(name)
+            {
                 self.check_effect(pos, effect, name)?;
             }
         }
@@ -8143,10 +8329,15 @@ impl<'a> Body<'a, '_> {
                 format!("'{name}' expects {expected} {noun}, got {}", args.len()),
             )
         };
-        if matches!(
-            name,
-            "spawn" | "select_recv" | "channel" | "ok" | "err" | "some"
-        ) {
+        // A bound local or parameter wins over every other
+        // meaning of the name (builtin, constructor, spawn/
+        // channel/select_recv): a fn-typed binding is called
+        // through the value, any other binding is not callable
+        // at all. Core builtins cannot be bound (bind rejects
+        // them), and a binding cannot shadow a user function,
+        // record, const, or extern (bind rejects those too),
+        // so this never steals a declared call.
+        {
             if let Some(ty) = self.locals.get(name).cloned() {
                 let Func(params, ret) = &ty else {
                     return Err(Error::new(
@@ -8364,27 +8555,8 @@ impl<'a> Body<'a, '_> {
             return Ok(Optional(Box::new(ty)));
         }
         if !builtin(name) {
-            // Calling a local function value by name: cb(x)
-            if let Some(ty) = self.locals.get(name).cloned() {
-                if !matches!(ty, Func(..)) && builtin(name) {
-                    // Local variable shadows the name but is not callable:
-                    // split(...) still means the builtin.
-                } else {
-                let Func(params, ret) = &ty else {
-                    return Err(Error::new(pos, "E206", format!("cannot call {ty}; only a function value")));
-                };
-                let (params, ret) = (params.clone(), (**ret).clone());
-                if args.len() != params.len() {
-                    return Err(arity(&params.len().to_string()));
-                }
-                for (arg, want) in args.iter().zip(&params) {
-                    let got = self.value_expected(arg, Some(want))?;
-                    self.expect(arg.pos, "argument", want, got.clone())?;
-                }
-                self.types.local_calls.insert((self.current_fn.to_string(), pos), ty);
-                return Ok(ret);
-                }
-            }
+            // No local binding (handled above) and no declared
+            // function or extern of this name.
             return Err(Error::new(
                 pos,
                 "E206",

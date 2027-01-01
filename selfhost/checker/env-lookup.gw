@@ -747,45 +747,76 @@ fn std_effect_of(name: str) -> str {
     return ""
 }
 
+// Replace one entry of a string list (arrays are immutable,
+// so assignment into a slot is not available).
+fn walk_set_at(xs: [str], slot: int, value: str) -> [str] {
+    let out: [str] = []
+    let i = 0
+    while i < len(xs) {
+        out = append(out, i == slot ? value : xs[i])
+        i += 1
+    }
+    return out
+}
+
 // Walk one body collecting direct effects and call edges for
 // the inferred-effects fixpoint. Entries are
-// "effect\tprovided..." / "callee\tprovided...".
+// "effect\tprovided..." / "callee\tprovided...". Bound names
+// (parameters, lets, loop and pattern bindings,
+// comprehension/reduce variables, and a lambda's captures
+// seeded by the caller) shadow every other meaning: a call
+// or reference to a bound name records no direct effect and
+// no call edge, mirroring inferred_effects in the Rust
+// checker. Lambda references record the bound set at the
+// reference site in walk_lambda_refs ("lambda\tbound..."),
+// so the caller can seed each lambda body with its captures.
 fn walk_effects(c: Checker, node: Node, provided: [str],
-    current: str) -> void {
+    bound: [str], current: str) -> void {
     // Preorder with an explicit stack: a long flat chain is a
-    // deep left-leaning tree. The provided-effects context
-    // rides in the stack text slot, space-joined.
+    // deep left-leaning tree. The provided-effects and bound
+    // contexts ride in the stack text slot, tab-separated and
+    // space-joined within each half.
     let stack = node_stack_new()
     node_stack_push(stack, node, 0)
-    stack.texts[str(stack.top)] = join(provided, " ")
+    stack.texts[str(stack.top)] = join(provided, " ") + "\t" +
+        join(bound, " ")
     while stack.top >= 0 {
-        let provided_text = stack.texts[str(stack.top)]
+        let context = stack.texts[str(stack.top)]
         let cur = node_stack_pop(stack)
-        let inner_text = provided_text
+        let tab = index_of(context, "\t")
+        let provided_text = substr(context, 0, tab)
+        let bound_text = substr(context, tab + 1, len(context))
+        let bound_names: [str] = bound_text == "" ? []
+            : split(bound_text, " ")
+        let inner_provided = provided_text
         if cur.kind == "provide" {
             let inner = provided_text == "" ? []
                 : split(provided_text, " ")
             for effect in parse_effects(header_rest(cur)) {
                 inner = append(inner, effect)
             }
-            inner_text = join(inner, " ")
+            inner_provided = join(inner, " ")
         } else if cur.kind == "call" {
             let name = header_rest(cur)
             let bare = strip_generic(name)
-            if map_has(c.fns, bare) {
-                c.walk_edges = append(c.walk_edges,
-                    bare + "\t" + provided_text)
-            } else if map_has(c.externs, name) {
-                c.walk_direct = append(c.walk_direct,
-                    "process\t" + provided_text)
-            } else {
-                let effect = builtin_effect_strict(name)
-                if effect != "" {
+            if !(name in bound_names) &&
+                !(bare in bound_names) {
+                if map_has(c.fns, bare) {
+                    c.walk_edges = append(c.walk_edges,
+                        bare + "\t" + provided_text)
+                } else if map_has(c.externs, name) {
                     c.walk_direct = append(c.walk_direct,
-                        effect + "\t" + provided_text)
+                        "process\t" + provided_text)
+                } else {
+                    let effect = builtin_effect_strict(name)
+                    if effect != "" {
+                        c.walk_direct = append(c.walk_direct,
+                            effect + "\t" + provided_text)
+                    }
                 }
             }
-        } else if cur.kind == "method" || cur.kind == "opt-method" {
+        } else if cur.kind == "method" ||
+            cur.kind == "opt-method" {
             let method = word_at(cur.text, 1)
             let targets: [str] = []
             if len(cur.kids) > 0 && cur.kids[0].kind == "var"
@@ -812,15 +843,122 @@ fn walk_effects(c: Checker, node: Node, provided: [str],
             }
         } else if cur.kind == "var" {
             let name = header_rest(cur)
-            if map_has(c.fns, name) {
+            if starts_with(name, "__lambda_") {
+                c.walk_lambda_refs = append(c.walk_lambda_refs,
+                    name + "\t" + bound_text)
+            }
+            if !(name in bound_names) &&
+                map_has(c.fns, name) {
                 c.walk_edges = append(c.walk_edges,
                     name + "\t" + provided_text)
+            }
+        }
+        // Per-kid bound contexts. Sequential statement
+        // containers evolve the bound set across direct
+        // let/let-pattern kids; binding constructs add their
+        // names only where the checker binds them.
+        let kid_bound: [str] = []
+        let i = 0
+        while i < len(cur.kids) {
+            kid_bound = append(kid_bound, bound_text)
+            i += 1
+        }
+        let sequential = cur.kind in ["body", "then", "else",
+            "finally", "provide"]
+        if sequential || cur.kind == "try" ||
+            cur.kind == "catch" || cur.kind == "case" {
+            let evolving = bound_names
+            if cur.kind == "catch" {
+                evolving = add_name(evolving, header_rest(cur))
+            }
+            if cur.kind == "case" && len(cur.kids) > 0 {
+                // Kids: pattern, then statements. A binding
+                // pattern some(v)/ok(v)/err(e) binds v in the
+                // statements, never in the pattern itself.
+                let pattern = cur.kids[0]
+                if pattern.kind == "call" &&
+                    header_rest(pattern) in
+                        ["some", "ok", "err"] &&
+                    len(pattern.kids) == 1 &&
+                    pattern.kids[0].kind == "var" {
+                    evolving = add_name(evolving,
+                        header_rest(pattern.kids[0]))
+                }
+                kid_bound = walk_set_at(kid_bound, 0,
+                    bound_text)
+                i = 1
+            } else {
+                i = 0
+            }
+            while i < len(cur.kids) {
+                let kid = cur.kids[i]
+                if cur.kind == "try" &&
+                    (kid.kind == "catch" ||
+                    kid.kind == "finally") {
+                    // Catch/finally see the outer bound set,
+                    // not the try body's lets.
+                    kid_bound = walk_set_at(kid_bound, i,
+                        bound_text)
+                } else {
+                    kid_bound = walk_set_at(kid_bound, i,
+                        join(evolving, " "))
+                    if kid.kind == "let" {
+                        evolving = add_name(evolving,
+                            word_at(kid.text, 1))
+                    } else if kid.kind == "let-pattern" {
+                        for name in split(
+                            after_words(kid.text, 1), " ") {
+                            evolving = add_name(evolving, name)
+                        }
+                    }
+                }
+                i += 1
+            }
+        } else if cur.kind == "for" ||
+            cur.kind == "for-pair" {
+            // Kids: source, body. Header names bind in body.
+            if len(cur.kids) > 1 {
+                let inner = bound_names
+                for name in split(header_rest(cur), " ") {
+                    inner = add_name(inner, name)
+                }
+                kid_bound = walk_set_at(kid_bound, 1,
+                    join(inner, " "))
+            }
+        } else if cur.kind == "if-let" ||
+            cur.kind == "if-ok" {
+            // Kids: source, then, else.
+            if len(cur.kids) > 1 {
+                kid_bound = walk_set_at(kid_bound, 1,
+                    join(add_name(bound_names,
+                    header_rest(cur)), " "))
+            }
+        } else if cur.kind == "comprehension" {
+            // Kids: projection, source, filter.
+            let inner = join(add_name(bound_names,
+                header_rest(cur)), " ")
+            if len(cur.kids) > 0 {
+                kid_bound = walk_set_at(kid_bound, 0, inner)
+            }
+            if len(cur.kids) > 2 {
+                kid_bound = walk_set_at(kid_bound, 2, inner)
+            }
+        } else if cur.kind == "reduce" {
+            // Header "reduce sum x"; kids as comprehension.
+            let inner = join(add_name(bound_names,
+                word_at(cur.text, 2)), " ")
+            if len(cur.kids) > 0 {
+                kid_bound = walk_set_at(kid_bound, 0, inner)
+            }
+            if len(cur.kids) > 2 {
+                kid_bound = walk_set_at(kid_bound, 2, inner)
             }
         }
         let index = len(cur.kids) - 1
         while index >= 0 {
             node_stack_push(stack, cur.kids[index], 0)
-            stack.texts[str(stack.top)] = inner_text
+            stack.texts[str(stack.top)] = inner_provided +
+                "\t" + kid_bound[index]
             index -= 1
         }
     }

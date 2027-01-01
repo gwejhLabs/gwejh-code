@@ -176,6 +176,66 @@ before, 0 negative cases, 4 invalid cases refused by
 both). The full suites and the seed refresh belong to
 the integration release.
 
+Lane gw206-shadow (2027-01-01, base ae23b14 / 2.0.4; lane
+commit only, not merged or released, seed not refreshed):
+a local lambda named chr printed B natively and 1066 in
+self-hosted Wasm. Probe of all 250 builtin() names as a
+local fn(int)->int and as a parameter: the 14 core names
+(print len sum min max cumsum range str int float bool
+bytes append slice) cannot be bound at all (E204, both
+checkers); of the 236 bindable names the self-hosted
+checker accepted every shadow, the Rust checker rejected
+215 local / 228 parameter shadows by applying the builtin
+signature (21 / 8 passed only where the builtin shape
+coincided, still running the builtin: local abs printed
+66, not 1066), and self-hosted Wasm rejected 69 local /
+76 parameter host/ptr shadows by encoding "host/ptr
+builtin wins over a local, as natively". A lambda
+capturing a shadowing local (chr, read_file) also failed
+in Wasm: builtin call names were excluded from capture
+candidates, so the prelude chr was resolved instead.
+Local ok/err ran the constructors natively (ok printed
+ok(66), err did not build), and strict effects charged
+the builtin fs for a local read_file, directly in Rust
+and transitively/captured in both checkers' scope-blind
+inferred-effects walks. Semantics, matching the
+self-hosted checker/emitter and the existing
+spawn/channel/select_recv/ok/err/some handling: a bound
+local or parameter shadows every other meaning of the
+name (builtin, host/ptr builtin, constructor); calling a
+non-function binding is E206, never a builtin fallback;
+no builtin effect is charged. Rust checker call() now
+resolves any bound local/parameter through the value
+(local_calls) and skips builtin effect charging;
+expr_expected ok/err and the emitter ok/err wrap gained
+the local/user-function guards some already had; the CLI
+cache checker revision moved to checker-e234-1 so a
+pre-fix cached binary cannot keep printing B. Self-hosted
+Wasm dropped the host/ptr exception in call inference and
+emission, and builtin names are capture candidates decided
+by the creation scope (bound: captured, including
+capture-by-reference cells; unbound builtin/declared
+fn/const: global). Both inferred-effects walks are now
+scope-aware (parameters, let/let-pattern, for, match/if-let
+bindings, catch, comprehension/reduce variables, lambda
+captures via reference sites, repeated until stable).
+Post-fix probe: all 236 bindable names pass Rust check,
+self-hosted check, self-hosted Wasm, and self-hosted emit
+as local and as parameter; native and Wasm spot runs
+(chr ord split abs read_file args ptr_alloc tcp_listen
+json_parse spawn exit pi, plus captures) all print 1066.
+Cases: ok-cases/builtin-shadow-local-ok, cases
+builtin-shadow-{nonfn-call,param-nonfn-call,wrong-arg},
+strict-cases/strict-shadow-read-file-ok, emit-cases/124
+and wasm-cases/80-builtin-shadow (80 on the superset list:
+Rust gw wasm still refuses lambdas/fn types outright).
+Proof, bounded one suite at a time: cargo test passes
+(163 tests); check.sh passes (parser 171 files, checker
+510 cases, emit corpus 164 positive / 42 negative, emitter
+fixed point 3,264,378 bytes); check-wasm.sh passes (18
+byte-identical, 62 superset including 80-builtin-shadow).
+
+
 Lane gw204-std (2027-01-01, base `42ba2c0`, the 2.0.3
 release; lane commit only, not merged, not released, seed
 not refreshed): std single-source, continued. The Wasm

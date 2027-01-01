@@ -2066,13 +2066,27 @@ impl<'a> Emitter<'a> {
                 let value = self.stage(&args[0]);
                 self.wrap_optional(value, inner)
             }
-            (Type::Result(ok, _), ExprKind::Call(name, args)) if name == "ok" => {
+            (Type::Result(ok, _), ExprKind::Call(name, args))
+                if name == "ok"
+                    && !self.program.contains_key(name.as_str())
+                    && !self.types.local_calls.contains_key(&(
+                        self.current_fn.clone(),
+                        e.pos,
+                    )) =>
+            {
                 let value = self.stage(&args[0]);
                 let tmp = self.fresh();
                 self.line(format!("{} {tmp} = {value};", c_type(ok)));
                 format!("gc_result_ok(&{tmp}, {}, {})", tag_of(ok), aux_of(ok))
             }
-            (Type::Result(_, err), ExprKind::Call(name, args)) if name == "err" => {
+            (Type::Result(_, err), ExprKind::Call(name, args))
+                if name == "err"
+                    && !self.program.contains_key(name.as_str())
+                    && !self.types.local_calls.contains_key(&(
+                        self.current_fn.clone(),
+                        e.pos,
+                    )) =>
+            {
                 let value = self.stage(&args[0]);
                 let tmp = self.fresh();
                 self.line(format!("{} {tmp} = {value};", c_type(err)));

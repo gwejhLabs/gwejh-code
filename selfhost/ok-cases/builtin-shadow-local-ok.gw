@@ -1,0 +1,17 @@
+fn apply(chr: fn(int) -> int) -> int = chr(66)
+
+fn main() {
+    let chr = fn(x: int) -> int = x + 1000
+    let ord = fn(x: int) -> int = x + 1000
+    let split = fn(x: int) -> int = x + 1000
+    let read_file = fn(x: int) -> int = x + 1000
+    let ok = fn(x: int) -> int! { return err("e") }
+    let h = fn(y: int) -> int = chr(y) + read_file(y)
+    print(chr(66), ord(66), split(66), read_file(66),
+        apply(chr), h(66), ok(66))
+    if true {
+        let abs = fn(x: int) -> int = x + 1000
+        print(abs(66))
+    }
+    print(abs(-5))
+}

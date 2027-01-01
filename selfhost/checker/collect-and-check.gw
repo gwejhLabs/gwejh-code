@@ -141,6 +141,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
         report_files: empty_report_files,
         report_sources: empty_report_sources,
         walk_direct: empty_provided, walk_edges: empty_provided,
+        walk_lambda_refs: empty_provided,
         record_params: empty_params, fn_params: empty_params,
         record_nodes: empty_record_nodes,
         known_ty_depth: 0,
@@ -943,30 +944,90 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
         let walk_names: [str] = []
         let walk_directs: {str: str} = {}
         let walk_edges_map: {str: str} = {}
-        for function in functions {
-            check_diag_node(c, function)
-            let fname = strip_generic(
-                check_fn_name_of(function))
-            let walk_empty: [str] = []
-            c.walk_direct = walk_empty
-            c.walk_edges = walk_empty
-            let body = function.kids[len(function.kids) - 1]
-            walk_effects(c, body, walk_empty, fname)
-            walk_names = append(walk_names, fname)
-            walk_directs[fname] = join(c.walk_direct, "\n")
-            walk_edges_map[fname] = join(c.walk_edges, "\n")
-        }
-        if has_toplevel {
-            check_diag_node(c, toplevel)
-            let walk_empty: [str] = []
-            c.walk_direct = walk_empty
-            c.walk_edges = walk_empty
-            for stmt in toplevel.kids {
-                walk_effects(c, stmt, walk_empty, "main")
+        // Bound names at each lambda's reference site (its
+        // captures), collected while walking; the walk
+        // repeats until those sets stop growing, so a lambda
+        // inside a lambda seeds from the outer captures too.
+        let lambda_bound: {str: str} = {}
+        let walk_again = true
+        while walk_again {
+            walk_again = false
+            walk_names = []
+            let walk_refs_empty: [str] = []
+            c.walk_lambda_refs = walk_refs_empty
+            for function in functions {
+                check_diag_node(c, function)
+                let fname = strip_generic(
+                    check_fn_name_of(function))
+                let walk_empty: [str] = []
+                c.walk_direct = walk_empty
+                c.walk_edges = walk_empty
+                let bound: [str] = []
+                for kid in function.kids {
+                    if kid.kind == "param" {
+                        bound = add_name(bound, replace(
+                            word_at(kid.text, 1), "...", ""))
+                    }
+                }
+                if map_has(lambda_bound, fname) &&
+                    lambda_bound[fname] != "" {
+                    for name in split(lambda_bound[fname],
+                        " ") {
+                        bound = add_name(bound, name)
+                    }
+                }
+                let body = function.kids[len(function.kids) - 1]
+                walk_effects(c, body, walk_empty, bound, fname)
+                walk_names = append(walk_names, fname)
+                walk_directs[fname] = join(c.walk_direct, "\n")
+                walk_edges_map[fname] =
+                    join(c.walk_edges, "\n")
             }
-            walk_names = append(walk_names, "main")
-            walk_directs["main"] = join(c.walk_direct, "\n")
-            walk_edges_map["main"] = join(c.walk_edges, "\n")
+            if has_toplevel {
+                check_diag_node(c, toplevel)
+                let walk_empty: [str] = []
+                c.walk_direct = walk_empty
+                c.walk_edges = walk_empty
+                let bound: [str] = []
+                for stmt in toplevel.kids {
+                    walk_effects(c, stmt, walk_empty, bound,
+                        "main")
+                    if stmt.kind == "let" {
+                        bound = add_name(bound,
+                            word_at(stmt.text, 1))
+                    } else if stmt.kind == "let-pattern" {
+                        for name in split(
+                            after_words(stmt.text, 1), " ") {
+                            bound = add_name(bound, name)
+                        }
+                    }
+                }
+                walk_names = append(walk_names, "main")
+                walk_directs["main"] = join(c.walk_direct, "\n")
+                walk_edges_map["main"] =
+                    join(c.walk_edges, "\n")
+            }
+            for entry in c.walk_lambda_refs {
+                let tab = index_of(entry, "\t")
+                let lambda = substr(entry, 0, tab)
+                let names_text = substr(entry, tab + 1,
+                    len(entry))
+                let seeded: [str] = []
+                if map_has(lambda_bound, lambda) &&
+                    lambda_bound[lambda] != "" {
+                    seeded = split(lambda_bound[lambda], " ")
+                }
+                let seeded_before = len(seeded)
+                if names_text != "" {
+                    for name in split(names_text, " ") {
+                        seeded = add_name(seeded, name)
+                    }
+                }
+                if len(seeded) > seeded_before {
+                    lambda_bound[lambda] = join(seeded, " ")
+                    walk_again = true
+                }
+            }
         }
         let changed = true
         while changed {

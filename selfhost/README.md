@@ -595,8 +595,8 @@ abort, like the host `read_file` failure. Host builtins
 called inside a lambda resolve there exactly as at top
 level -- they name no variable, so they are never captures,
 while a user function of the same name still shadows them
-and a host/ptr builtin call wins over a local or parameter
-of the same name, as natively. Effects and ownership lower
+and a local or parameter binding shadows a host/ptr
+builtin of the same name, as natively. Effects and ownership lower
 as checker contracts with no runtime shape, exactly as in
 the Rust backend: a `needs` clause on a function, method,
 or generic is accepted and dropped, a `provide` block is an

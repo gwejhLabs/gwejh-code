@@ -335,14 +335,14 @@ nested: bool) -> str {
 fn wasm_infer_call(ctx: WasmCtx, node: Node, want: str) -> str {
     let name = wasm_rest(node)
     let args = wasm_expand_args(ctx, node.kids)
-    // A local closure shadows every other meaning, except a
-    // host/ptr builtin call: natively the builtin wins over
-    // a local or parameter of the same name, and only a user
-    // function declaration shadows the builtin.
+    // A local or parameter binding shadows every other
+    // meaning of the name, host/ptr builtins included,
+    // exactly as natively: read_file(66) under a local
+    // read_file calls the local. A user function declaration
+    // shadows a builtin the same way, and a binding cannot
+    // shadow a declared function (the checker rejects it).
     let bound = wasm_scope_lookup(ctx, name)
-    if bound != "" && !(wasm_find_fn(ctx, name) < 0 &&
-        (wasm_host_builtin(name) != "" ||
-        wasm_ptr_builtin(name) != "")) {
+    if bound != "" {
         let ty = wasm_bound_type(bound)
         if !wasm_is_fn_type(ty) {
             return wasm_fail("call of '" + name + "' of type " +

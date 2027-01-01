@@ -485,12 +485,11 @@ leaf_temps: [str], start: int) -> str {
 fn wasm_expr_call(ctx: WasmCtx, node: Node, want: str) -> str {
     let name = wasm_rest(node)
     let args = wasm_expand_args(ctx, node.kids)
-    // As in wasm_infer_call, a host/ptr builtin call wins
-    // over a local or parameter of the same name.
+    // As in wasm_infer_call, a local or parameter binding
+    // shadows every other meaning of the name, host/ptr
+    // builtins included.
     let bound = wasm_scope_lookup(ctx, name)
-    if bound != "" && !(wasm_find_fn(ctx, name) < 0 &&
-        (wasm_host_builtin(name) != "" ||
-        wasm_ptr_builtin(name) != "")) {
+    if bound != "" {
         let ty = wasm_bound_type(bound)
         return wasm_closure_call(ctx, ty,
             wasm_var_load(ctx, bound), args)

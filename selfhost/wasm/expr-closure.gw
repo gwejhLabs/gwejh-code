@@ -66,11 +66,14 @@ fn wasm_collect_bound(root: Node, bound: [str]) -> [str] {
 // Every call name the backend resolves without a variable:
 // the plain builtins plus the host builtins (tcp/clock/fs/
 // env, http_get/http_post, select_recv). A call to one of
-// these inside a lambda is not a capture. Keep this in step
-// with wasm_host_builtin and the call inference; a user
-// function of the same name shadows the builtin and is
-// found by wasm_find_fn before this list is consulted for
-// captures.
+// these inside a lambda is a capture candidate, not yet a
+// capture: wasm_closure_value checks the creation scope
+// first, so a local or parameter shadowing a builtin name
+// is captured and called through the value, while an
+// unshadowed builtin resolves without a variable. Keep
+// this in step with wasm_host_builtin and the call
+// inference; a user function of the same name shadows the
+// builtin and likewise needs no capture.
 fn wasm_builtin_name(name: str) -> bool {
     let builtins = ["print", "len", "sum", "append", "str",
         "int", "float", "abs", "sqrt", "floor", "ceil",
@@ -166,9 +169,13 @@ visited: [str]) -> [str] {
         }
         if cur.kind == "call" {
             let name = wasm_rest(cur)
-            if !wasm_builtin_name(name) &&
-                !starts_with(name, "channel[") &&
-                wasm_find_fn(ctx, name) < 0 &&
+            // Builtin names stay candidates even when a
+            // prelude declaration provides them (chr): a
+            // shadowing local is the capture, decided by
+            // the creation scope in wasm_closure_value.
+            if (wasm_builtin_name(name) ||
+                (!starts_with(name, "channel[") &&
+                wasm_find_fn(ctx, name) < 0)) &&
                 !wasm_list_has(uses, name) {
                 uses = append(uses, name)
             }
@@ -194,9 +201,14 @@ visited: [str]) -> [str] {
     let uses = wasm_collect_uses(ctx, func.body, empty, visited)
     let free: [str] = []
     for name in uses {
+        // A builtin name stays a candidate even when a
+        // prelude/user declaration or const provides it:
+        // the creation scope decides whether it is a
+        // capture of a shadowing local or a global.
         if !wasm_list_has(bound, name) &&
-            wasm_find_const(ctx, name) < 0 &&
-            wasm_find_fn(ctx, name) < 0 {
+            (wasm_builtin_name(name) ||
+            (wasm_find_const(ctx, name) < 0 &&
+            wasm_find_fn(ctx, name) < 0)) {
             free = append(free, name)
         }
     }
@@ -259,6 +271,15 @@ fn wasm_closure_value(ctx: WasmCtx, name: str) -> str {
         for cap in wasm_lambda_free_vars(ctx, func, visited) {
             let bound = wasm_scope_lookup(ctx, cap)
             if bound == "" {
+                // Not bound here: a builtin, declared
+                // function, or const name resolves as a
+                // global, never a capture. Anything else
+                // is a capture out of scope.
+                if wasm_builtin_name(cap) ||
+                    wasm_find_fn(ctx, cap) >= 0 ||
+                    wasm_find_const(ctx, cap) >= 0 {
+                    continue
+                }
                 return wasm_fail("closure capture " + cap +
                     " is not in scope here")
             }

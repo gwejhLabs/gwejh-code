@@ -81,8 +81,8 @@
 // and env_set refusal rules, and host builtins called
 // inside a lambda (they name no variable, so they are
 // never captures; a user function of the same name still
-// shadows them, while a host/ptr builtin call wins over
-// a local or parameter of the same name, as natively).
+// shadows them, and a local or parameter binding shadows
+// a host/ptr builtin of the same name, as natively).
 // float(str) with the native gc_parse_float semantics
 // (strtod grammar, exact round-to-nearest conversion,
 // invalid input and overflow aborting uncatchably with

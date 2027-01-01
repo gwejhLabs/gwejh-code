@@ -512,7 +512,7 @@ fn cache_path(source: &str, release: bool, libs: &[String], ffi: bool) -> Option
     h = fnv(env!("CARGO_PKG_VERSION").as_bytes(), h);
     // Checker revision: a stricter checker must not reuse an
     // executable cached before it existed.
-    h = fnv(b"checker-e233-1", h);
+    h = fnv(b"checker-e234-1", h);
     h = fnv(env::consts::OS.as_bytes(), h);
     h = fnv(env::consts::ARCH.as_bytes(), h);
     h = fnv(source.as_bytes(), h);

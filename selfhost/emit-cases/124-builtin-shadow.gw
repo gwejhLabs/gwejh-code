@@ -1,0 +1,46 @@
+// A local or parameter binding shadows a builtin of the
+// same name: the call goes through the bound value, a
+// capture of it crosses into a lambda (by reference, so a
+// later assignment is seen), and the builtin meaning
+// returns when the binding leaves scope. Host builtins
+// (read_file) and the ok/err constructors shadow the same
+// way. Prints are single-argument (see check-wasm.sh).
+fn apply(chr: fn(int) -> int) -> int = chr(66)
+
+fn apply_captured(chr: fn(int) -> int) -> int {
+    let h = fn(y: int) -> int = chr(y)
+    return h(66)
+}
+
+fn scoped() {
+    if true {
+        let chr = fn(x: int) -> int = x + 1000
+        print(chr(66))
+    }
+    print(chr(66))
+}
+
+fn main() {
+    scoped()
+    let chr = fn(x: int) -> int = x + 1000
+    print(chr(66))
+    let read_file = fn(x: int) -> int = x + 2000
+    print(read_file(66))
+    print(apply(chr))
+    print(apply_captured(chr))
+    let h = fn(y: int) -> int = chr(y) + read_file(y)
+    print(h(66))
+    chr = fn(x: int) -> int = x + 3000
+    print(h(66))
+    if true {
+        let err = fn(x: int) -> int! { return ok(x + 1000) }
+        print(err(66))
+    }
+    let ok = fn(x: int) -> int! { return err("e") }
+    print(ok(66))
+    if true {
+        let abs = fn(x: int) -> int = x + 1000
+        print(abs(66))
+    }
+    print(abs(-5))
+}

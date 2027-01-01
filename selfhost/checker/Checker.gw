@@ -71,6 +71,7 @@ record Checker {
     report_sources: {str: str},
     walk_direct: [str],
     walk_edges: [str],
+    walk_lambda_refs: [str],
     // Generic type parameters per record / function ("T U"),
     // and record field default nodes keyed "Record.field".
     record_params: {str: str},

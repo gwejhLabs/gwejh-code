@@ -91,8 +91,16 @@ fn wasm_resolve(ctx: WasmCtx) -> void {
             let pos_at = wasm_find_fn(ctx, wasm_rest(decl.node))
             if pos_at >= 0 {
                 let visited = [wasm_rest(decl.node)]
-                if len(wasm_lambda_free_vars(ctx, ctx.fns[pos_at],
-                    visited)) > 0 {
+                let capturing = false
+                for cap in wasm_lambda_free_vars(ctx,
+                    ctx.fns[pos_at], visited) {
+                    if !wasm_builtin_name(cap) &&
+                        wasm_find_fn(ctx, cap) < 0 &&
+                        wasm_find_const(ctx, cap) < 0 {
+                        capturing = true
+                    }
+                }
+                if capturing {
                     wasm_fail("const " + decl.name +
                         " capturing closure")
                     return

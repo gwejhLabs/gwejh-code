@@ -1,0 +1,4 @@
+fn main() {
+    let chr = 5
+    print(chr(66))
+}

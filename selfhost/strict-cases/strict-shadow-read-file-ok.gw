@@ -1,0 +1,7 @@
+fn helper() needs io {
+    let read_file = fn(x: int) -> int = x + 1000
+    let h = fn() -> int = read_file(66)
+    print(h())
+}
+
+fn main() needs io { helper() }
