@@ -123,27 +123,98 @@ kelulusan kode.
 
 ## 3. Kecepatan runtime lawan bahasa lain
 
-`perf.py` menjalankan lima beban kerja yang sama di Gwejh Code, Go,
-Python, Node, dan Rust. Setiap versi ditulis idiomatik di bahasanya
+`perf.py` menjalankan enam beban kerja yang sama di Gwejh Code, Go,
+Python, Node, Rust, dan PHP (Blood juga, bila terpasang). Setiap versi ditulis idiomatik di bahasanya
 (Go memakai `strings.Builder` untuk concat, Python memakai `join`,
 pola regex dikompilasi sekali di bahasa yang punya objek regex) dan
 mencetak checksum yang sama; harness menolak membandingkan bila
 checksum berbeda. Waktu adalah median jalan proses utuh, termasuk
-startup, sesudah satu kali pemanasan. Gwejh Code diukur dua kali:
-build bawaan TinyCC (`gw`) dan `--release` dengan cc sistem.
+startup, sesudah satu kali pemanasan; program yang lebih lambat dari
+`--timeout` detik pada satu jalan dilaporkan DNF, tidak diulang.
+Harness mengukur compiler Gwejh yang ditemukannya
+(`target/release/gw`, `./gw`, `./gwc`, atau `$GW_BIN`) dalam build
+bawaan dan `--release`, dan juga mencetak ukuran executable serta
+peak RSS program yang sama.
 
 ```sh
 python3 benchmark/perf.py            # median 7 kali jalan
-python3 benchmark/perf.py --runs 9 --only fib,map
+python3 benchmark/perf.py --runs 15 --timeout 20
+GW_BIN=./gwc python3 benchmark/perf.py --runs 15 --timeout 20
 ```
 
-Terakhir diukur: 1.7.2, build `--release`, median 15 kali jalan proses
+Terakhir diukur: 2.0.4 pada 2027-01-01, median 15 kali jalan proses
 utuh termasuk startup, milidetik, di VPS lab bersama yang sedang
-berbeban, checksum keluaran diverifikasi sama. Lebih kecil lebih baik;
-tanda - berarti tidak diukur pada beban itu. PHP dan Blood tidak
-terpasang di mesin lab, jadi dilewati. Angka ini belum diukur ulang
-untuk rilis sesudahnya, termasuk 2.0.4 saat ini, jadi kecepatan saat
-ini belum terukur dan tidak ada klaim tercepat.
+berbeban (load average sekitar 3-4, benchmark nice 19 di core 0-6),
+checksum keluaran diverifikasi sama. Lebih kecil lebih baik; tanda -
+berarti tidak diukur pada beban itu, dan DNF berarti program tidak
+selesai dalam timeout 20 detik per jalan. Toolchain: Go 1.22.2,
+Python 3.12.3, Node 18.19.1, rustc 1.97.1 `-O`, PHP 8.3.6 CLI.
+Blood tidak terpasang di mesin lab, jadi dilewati. Dua compiler
+Gwejh Code ditampilkan: `gw --release` adalah build release
+compiler Rust, dan `gwc --release` adalah compiler self-hosted dari
+seed, diukur pada jalan harness kedua beberapa menit sesudahnya di
+mesin yang sama; kolom lain dari jalan pertama.
+
+| Beban | gw --release | gwc --release | Go | Python | Node | Rust | PHP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib(32) rekursif | 15,8 | 159,3 | 36,5 | 762,0 | 358,8 | 16,8 | 272,4 |
+| append 500rb int + sum | 14,0 | DNF | 68,6 | 163,4 | 458,0 | 11,3 | 47,7 |
+| concat 100rb x 10 char | 7,7 | DNF | 18,1 | 58,4 | 330,4 | 5,4 | 33,4 |
+| regex find-all 63 KB x 30 | 59,2 | DNF | 412,0 | 284,0 | 359,9 | - | 69,2 |
+| map 100rb insert + lookup | 65,4 | 276,9 | 140,1 | 220,3 | 486,1 | 119,4 | 72,9 |
+| startup (print 1) | 0,8 | 2,0 | 6,3 | 61,7 | 290,1 | 2,2 | 25,8 |
+
+Membaca pengukuran 2.0.4 apa adanya:
+
+- `gw --release` tercepat pada fib, regex, map, dan startup. Rust
+  lebih cepat pada append (11,3 vs 14,0) dan concat (5,4 vs 7,7),
+  jadi tidak ada klaim tercepat di semua beban.
+- PHP 8.3 CLI menempel dekat pada regex (69,2) dan map (72,9) dan
+  mengalahkan Go pada append, concat, regex, dan map; ia kalah dari
+  Go pada fib dan startup.
+- Keluaran `gwc` self-hosted belum setara performanya: fib sekitar
+  10x lebih lambat dari `gw`, map sekitar 4x, dan append, concat,
+  serta regex DNF lewat 20 detik. Append saja pada 50rb int memakan
+  18,2 detik pada satu cek, konsisten dengan perilaku kuadratik
+  salin-saat-append/concat di runtime hasil emit. Startup (2,0)
+  baik. Menutup celah ini pekerjaan emitter, bukan hasil bahasa:
+  sumber yang sama lewat `gw` menjalankan beban append dalam
+  14,0 ms.
+
+Ukuran executable program yang sama, KiB (Go dan Rust sebagaimana
+dihasilkan `go build` dan `rustc -O`, tanpa strip; kolom interpreter
+tidak punya binary mandiri):
+
+| Beban | gw --release | gwc --release | Go | Rust |
+| --- | ---: | ---: | ---: | ---: |
+| fib | 53,8 | 39,0 | 1849,4 | 4252,2 |
+| append | 49,8 | 39,2 | 1849,5 | 4253,3 |
+| concat | 49,8 | 40,3 | 1853,9 | 4252,6 |
+| regex | 69,8 | 89,4 | 2217,5 | - |
+| map | 57,8 | 43,0 | 1853,8 | 4277,6 |
+| startup | 49,8 | 38,5 | 1849,5 | 4251,7 |
+
+Peak RSS program yang sama, MiB, median 3 kali jalan (GNU time):
+
+| Beban | gw --release | gwc --release | Go | Python | Node | Rust | PHP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib | 0,2 | 0,2 | 1,5 | 10,0 | 50,6 | 2,0 | 15,7 |
+| append | 5,1 | - | 16,0 | 29,2 | 69,0 | 5,9 | 24,3 |
+| concat | 2,2 | - | 6,0 | 11,9 | 54,3 | 3,0 | 16,6 |
+| regex | 21,1 | - | 7,0 | 11,1 | 52,7 | - | 16,6 |
+| map | 18,1 | 36,4 | 9,9 | 22,4 | 63,5 | 9,9 | 22,9 |
+| startup | 0,2 | 0,2 | 1,6 | 10,0 | 47,3 | 2,0 | 15,7 |
+
+Jadi binary `gw` jauh terkecil di sini dan RSS-nya terendah pada
+fib, append, concat, dan startup, tetapi regex (21,1 MiB) dan map
+(18,1 MiB) memakai memori lebih banyak dari Go atau Rust pada beban
+yang sama.
+
+Historis, digantikan pengukuran 2.0.4 di atas dan disimpan hanya
+sebagai riwayat; jangan dikutip sebagai keadaan saat ini: 1.7.2,
+build `--release`, median 15 kali jalan proses utuh termasuk
+startup, milidetik, di VPS lab bersama yang sedang berbeban. PHP dan
+Blood waktu itu tidak terpasang.
 
 | Beban | gw --release | Go | Python | Node | Rust |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -158,7 +229,7 @@ dan Node di kelima beban, seri dengan Rust di fib(32), dan lebih cepat
 dari Rust pada append, concat, dan operasi map. Itu hanya
 menggambarkan pengukuran 1.7.2.
 
-Historis, digantikan pengukuran 1.7.2 di atas dan disimpan hanya
+Juga historis, digantikan kedua pengukuran di atas dan disimpan hanya
 sebagai riwayat; jangan dikutip sebagai keadaan saat ini: hasil 1.5.3
 di mesin lab (Xeon E5-2687W v4, Go 1.22, Python 3.12,
 Node 18, rustc 1.97 `-O`, median 9 kali jalan, milidetik):

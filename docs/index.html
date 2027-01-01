@@ -494,42 +494,45 @@ data-en="Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + c
 <h2 id="bench-h" data-id="Performa"
 data-en="Performance">Performance</h2></div>
 <p class="sec-intro"
-data-id="Lima beban yang sama di beberapa bahasa, checksum keluaran diverifikasi sama. Angka di bawah dari pengukuran 1.7.2, build --release, pengukuran terakhir; belum diukur ulang untuk rilis sesudahnya termasuk 1.9.8, jadi bukan klaim kecepatan saat ini. PHP dan Blood tidak terpasang di mesin lab, jadi dilewati."
-data-en="The same five workloads in several languages, with output checksums verified identical. The figures below are from the 1.7.2 measurement, --release build, the last measurement taken; they have not been remeasured for later releases including 1.9.8, so they are not a claim about current speed. PHP and Blood were not installed on the lab machine and were skipped.">The same five workloads in several languages, with output checksums verified identical. The figures below are from the 1.7.2 measurement, --release build, the last measurement taken; they have not been remeasured for later releases including 1.9.8, so they are not a claim about current speed. PHP and Blood were not installed on the lab machine and were skipped.</p>
+data-id="Enam beban yang sama di beberapa bahasa, checksum keluaran diverifikasi sama. Angka di bawah dari pengukuran 2.0.4 pada 2027-01-01, build --release: gw adalah compiler Rust, gwc adalah compiler self-hosted dari seed. Blood tidak terpasang di mesin lab, jadi dilewati."
+data-en="The same six workloads in several languages, with output checksums verified identical. The figures below are from the 2.0.4 measurement on 2027-01-01, --release builds: gw is the Rust compiler, gwc is the seed-built self-hosted compiler. Blood was not installed on the lab machine and was skipped.">The same six workloads in several languages, with output checksums verified identical. The figures below are from the 2.0.4 measurement on 2027-01-01, --release builds: gw is the Rust compiler, gwc is the seed-built self-hosted compiler. Blood was not installed on the lab machine and was skipped.</p>
 <div class="table-scroll">
 <table>
-<caption data-id="Median 15 kali jalan proses utuh termasuk startup, milidetik, di VPS lab yang sedang berbeban. Lebih kecil lebih baik. Tanda — berarti tidak diukur pada beban itu."
-data-en="Median of 15 whole-process runs including startup, milliseconds, on a lab VPS under load. Lower is better. A dash means not measured on that workload.">Median of 15 whole-process runs including startup, milliseconds, on a lab VPS under load. Lower is better. A dash means not measured on that workload.</caption>
+<caption data-id="Median 15 kali jalan proses utuh termasuk startup, milidetik, di VPS lab yang sedang berbeban. Lebih kecil lebih baik. Tanda — berarti tidak diukur pada beban itu; DNF berarti tidak selesai dalam timeout 20 detik."
+data-en="Median of 15 whole-process runs including startup, milliseconds, on a lab VPS under load. Lower is better. A dash means not measured on that workload; DNF means it did not finish within the 20 second timeout.">Median of 15 whole-process runs including startup, milliseconds, on a lab VPS under load. Lower is better. A dash means not measured on that workload; DNF means it did not finish within the 20 second timeout.</caption>
 <thead><tr>
 <th data-id="Beban" data-en="Workload">Workload</th>
-<th class="num">gw --release</th><th class="num">Go</th>
-<th class="num">Python</th><th class="num">Node</th><th class="num">Rust</th>
+<th class="num">gw --release</th><th class="num">gwc --release</th><th class="num">Go</th>
+<th class="num">Python</th><th class="num">Node</th><th class="num">Rust</th><th class="num">PHP</th>
 </tr></thead>
 <tbody>
 <tr><td>fib(32) <span data-id="rekursif" data-en="recursive">recursive</span></td>
-<td class="num"><span class="win">13.4</span></td><td class="num">34.9</td>
-<td class="num">750.7</td><td class="num">354.3</td><td class="num"><span class="win">13.4</span></td></tr>
+<td class="num"><span class="win">15.8</span></td><td class="num">159.3</td><td class="num">36.5</td>
+<td class="num">762.0</td><td class="num">358.8</td><td class="num">16.8</td><td class="num">272.4</td></tr>
 <tr><td>append 500k integers + sum</td>
-<td class="num"><span class="win">8.9</span></td><td class="num">36.1</td>
-<td class="num">134.9</td><td class="num">337.7</td><td class="num">10.1</td></tr>
+<td class="num">14.0</td><td class="num lose">DNF</td><td class="num">68.6</td>
+<td class="num">163.4</td><td class="num">458.0</td><td class="num"><span class="win">11.3</span></td><td class="num">47.7</td></tr>
 <tr><td>concatenate 100k × 10 characters</td>
-<td class="num"><span class="win">4.8</span></td><td class="num">20.9</td>
-<td class="num">54.5</td><td class="num">281.3</td><td class="num">6.0</td></tr>
+<td class="num">7.7</td><td class="num lose">DNF</td><td class="num">18.1</td>
+<td class="num">58.4</td><td class="num">330.4</td><td class="num"><span class="win">5.4</span></td><td class="num">33.4</td></tr>
 <tr><td>regex find-all 63 KB × 30</td>
-<td class="num"><span class="win">53.4</span></td><td class="num">358.2</td>
-<td class="num">209.2</td><td class="num">334.5</td><td class="num lose">—</td></tr>
+<td class="num"><span class="win">59.2</span></td><td class="num lose">DNF</td><td class="num">412.0</td>
+<td class="num">284.0</td><td class="num">359.9</td><td class="num lose">—</td><td class="num">69.2</td></tr>
 <tr><td>map: 100k inserts + lookups</td>
-<td class="num"><span class="win">56.4</span></td><td class="num">125.1</td>
-<td class="num">219.0</td><td class="num">411.1</td><td class="num">147.9</td></tr>
+<td class="num"><span class="win">65.4</span></td><td class="num">276.9</td><td class="num">140.1</td>
+<td class="num">220.3</td><td class="num">486.1</td><td class="num">119.4</td><td class="num">72.9</td></tr>
+<tr><td>startup (print 1)</td>
+<td class="num"><span class="win">0.8</span></td><td class="num">2.0</td><td class="num">6.3</td>
+<td class="num">61.7</td><td class="num">290.1</td><td class="num">2.2</td><td class="num">25.8</td></tr>
 </tbody>
 </table>
 </div>
 <div class="note">
-<p data-id="Pada pengukuran ini, gw --release lebih cepat dari Go, Python, dan Node di kelima beban, seri dengan Rust di fib(32), dan lebih cepat dari Rust pada append, concat, dan operasi map. PHP dan Blood tidak terpasang di mesin lab, jadi tidak diukur."
-data-en="In this run, gw --release was faster than Go, Python, and Node on all five workloads, tied Rust on fib(32), and was faster than Rust on append, concatenation, and map operations. PHP and Blood were not installed on the lab machine, so they were not measured.">In this run, gw --release was faster than Go, Python, and Node on all five workloads, tied Rust on fib(32), and was faster than Rust on append, concatenation, and map operations. PHP and Blood were not installed on the lab machine, so they were not measured.</p>
+<p data-id="Pada pengukuran ini, gw --release tercepat pada fib, regex, map, dan startup; Rust lebih cepat pada append dan concat, jadi tidak ada klaim tercepat di semua beban. PHP 8.3 menempel dekat pada regex dan map. Keluaran gwc self-hosted belum setara performanya: fib sekitar 10x lebih lambat dari gw dan append, concat, serta regex DNF lewat 20 detik — celah emitter yang diketahui, bukan hasil bahasa. Binary gw --release 49,8–69,8 KiB dan gwc --release 38,5–89,4 KiB pada beban ini, lawan Go sekitar 1,85 MiB dan Rust sekitar 4,25 MiB tanpa strip; rincian ukuran dan peak RSS ada di benchmark/README.md."
+data-en="In this run, gw --release was fastest on fib, regex, map, and startup; Rust was faster on append and concatenation, so there is no fastest-on-everything claim. PHP 8.3 was close behind on regex and map. The self-hosted gwc output is not at performance parity yet: fib about 10x slower than gw and append, concatenation, and regex DNF past 20 seconds — a known emitter gap, not a language result. gw --release binaries were 49.8-69.8 KiB and gwc --release 38.5-89.4 KiB on these workloads, against Go at about 1.85 MiB and Rust at about 4.25 MiB unstripped; size and peak RSS details are in benchmark/README.md.">In this run, gw --release was fastest on fib, regex, map, and startup; Rust was faster on append and concatenation, so there is no fastest-on-everything claim. PHP 8.3 was close behind on regex and map. The self-hosted gwc output is not at performance parity yet: fib about 10x slower than gw and append, concatenation, and regex DNF past 20 seconds — a known emitter gap, not a language result. gw --release binaries were 49.8-69.8 KiB and gwc --release 38.5-89.4 KiB on these workloads, against Go at about 1.85 MiB and Rust at about 4.25 MiB unstripped; size and peak RSS details are in benchmark/README.md.</p>
 <p><span data-id="Mesin lab dipakai bersama, jadi angka absolut bergeser antarjalan. Ulangi di mesinmu:"
 data-en="The lab machine is shared, so absolute numbers shift between runs. Repeat it on your machine:">The lab machine is shared, so absolute numbers shift between runs. Repeat it on your machine:</span>
-<code>python3 benchmark/perf.py --runs 15</code></p>
+<code>python3 benchmark/perf.py --runs 15 --timeout 20</code></p>
 </div>
 </div>
 </section>

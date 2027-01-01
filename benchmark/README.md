@@ -134,27 +134,96 @@ code pass rate.
 
 ## 3. Runtime speed against other languages
 
-`perf.py` runs the same five workloads in Gwejh Code, Go, Python,
-Node, and Rust. Each version is written idiomatically in its language
+`perf.py` runs the same six workloads in Gwejh Code, Go, Python,
+Node, Rust, and PHP (Blood too, when installed). Each version is written idiomatically in its language
 (Go uses `strings.Builder` for concat, Python uses `join`, regex
 patterns are compiled once in languages with regex objects) and prints
 the same checksum; the harness refuses to compare when checksums
 differ. Times are the median of whole-process runs, including
-startup, after one warm-up. Gwejh Code is measured twice: the default
-TinyCC build (`gw`) and `--release` with the system cc.
+startup, after one warm-up; a program slower than `--timeout`
+seconds on a run is reported DNF, not retried. The harness measures
+the Gwejh compiler it finds (`target/release/gw`, `./gw`, `./gwc`, or
+`$GW_BIN`) in its default and `--release` builds, and also prints
+executable sizes and peak RSS for the same programs.
 
 ```sh
 python3 benchmark/perf.py            # median of 7 runs
-python3 benchmark/perf.py --runs 9 --only fib,map
+python3 benchmark/perf.py --runs 15 --timeout 20
+GW_BIN=./gwc python3 benchmark/perf.py --runs 15 --timeout 20
 ```
 
-Last measured: 1.7.2, `--release` build, median of 15 whole-process
-runs including startup, milliseconds, on a shared lab VPS under load,
-output checksums verified identical. Lower is better; a dash means not
-measured on that workload. PHP and Blood were not installed on the lab
-machine and were skipped. These figures have not been remeasured for
-any later release, including the current 2.0.4, so current speed is
-unmeasured and no fastest claim is made.
+Last measured: 2.0.4 on 2027-01-01, median of 15 whole-process runs
+including startup, milliseconds, on a shared lab VPS under load
+(load average about 3-4, benchmark at nice 19 on cores 0-6), output
+checksums verified identical. Lower is better; a dash means not
+measured on that workload, and DNF means the program did not finish
+within the 20 second per-run timeout. Toolchains: Go 1.22.2,
+Python 3.12.3, Node 18.19.1, rustc 1.97.1 `-O`, PHP 8.3.6 CLI.
+Blood was not installed on the lab machine and was skipped. Two
+Gwejh Code compilers are shown: `gw --release` is the Rust compiler's
+release build, and `gwc --release` is the seed-built self-hosted
+compiler, measured in a second harness run minutes later on the same
+machine; the other columns are from the first run.
+
+| Workload | gw --release | gwc --release | Go | Python | Node | Rust | PHP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| recursive fib(32) | 15.8 | 159.3 | 36.5 | 762.0 | 358.8 | 16.8 | 272.4 |
+| append 500k integers + sum | 14.0 | DNF | 68.6 | 163.4 | 458.0 | 11.3 | 47.7 |
+| concatenate 100k x 10 characters | 7.7 | DNF | 18.1 | 58.4 | 330.4 | 5.4 | 33.4 |
+| regex find-all 63 KB x 30 | 59.2 | DNF | 412.0 | 284.0 | 359.9 | - | 69.2 |
+| map: 100k inserts + lookups | 65.4 | 276.9 | 140.1 | 220.3 | 486.1 | 119.4 | 72.9 |
+| startup (print 1) | 0.8 | 2.0 | 6.3 | 61.7 | 290.1 | 2.2 | 25.8 |
+
+Reading the 2.0.4 run as it is:
+
+- `gw --release` was fastest on fib, regex, map, and startup. Rust
+  was faster on append (11.3 vs 14.0) and concatenation (5.4 vs
+  7.7), so there is no fastest-on-everything claim.
+- PHP 8.3 CLI was close behind on regex (69.2) and map (72.9) and
+  beat Go on append, concatenation, regex, and map; it lost to Go
+  on fib and startup.
+- The self-hosted `gwc` output is not at performance parity yet:
+  fib about 10x slower than `gw`, map about 4x, and append,
+  concatenation, and regex DNF past 20 seconds. Append alone at
+  50k integers took 18.2 seconds in a single check, consistent with
+  copy-on-append/concatenate quadratic behaviour in the emitted
+  runtime. Startup (2.0) is fine. Closing this gap is emitter work,
+  not a language result: the same source through `gw` runs the
+  append workload in 14.0 ms.
+
+Executable size of the same programs, KiB (Go and Rust as produced
+by `go build` and `rustc -O`, unstripped; interpreted columns have
+no standalone binary):
+
+| Workload | gw --release | gwc --release | Go | Rust |
+| --- | ---: | ---: | ---: | ---: |
+| fib | 53.8 | 39.0 | 1849.4 | 4252.2 |
+| append | 49.8 | 39.2 | 1849.5 | 4253.3 |
+| concatenate | 49.8 | 40.3 | 1853.9 | 4252.6 |
+| regex | 69.8 | 89.4 | 2217.5 | - |
+| map | 57.8 | 43.0 | 1853.8 | 4277.6 |
+| startup | 49.8 | 38.5 | 1849.5 | 4251.7 |
+
+Peak RSS of the same programs, MiB, median of 3 runs (GNU time):
+
+| Workload | gw --release | gwc --release | Go | Python | Node | Rust | PHP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib | 0.2 | 0.2 | 1.5 | 10.0 | 50.6 | 2.0 | 15.7 |
+| append | 5.1 | - | 16.0 | 29.2 | 69.0 | 5.9 | 24.3 |
+| concatenate | 2.2 | - | 6.0 | 11.9 | 54.3 | 3.0 | 16.6 |
+| regex | 21.1 | - | 7.0 | 11.1 | 52.7 | - | 16.6 |
+| map | 18.1 | 36.4 | 9.9 | 22.4 | 63.5 | 9.9 | 22.9 |
+| startup | 0.2 | 0.2 | 1.6 | 10.0 | 47.3 | 2.0 | 15.7 |
+
+So `gw` binaries are by far the smallest here and its RSS is lowest
+on fib, append, concatenation, and startup, but regex (21.1 MiB)
+and map (18.1 MiB) use more memory than Go or Rust on the same
+workloads.
+
+Historical, superseded by the 2.0.4 measurement above and kept for
+history only; do not quote as current: 1.7.2, `--release` build,
+median of 15 whole-process runs including startup, milliseconds, on
+a shared lab VPS under load. PHP and Blood were not installed then.
 
 | Workload | gw --release | Go | Python | Node | Rust |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -169,7 +238,7 @@ on all five workloads, tied Rust on fib(32), and was faster than Rust
 on append, concatenation, and map operations. That describes the 1.7.2
 measurement only.
 
-Historical, superseded by the 1.7.2 measurement above and kept for
+Also historical, superseded by both measurements above and kept for
 history only; do not quote as current: 1.5.3 results on the lab
 machine (Xeon E5-2687W v4, Go 1.22, Python 3.12, Node 18, rustc 1.97 `-O`, median of 9 runs, milliseconds):
 

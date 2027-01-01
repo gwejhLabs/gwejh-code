@@ -11,9 +11,20 @@ package per workload with `blood build --release` (needs `blood` on
 PATH plus Clang 16+; BLOOD_CC may point at it). PHP runs the CLI
 interpreter, its normal deployment shape.
 
-Usage: python3 benchmark/perf.py [--runs 7] [--only fib,map]
-Needs: ./gw (or target/release/gw), go, python3, node, rustc, php, blood on PATH.
+Usage: python3 benchmark/perf.py [--runs 7] [--only fib,map] [--timeout 20]
+Needs: ./gw, ./gwc, or target/release/gw (or GW_BIN=/path/to/gw[c]),
+plus go, python3, node, rustc, php, blood on PATH for their columns.
 Missing tools are reported and skipped, never faked.
+
+Besides median whole-process time, the harness prints two more tables
+for the same built programs: executable size in KiB (a dash for the
+interpreted columns, whose script alone is not the runnable artifact)
+and peak RSS in MiB (median of 3 extra runs via GNU time).
+The "startup" workload prints 1 and does nothing else, so its time is
+process startup plus one line of output. A program that exceeds
+--timeout seconds on a run is reported as DNF for that workload and
+not retried, instead of hanging the harness; its size is still
+printed and its RSS is skipped.
 """
 
 import argparse
@@ -28,9 +39,14 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-GW = ROOT / "target/release/gw"
-if not GW.is_file():
-    GW = ROOT / "gw"
+GW = Path(os.environ["GW_BIN"]) if os.environ.get("GW_BIN") else None
+if GW is None:
+    for _cand in (ROOT / "target/release/gw", ROOT / "gw", ROOT / "gwc"):
+        if _cand.is_file():
+            GW = _cand
+            break
+    else:
+        GW = ROOT / "gw"
 
 # workload -> {lang: source}. All print one identical checksum line.
 WORKLOADS = {
@@ -198,6 +214,13 @@ fn main() {
 }
 """,
     },
+    "startup": {  # print 1; process startup + one line of output
+        "gw": "print(1)\n",
+        "go": "package main\nimport \"fmt\"\nfunc main() { fmt.Println(1) }\n",
+        "py": "print(1)\n",
+        "js": "console.log(1);\n",
+        "rs": "fn main() { println!(\"{}\", 1); }\n",
+    },
 }
 
 
@@ -211,13 +234,15 @@ WORKLOADS['fib']["blood"] = 'namespace bench\npub fn fib(n: i64) -> i64 {\n    i
 WORKLOADS['append']["blood"] = 'namespace bench\npub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {\n    let xs = Vec.new<i64>()\n    for i in 0..500000 { xs.push(i.to_i64()) }\n    let total: i64 = 0\n    for x in xs { total = total + x }\n    std.sys.Stdio.write_out("${total}\\n")?\n}\n'
 WORKLOADS['concat']["blood"] = 'namespace bench\npub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {\n    let s = ""\n    for i in 0..100000 { s.push("abcdefghij") }\n    std.sys.Stdio.write_out("${s.len()}\\n")?\n}\n'
 WORKLOADS['map']["blood"] = 'namespace bench\npub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {\n    let m = Map.new<str, i64>()\n    for i in 0..100000 { m.insert("k${i}", i.to_i64()) }\n    let total: i64 = 0\n    for i in 0..100000 { total = total + (m.get("k${i}") ?? 0) }\n    std.sys.Stdio.write_out("${total}\\n")?\n}\n'
+WORKLOADS['startup']["php"] = '<?php\necho 1, "\\n";\n'
+WORKLOADS['startup']["blood"] = 'namespace bench\npub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {\n    std.sys.Stdio.write_out("1\\n")?\n}\n'
 
 LANGS = ["gw", "gw-release", "go", "py", "js", "rs", "php", "blood"]
 
 
 def build_all(workload, sources, tmp):
-    """Return {lang: argv} for runnable programs, compiling where needed."""
-    cmds = {}
+    """Return ({lang: argv}, {lang: exe_size}) compiling where needed."""
+    cmds, sizes = {}, {}
     env = dict(os.environ, GOTOOLCHAIN="local", GOPROXY="off", GO111MODULE="off")
     for lang, src in sources.items():
         ext = {"gw": "gw", "go": "go", "py": "py", "js": "js", "rs": "rs", "php": "php", "blood": "blood"}[lang]
@@ -225,7 +250,7 @@ def build_all(workload, sources, tmp):
         path.write_text(src, encoding="utf-8")
         if lang == "gw":
             if not GW.is_file():
-                print("skip gw: compiler not found (./gw or target/release/gw)")
+                print("skip gw: compiler not found (./gw, ./gwc, target/release/gw, or GW_BIN)")
                 continue
             for name, extra in (("gw", []), ("gw-release", ["--release"])):
                 exe = tmp / f"{workload}-{name}"
@@ -233,6 +258,7 @@ def build_all(workload, sources, tmp):
                                    capture_output=True, text=True)
                 if r.returncode == 0:
                     cmds[name] = [str(exe)]
+                    sizes[name] = exe.stat().st_size
                 else:
                     print(f"skip {name}/{workload}: build failed\n{r.stderr}")
         elif lang == "go" and shutil.which("go"):
@@ -241,6 +267,7 @@ def build_all(workload, sources, tmp):
                                capture_output=True, text=True, env=env)
             if r.returncode == 0:
                 cmds["go"] = [str(exe)]
+                sizes["go"] = exe.stat().st_size
             else:
                 print(f"skip go/{workload}: build failed\n{r.stderr}")
         elif lang == "rs" and shutil.which("rustc"):
@@ -249,6 +276,7 @@ def build_all(workload, sources, tmp):
                                capture_output=True, text=True)
             if r.returncode == 0:
                 cmds["rs"] = [str(exe)]
+                sizes["rs"] = exe.stat().st_size
             else:
                 print(f"skip rs/{workload}: build failed\n{r.stderr}")
         elif lang == "py":
@@ -269,18 +297,27 @@ def build_all(workload, sources, tmp):
             exe = pkg / "bench"
             if r.returncode == 0 and exe.is_file():
                 cmds["blood"] = [str(exe)]
+                sizes["blood"] = exe.stat().st_size
             else:
                 print(f"skip blood/{workload}: build failed\n{r.stdout}{r.stderr}")
-    return cmds
+    return cmds, sizes
 
 
-def time_cmd(argv, runs):
-    """(median_ms, stdout) after one warmup; raises on nonzero exit."""
+def time_cmd(argv, runs, timeout=20):
+    """(median_ms, stdout) after one warmup; raises on nonzero exit.
+
+    Returns (None, None) when a run exceeds timeout seconds: the
+    workload is DNF for this language, reported as such, not retried.
+    """
     out = None
     times = []
     for i in range(runs + 1):
         t0 = time.perf_counter()
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=300)
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True,
+                               timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return None, None
         dt = (time.perf_counter() - t0) * 1000
         if r.returncode != 0:
             raise RuntimeError(f"{argv} exit {r.returncode}: {r.stderr[:300]}")
@@ -290,10 +327,44 @@ def time_cmd(argv, runs):
     return statistics.median(times), out
 
 
+def peak_rss_kb(argv, reps=3):
+    """Median peak RSS (KiB) over reps runs.
+
+    Measured through GNU time (/usr/bin/time -f %M) when present: a
+    direct fork+wait4 from this Python process would inherit the
+    parent's ru_maxrss high-water mark across exec and report the
+    harness's own footprint as a floor for every small program.
+    Without GNU time, fall back to fork+wait4 and accept that floor.
+    """
+    vals = []
+    gnu_time = "/usr/bin/time" if os.path.isfile("/usr/bin/time") else None
+    for _ in range(reps):
+        if gnu_time:
+            r = subprocess.run([gnu_time, "-f", "%M", *argv],
+                               capture_output=True, text=True, timeout=300)
+            if r.returncode != 0:
+                raise RuntimeError(f"{argv} failed during RSS run: {r.stderr[:300]}")
+            vals.append(int(r.stderr.strip().splitlines()[-1]))
+        else:
+            pid = os.fork()
+            if pid == 0:  # child: silence output, then exec
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(devnull, 1)
+                os.dup2(devnull, 2)
+                os.execvp(argv[0], argv)
+            _, status, ru = os.wait4(pid, 0)
+            if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
+                raise RuntimeError(f"{argv} failed during RSS run: status {status}")
+            vals.append(ru.ru_maxrss)
+    return statistics.median(vals)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--runs", type=int, default=7)
     ap.add_argument("--only", default="", help="comma list, e.g. fib,map")
+    ap.add_argument("--timeout", type=float, default=20,
+                    help="per-run timeout in seconds; slower is DNF")
     args = ap.parse_args()
     only = [w for w in args.only.split(",") if w] or list(WORKLOADS)
     for tool in ("go", "node", "rustc", "php", "blood"):
@@ -302,21 +373,43 @@ def main():
     print(f"{'workload':9}" + "".join(f"{lang:>12}" for lang in LANGS) + "   checksum")
     with tempfile.TemporaryDirectory(prefix="gw-perf-") as td:
         tmp = Path(td)
+        all_sizes, all_rss = {}, {}
         for name in only:
-            cmds = build_all(name, WORKLOADS[name], tmp)
+            cmds, sizes = build_all(name, WORKLOADS[name], tmp)
             row, checks = {}, set()
             for lang in LANGS:
                 if lang not in cmds:
                     continue
-                ms, out = time_cmd(cmds[lang], args.runs)
+                ms, out = time_cmd(cmds[lang], args.runs, args.timeout)
                 row[lang] = ms
-                checks.add(out)
+                if out is not None:
+                    checks.add(out)
             if len(checks) != 1:
                 print(f"{name}: CHECKSUM MISMATCH {checks}", file=sys.stderr)
                 return 1
             print(f"{name:9}" + "".join(
-                f"{row[lang]:12.1f}" if lang in row else f"{'-':>12}"
-                for lang in LANGS) + f"   {checks.pop()}")
+                f"{row[lang]:12.1f}" if row.get(lang) is not None
+                else f"{'DNF':>12}" if lang in row else f"{'-':>12}"
+                for lang in LANGS)
+                + f"   {checks.pop() if checks else 'no finisher'}")
+            all_sizes[name] = sizes
+            all_rss[name] = {lang: peak_rss_kb(cmds[lang])
+                             for lang in LANGS
+                             if lang in cmds and row.get(lang) is not None}
+        print("\nexecutable size, KiB (dash = interpreted, no standalone binary)")
+        print(f"{'workload':9}" + "".join(f"{lang:>12}" for lang in LANGS))
+        for name in only:
+            print(f"{name:9}" + "".join(
+                f"{all_sizes[name][lang] / 1024:12.1f}"
+                if lang in all_sizes[name] else f"{'-':>12}"
+                for lang in LANGS))
+        print("\npeak RSS, MiB (median of 3 runs, GNU time %M)")
+        print(f"{'workload':9}" + "".join(f"{lang:>12}" for lang in LANGS))
+        for name in only:
+            print(f"{name:9}" + "".join(
+                f"{all_rss[name][lang] / 1024:12.1f}"
+                if lang in all_rss[name] else f"{'-':>12}"
+                for lang in LANGS))
     return 0
 
 
