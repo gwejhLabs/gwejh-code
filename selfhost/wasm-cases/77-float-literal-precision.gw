@@ -1,0 +1,24 @@
+// A float literal crosses at its exact source value, not
+// at the %.15g text the AST dump records: each print below
+// amplifies a last-bit difference the recorded text would
+// lose (1.0000000000000002 records as 1.0), and the
+// below-maximum spelling must not clamp to the maximum.
+// Both backends print the same lines.
+let x = 1.0000000000000002
+print((x - 1.0) * 4503599627370496.0)
+let y = 0.1234567890123456789
+print((y - 0.123456789012345) * 1000000000000000.0)
+print(1.7976931348623157e308 / 1.7976931348623157e308)
+print(str(1.7976931348623155e308 < 1.7976931348623157e308))
+print(-1.0000000000000002 + 1.0)
+const PI2 = 3.14159265358979323846
+print((PI2 - 3.141592653589793) * 1000000000000000.0)
+fn scaled(v: float = 1.0000000000000002) -> float {
+    return (v - 1.0) * 4503599627370496.0
+}
+print(scaled())
+print(scaled(1.5))
+let xs = [1.0000000000000002, 2.5]
+print((xs[0] - 1.0) * 4503599627370496.0)
+print(1_000.000_001)
+print(5e-324 / 5e-324)

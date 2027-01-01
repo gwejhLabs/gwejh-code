@@ -1,4 +1,0 @@
-// An effects needs clause has no Wasm subset equivalent:
-// gw run accepts it, the Wasm backend refuses it by name.
-fn double(n: int) needs pure -> int { return n * 2 }
-print(double(21))

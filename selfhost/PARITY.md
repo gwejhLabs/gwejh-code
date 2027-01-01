@@ -137,6 +137,38 @@ match, and `gw check` accepts the modified checker/emit/Wasm
 .gw sources. Full suites and the seed refresh belong to the
 integration release.
 
+Wasm effects/ownership and float literals (lane
+gw1100-wasmeffects on the 1.9.8 tree at 94f3daf, not yet
+released, seed not refreshed): the self-hosted Wasm backend
+now lowers the effects and ownership contracts exactly as
+the Rust backend does -- a needs clause on a function,
+method, or generic is accepted and dropped, a provide
+block is an ordinary scoped block, and move/borrow infer
+and emit the inner value unchanged -- so the last two
+wasm-cases/reject/ programs (effects needs, ownership
+move) joined the corpus as 76-effects-ownership (positive,
+both backends) and 78-generic-effects-ownership
+(superset), and the reject directory is empty with no
+other valid-program reject known. A float literal now
+crosses at its exact source spelling (the raw text
+parselib keeps, as the C emitter already emitted) instead
+of the %.15g AST-dump text, so 1.0000000000000002 keeps
+its last bit and a below-maximum spelling is not clamped
+to the maximum (77-float-literal-precision, positive).
+Extern functions as values stay refused by name in the
+backend, recorded here as a spec decision rather than a
+subset gap: both checkers refuse the program itself (E205
+unknown variable, checker case extern-fn-value), so
+accepting it in Wasm alone would diverge from gw run.
+Bounded measurement on the lane: sh selfhost/check-wasm.sh
+passes (18 positive cases match gw wasm byte for byte, 60
+superset cases match gw run, the host cases as before, 0
+negative cases), examples/ownership.gw matches gw run
+through the backend, examples/effects.gw runs through it,
+and gw check accepts the modified wasm sources. The full
+suites and the seed refresh belong to the integration
+release.
+
 Measured 2027-01-01 on the 1.9.7 tree (the 1.9.6 release
 0722e77 plus checker unknown-return lane 0c410e2
 cherry-picked as 6099dab, resolving its duplicate

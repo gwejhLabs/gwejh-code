@@ -506,6 +506,12 @@ fn wasm_stmt(ctx: WasmCtx, node: Node) -> str {
     if kind == "match" {
         return wasm_stmt_match(ctx, node)
     }
+    if kind == "provide" {
+        // An effects provide block is a checker contract
+        // around an ordinary scoped block, exactly as the
+        // Rust backend lowers it.
+        return wasm_block(ctx, node.kids)
+    }
     return wasm_fail("statement " + kind)
 }
 

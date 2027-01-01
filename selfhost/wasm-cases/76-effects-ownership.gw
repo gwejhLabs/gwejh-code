@@ -1,0 +1,40 @@
+// Effects and ownership are checker contracts with no
+// runtime shape: a needs clause on a function or a method,
+// a provide block, and move/borrow expressions lower to
+// the plain function, block, and value, exactly as the
+// Rust Wasm backend lowers them, so this case sits in the
+// positive corpus (both backends, output compared).
+fn double(n: int) needs pure -> int { return n * 2 }
+fn announce() needs io {
+    print("announced")
+}
+record Box {
+    v: int,
+    fn get() needs pure -> int { return self.v }
+}
+fn consume(xs: [int]) -> int { return sum(xs) }
+fn caller() needs io -> int {
+    provide io {
+        announce()
+        return double(3)
+    }
+}
+print(double(21))
+print(Box{v: 7}.get())
+provide io {
+    announce()
+}
+provide pure {
+    let inner = 5
+    print(double(inner))
+}
+print(caller())
+let data = [1, 2, 3]
+print(sum(borrow data))
+print(consume(move data))
+data = [4, 5]
+let moved = move data
+print(sum(borrow moved))
+let word = "halo"
+let taken = move word
+print(taken)

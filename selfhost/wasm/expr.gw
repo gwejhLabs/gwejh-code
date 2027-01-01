@@ -36,7 +36,14 @@ want: str) -> str {
         return "    i64.const " + wasm_rest(node) + "\n"
     }
     if kind == "float" {
-        let text = wasm_rest(node)
+        // The raw source spelling is exact; the node text is
+        // the %.15g form parselib recorded for the AST dump,
+        // which can name a different double (1.0000000000000002
+        // records as 1.0). The C emitter already emits raw;
+        // do the same here, as the Rust backend emits the
+        // exact value. Synthesized nodes carry no raw and
+        // keep the recorded text.
+        let text = node.raw != "" ? node.raw : wasm_rest(node)
         let data = bytes(text)
         let bi = 0
         while bi < len(data) {
@@ -48,10 +55,13 @@ want: str) -> str {
             }
             bi += 1
         }
-        // The node text is the %.15g form parselib recorded;
-        // near the top of the range that text rounds back to
-        // infinity (1.79769313486232e+308), so clamp an
-        // overflowing literal to the largest finite double.
+        // Only the %.15g fallback text can overflow on the
+        // way back near the top of the range
+        // (1.79769313486232e+308 rounds to infinity), so
+        // clamp that form to the largest finite double; a
+        // raw spelling is in range by construction (the
+        // parser refuses an out-of-range literal) and must
+        // cross exactly, below-maximum spellings included.
         let epos = index_of(text, "e")
         if epos < 0 {
             epos = index_of(text, "E")
@@ -66,8 +76,9 @@ want: str) -> str {
             while len(mantissa) < 15 {
                 mantissa += "0"
             }
-            if exponent > 308 || (exponent == 308 &&
-                int(mantissa) > 179769313486231) {
+            if node.raw == "" && (exponent > 308 ||
+                (exponent == 308 &&
+                int(mantissa) > 179769313486231)) {
                 return "    f64.const 0x1.fffffffffffffp1023\n"
             }
         }
@@ -982,6 +993,11 @@ want: str) -> str {
         args = wasm_expand_args(ctx, args)
         return wasm_closure_call(ctx, ty,
             wasm_expr(ctx, node.kids[0], ""), args)
+    }
+    if kind == "move" || kind == "borrow" {
+        // Ownership is a checker contract: emit the inner
+        // value unchanged, as in the Rust backend.
+        return wasm_expr(ctx, node.kids[0], want)
     }
     return wasm_fail("expression " + kind)
 }

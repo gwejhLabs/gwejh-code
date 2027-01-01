@@ -1,0 +1,24 @@
+// The generic forms of the same contracts: a generic
+// function and a generic record method carrying a needs
+// clause, a needs function as a value, and move/borrow
+// over generic values. gw wasm
+// refuses generics, so this is a superset case compared
+// against gw run.
+fn ident[T](x: T) needs pure -> T { return x }
+record Cell[T] {
+    v: T,
+    fn get() needs pure -> T { return self.v }
+}
+fn consume[T](xs: [T]) needs pure -> int { return len(xs) }
+fn double(n: int) needs pure -> int { return n * 2 }
+print(ident(9))
+print(ident("halo"))
+print(Cell[int]{v: 7}.get())
+let data = [1, 2, 3]
+print(consume(borrow data))
+print(consume(move data))
+provide pure {
+    print(ident(41) + 1)
+}
+let g = double
+print(g(10))

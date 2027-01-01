@@ -57,6 +57,10 @@ want: str) -> str {
                     "' (annotate it)")
             }
             if func.is_extern {
+                // Not a subset gap: both checkers refuse an
+                // extern name as a value (E205 unknown
+                // variable), so refusing it here by name is
+                // parity with gw run, not a missing lowering.
                 return wasm_fail("function '" + name +
                     "' (extern) as a value")
             }
@@ -629,6 +633,11 @@ want: str) -> str {
         wasm_check_call_args(ctx, "closure", args,
             wasm_fn_param_types(ty), empty_flags)
         return wasm_fn_ret_type(ty)
+    }
+    if kind == "move" || kind == "borrow" {
+        // Ownership is a checker contract: the value itself
+        // crosses unchanged, as in the Rust backend.
+        return wasm_infer(ctx, node.kids[0], want)
     }
     return wasm_fail("expression " + kind)
 }

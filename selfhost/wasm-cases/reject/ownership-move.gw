@@ -1,5 +1,0 @@
-// An ownership move has no Wasm subset equivalent: gw run
-// accepts it, the Wasm backend refuses it by name.
-fn consume(xs: [int]) -> int { return sum(xs) }
-let data = [1, 2, 3]
-print(consume(move data))

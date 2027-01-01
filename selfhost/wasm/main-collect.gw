@@ -5,8 +5,9 @@
 // monomorphize; inherited records are flattened (parent
 // fields first) and inherit method copies, trait defaults
 // included, with a concrete-type tag slot for dynamic
-// dispatch. Async functions and rest parameters are refused
-// by name. Not a standalone program (no main).
+// dispatch. An effects needs clause is accepted and
+// dropped: it is a checker contract with no runtime shape.
+// Not a standalone program (no main).
 
 import "../parselib.gw"
 import "ctx.gw"
@@ -244,6 +245,12 @@ fn wasm_collect_fn(ctx: WasmCtx, node: Node) -> void {
                 wasm_fail("return type " + ret)
                 return
             }
+        } else if kid.kind == "needs" {
+            // An effects needs clause is a checker contract
+            // with no runtime shape, exactly as in the Rust
+            // backend, which collects the function and drops
+            // the clause: accept and ignore it.
+            continue
         } else if kid.kind == "body" {
             body = kid
         } else {

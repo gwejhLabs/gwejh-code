@@ -23,7 +23,10 @@
 // and maps (including the index pair form), break/continue,
 // choose (a ? b : c), ??, ?., string templates, slicing,
 // spread, comprehensions and reduce generators, array
-// concatenation, and the builtins print, len, sum, append,
+// concatenation, effects needs clauses and provide blocks
+// and ownership move/borrow (checker contracts, lowered to
+// the plain function, block, and value), and the builtins
+// print, len, sum, append,
 // str, int, float, abs, sqrt, floor, ceil, trunc, ok, err,
 // unwrap_or, is_none, map_get, map_has, map_del, map_values,
 // map_merge, map_clear, concat, clamp, min, max, substr,

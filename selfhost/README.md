@@ -584,9 +584,17 @@ called inside a lambda resolve there exactly as at top
 level -- they name no variable, so they are never captures,
 while a user function of the same name still shadows them
 and a host/ptr builtin call wins over a local or parameter
-of the same name, as natively. Extern functions as values
-and everything else outside the subset are refused by
-name, with `error: wasm subset: ...` and exit 1. A
+of the same name, as natively. Effects and ownership lower
+as checker contracts with no runtime shape, exactly as in
+the Rust backend: a `needs` clause on a function, method,
+or generic is accepted and dropped, a `provide` block is an
+ordinary scoped block, and `move`/`borrow` emit the inner
+value unchanged. An extern function as a value is refused
+by name, which is parity rather than a subset gap: both
+checkers refuse the program itself (`E205` unknown
+variable; checker case `extern-fn-value`). Everything else
+outside the subset is likewise refused by name, with
+`error: wasm subset: ...` and exit 1. A
 program that spawns imports a shared `env.memory` (maximum
 65536 pages, the wasm32 limit) instead of defining one: the
 heap pointer moves to the shared cell at address 0, seeded
@@ -631,9 +639,11 @@ closure calls dispatch through a generated switch per fn
 signature, so the module needs no table. Float printing is
 the native `%.15g` form (plus `.0` on a bare integer),
 computed exactly from the binary value; a float literal
-itself still carries the `%.15g` text `parselib.gw`
-recorded, the same known truncation the C emitter has, with
-an overflowing literal clamped to the largest finite double.
+itself crosses at its exact source spelling (the raw text
+`parselib.gw` keeps beside the `%.15g` AST-dump text, as
+the C emitter already emitted), so a last-bit spelling
+such as `1.0000000000000002` keeps its bit and a
+below-maximum spelling is not clamped to the maximum.
 Fifteen measured supersets are accepted here and refused by
 `gw wasm` (string interpolation, tuples, closures, generics,
 inheritance, imports, capture, slicing/spread/comprehension,

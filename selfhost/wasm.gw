@@ -112,11 +112,19 @@
 // error forms (sql_open err("sqlite open failed"), the
 // SqlDb methods their failure values), since the host
 // has no TLS or sqlite3 service.
-// Network std:http entry points, other externs, extern
-// functions as values, the remaining non-inlined std:
-// modules, and everything else outside the subset are
-// refused by name with
-// "error: wasm subset: ..." and exit 1.
+// Effects and ownership are checker contracts with no
+// runtime shape, lowered exactly as the Rust backend
+// lowers them: a needs clause on a function, method, or
+// generic is accepted and dropped, a provide block is an
+// ordinary scoped block, and move/borrow emit the inner
+// value unchanged. A float literal crosses at its exact
+// source spelling (the raw text parselib keeps), not at
+// the %.15g text the AST dump records. An extern function
+// as a value is refused by name here and is not a subset
+// gap: both checkers refuse the program itself (E205
+// unknown variable), so refusing it is parity. Everything
+// else outside the subset is likewise refused by name
+// with "error: wasm subset: ..." and exit 1.
 // Much of this is a measured superset: `gw wasm` refuses it,
 // so those corpus cases compare against `gw run`.
 //
@@ -138,7 +146,9 @@
 // assembles both WAT modules (selfhost/wat-run.py, since the
 // lab box has Node but no wat2wasm), runs them under the same
 // host, and compares the output byte for byte; reject/ cases
-// must be refused clearly here while `gw run` accepts them.
+// (currently none: the last two, effects and ownership,
+// joined the positive corpus) must be refused clearly here
+// while `gw run` accepts them.
 // The same modules are imported by gwc.gw as its emit-wasm
 // command, so the fixed-point compiler carries the backend.
 //
