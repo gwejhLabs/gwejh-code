@@ -18,7 +18,9 @@
 #      directives to the .gw source (plain emit-c carries
 #      none), build -g links -g -O0 unstripped with DWARF
 #      naming the .gw file/line (addr2line/gdb when the
-#      host has them), and -g --release is refused.
+#      host has them), multi-file imports and std: modules
+#      #line to their file/import name, debug locals keep
+#      their source names, and -g --release is refused.
 #   3. Cache parity: a repeat build is served from
 #      GW_CACHE_DIR without invoking cc (counted through a
 #      CC wrapper), editing an imported file invalidates it,
@@ -161,14 +163,113 @@ else
     echo "debug addr2line check skipped: no addr2line/nm"
 fi
 if command -v gdb > /dev/null 2>&1; then
-    gdb -batch -ex "break debug.gw:3" -ex run -ex bt \
+    gdb -batch -ex "set pagination off" \
+        -ex "break debug.gw:3" -ex run \
+        -ex "info locals" -ex "print total" -ex bt \
+        -ex continue \
         "$work/proj/prog-debug" > "$work/gdb.out" 2>&1 \
         || true
     grep -q "debug.gw:3" "$work/gdb.out" \
         || fail "gdb does not stop at debug.gw:3: $(cat "$work/gdb.out")"
-    echo "debug gdb ok: breakpoint at debug.gw:3"
+    grep -q "total = 42" "$work/gdb.out" \
+        || fail "gdb locals do not show total = 42: $(cat "$work/gdb.out")"
+    echo "debug gdb ok: breakpoint at debug.gw:3, total = 42"
 else
     echo "debug gdb check skipped: no gdb"
+fi
+# Multi-file + std: imports and local names: an imported
+# file #lines to its canonical path, a std: module to its
+# import name (std:math, no file on disk), generated code
+# resets to gw-generated instead of inheriting the last
+# .gw line, and debug locals carry their source names
+# (a name that would shadow libc, like printf, keeps the
+# generated _gw_vN instead).
+cat > "$work/proj/debug-lib.gw" <<'GW'
+fn compute(base: int) -> int {
+    let doubled = base * 2
+    let shifted = doubled + 2
+    return shifted
+}
+GW
+cat > "$work/proj/debug-main.gw" <<'GW'
+import "debug-lib.gw"
+import "std:math"
+fn main() {
+    let start = 20
+    let result = compute(start)
+    let values = [10.0, 20.0, 30.0]
+    let average = math_mean(values)
+    let printf = 7
+    print(result)
+    print(average)
+    print(printf)
+}
+GW
+run_bounded "$work/gwc-new" emit-c -g "$work/proj/debug-main.gw" \
+    > "$work/debug-multi.c" 2> "$work/build.out" \
+    || { cat "$work/build.out" >&2; fail "emit-c -g multi-file failed"; }
+grep -q '#line 1 ".*/debug-lib.gw"' "$work/debug-multi.c" \
+    || fail "emit-c -g has no #line for the imported file"
+grep -q '#line 3 ".*/debug-main.gw"' "$work/debug-multi.c" \
+    || fail "emit-c -g has no #line for the entry main"
+grep -q '#line [0-9][0-9]* "std:math"' "$work/debug-multi.c" \
+    || fail "emit-c -g has no #line for std:math"
+grep -q '#line 1 "gw-generated"' "$work/debug-multi.c" \
+    || fail "emit-c -g has no gw-generated reset"
+grep -q 'long long doubled =' "$work/debug-multi.c" \
+    || fail "debug local doubled does not keep its source name"
+grep -q 'compute(long long base)' "$work/debug-multi.c" \
+    || fail "debug parameter base does not keep its source name"
+if grep -q 'long long printf' "$work/debug-multi.c"; then
+    fail "debug local printf shadows the libc printf"
+fi
+run_bounded "$work/gwc-new" build -g "$work/proj/debug-main.gw" \
+    -o "$work/proj/prog-debug-multi" > "$work/build.out" 2>&1 \
+    || { cat "$work/build.out" >&2; fail "multi-file debug build failed"; }
+got=$("$work/proj/prog-debug-multi" | tr '\n' ' ')
+[ "$got" = "42 20.0 7 " ] \
+    || fail "multi-file debug binary printed '$got'"
+if command -v addr2line > /dev/null 2>&1 \
+    && command -v nm > /dev/null 2>&1; then
+    for sym in compute math_mean; do
+        sym_addr=$(nm "$work/proj/prog-debug-multi" \
+            | awk -v s="$sym" '$3 == s {print $1; exit}')
+        [ -n "$sym_addr" ] || fail "debug binary has no $sym symbol"
+        addr2line -f -e "$work/proj/prog-debug-multi" "$sym_addr" \
+            > "$work/addr2line.out" 2>&1 \
+            || fail "addr2line failed on $sym"
+        case $sym in
+        compute) want="debug-lib.gw:" ;;
+        *) want="std:math:" ;;
+        esac
+        grep -q "$want" "$work/addr2line.out" \
+            || fail "addr2line does not map $sym to $want: $(cat "$work/addr2line.out")"
+    done
+    echo "debug addr2line ok: compute in debug-lib.gw, math_mean in std:math"
+fi
+if command -v readelf > /dev/null 2>&1; then
+    readelf --debug-dump=info "$work/proj/prog-debug-multi" \
+        2>/dev/null | grep -q "DW_AT_name.*: doubled$" \
+        || fail "DWARF has no local named doubled"
+    echo "debug DWARF ok: local doubled by source name"
+fi
+if command -v gdb > /dev/null 2>&1; then
+    gdb -batch -ex "set pagination off" \
+        -ex "break debug-lib.gw:3" -ex "break math_mean" \
+        -ex run -ex "info locals" -ex next \
+        -ex "print shifted" -ex bt -ex continue -ex bt \
+        -ex continue \
+        "$work/proj/prog-debug-multi" > "$work/gdb.out" 2>&1 \
+        || true
+    grep -q "doubled = 40" "$work/gdb.out" \
+        || fail "gdb locals do not show doubled = 40: $(cat "$work/gdb.out")"
+    grep -q '= 42' "$work/gdb.out" \
+        || fail "gdb next/print does not show shifted 42: $(cat "$work/gdb.out")"
+    grep -q "gw-generated" "$work/gdb.out" \
+        || fail "gdb main frame is not gw-generated: $(cat "$work/gdb.out")"
+    grep -q "std:math" "$work/gdb.out" \
+        || fail "gdb math_mean frame is not std:math: $(cat "$work/gdb.out")"
+    echo "debug gdb ok: import step/locals, std:math frame, gw-generated main"
 fi
 before=$(cc_calls)
 run_bounded "$work/gwc-new" build -g "$work/proj/debug.gw" \

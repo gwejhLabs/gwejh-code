@@ -571,6 +571,17 @@ fn emit_line_directive(node: Node, ctx: EmitCtx) -> str {
         + "\"\n"
 }
 
+// End a #line run in a debug emit: generated code
+// after a function definition (wrappers, vtables, the
+// C main) has no .gw source, and without a reset it
+// inherits the last statement's file with an inflated
+// line (a backtrace showed main at main.gw:120). The
+// reset names it gw-generated instead, honestly.
+fn emit_line_reset(ctx: EmitCtx) -> str {
+    if !ctx.debug_lines { return "" }
+    return "\n#line 1 \"gw-generated\"\n"
+}
+
 fn emit_stmt(node: Node, ctx: EmitCtx) -> str {
     return emit_line_directive(node, ctx)
         + emit_stmt_inner(node, ctx)

@@ -229,22 +229,41 @@ executable when one is present, else the system `cc`
 `build -g` (or `--debug`) is the DWARF debug build: the
 emitter prefixes every function definition and statement
 with a `#line` directive naming the `.gw` file and line
-it came from (imports included; the runtime header and
-`std:` modules have no `.gw` file on disk and carry
-none), and the link is `-g -O0` with frame pointers, no
-section garbage collection, and no stripping, so
-`gdb prog` breaks on `file.gw:line` and `addr2line`
-maps addresses back to Gwejh Code source. On a payload
-build a usable system cc compiles against the payload
-musl at `-g -O0` (still static musl, like `--release`
-at `-O3`), falling back to the payload TinyCC with
-`tcc -g` when no cc is usable or the cc build fails;
+it came from -- the entry file and every imported file
+by canonical path, a `std:` module by its import name
+(`std:math`; it has no file on disk, so a debugger
+shows the line but cannot list the source, and breaks
+there by function name or a quoted `'std:math':line`).
+Generated code (wrappers, vtables, the C `main`) resets
+to `gw-generated` instead of inheriting the last `.gw`
+line, and the runtime header carries no directives.
+Debug locals and parameters keep their source names in
+the C, so `gdb` `info locals` / `print name` show the
+`.gw` name and value; a name that would shadow a C
+keyword, a libc/runtime identifier or macro, a
+generated `gw_`/`Gw`/`_gw` name, or a program
+declaration keeps the generated `_gw_vN` instead, and a
+repeated visible name gets a `_2` suffix. The link is
+`-g -O0` with frame pointers, no section garbage
+collection, and no stripping, so `gdb prog` breaks on
+`file.gw:line`, steps statement by statement (`next`
+stays in the `.gw` line; `step` can enter a runtime
+helper), and `addr2line` maps addresses back to Gwejh
+Code source. On a payload build a usable system cc
+compiles against the payload musl at `-g -O0` (still
+static musl, like `--release` at `-O3`), falling back
+to the payload TinyCC with `tcc -g` when no cc is
+usable or the cc build fails; TinyCC `-g` is stabs, not
+DWARF, and it prefixes the generated-C directory onto
+`#line` paths, so there a debugger breaks by function
+name and the frame still names the `.gw` file and line.
 `--target aarch64 -g` likewise links `-g -O0` unstripped
 for a cross debugger. `-g` and `--release` cannot
 combine. `emit-c -g` prints the same `#line` C without
 building; a plain `emit-c`/`build` carries no `#line`
-directives and stays byte-identical, so no source paths
-leak into release C or the seed fixed point.
+directives, keeps the generated local names, and stays
+byte-identical, so no source paths leak into release C
+or the seed fixed point.
 
 Flags may come before or after the file, and `-o PATH` or a
 positional output both work, as in `gw build FILE [-o PATH]

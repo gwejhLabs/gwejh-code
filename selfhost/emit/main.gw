@@ -32,8 +32,10 @@ fn emit_program(entry_path: str) -> str {
 // function definitions carry #line directives back to
 // their .gw source (see emit_line_directive), so the
 // DWARF a cc -g link produces names Gwejh Code files
-// and lines. The runtime header and std: modules carry
-// none; they have no .gw file on disk.
+// and lines. Imported files name their canonical path;
+// a std: module names its import (std:math), having no
+// file on disk; the runtime header and generated code
+// carry none and reset to gw-generated.
 fn emit_program_debug(entry_path: str,
 debug_lines: bool) -> str {
     let empty_seen: [str] = []
@@ -121,6 +123,15 @@ debug_lines: bool) -> str {
                     std_module.text)
             }
             emit_annotate_locs(std_module, source)
+            if debug_lines {
+                // A std: module has no file on disk, but
+                // its source text and line numbers are
+                // real: stamp it under its import name
+                // (std:math) so a debug emit #lines into
+                // it and a debugger can break there by
+                // function or by quoted 'std:math':LINE.
+                emit_stamp_nodes(std_module, path, source)
+            }
             for part in std_module.kids {
                 if part.kind == "import" {
                     let imp = import_path_of(part)
@@ -1014,6 +1025,7 @@ debug_lines: bool) -> str {
     let out = join([join(prototypes, ""), join(helper_defs, ""),
         ctx.extra["code"], join(mono_defs, ""), emit_vtables(ctx),
         join(plain_defs, ""),
+        emit_line_reset(ctx) +
         "int main(int _gw_argc, char **_gw_argv) {\n" +
         "gw_gc_set_stack_base((void *)&_gw_argc);\n" +
         "gw_main_state = gw_exc_state(); " +

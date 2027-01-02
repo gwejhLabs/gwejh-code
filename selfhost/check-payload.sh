@@ -74,7 +74,11 @@
 #      extern fallback note no longer claims there is no
 #      usable payload when the payload merely declined
 #      the library.
-#  11. Re-embedding the same payload into the embedded gwc
+#  11. A -g build through the payload both ways: system
+#      cc against the payload musl (static DWARF naming
+#      the imported file and the std: import) and the
+#      TinyCC fallback (tcc -g stabs naming the same).
+#  12. Re-embedding the same payload into the embedded gwc
 #      reproduces it byte for byte (the old archive is
 #      stripped, the tar/gzip are deterministic), and
 #      --strip returns a plain gwc that needs a companion
@@ -352,6 +356,101 @@ got=$(run_bounded "$work/fixture-release-fallback") \
 [ "$got" = "12503" ] \
     || fail "--release fallback fixture printed '$got'"
 echo "release fallback ok: failing cc noted, TinyCC build runs"
+
+echo "== embedded: build -g, payload musl cc and TinyCC routes"
+# A debug build through the payload, both ways: with a
+# system cc it compiles -g -O0 against the payload musl
+# (static, DWARF naming the imported .gw file and the
+# std:math import); with no usable cc the TinyCC
+# fallback gets tcc -g, which is stabs, not DWARF --
+# the line/local records still name the .gw source and
+# the source local, but TinyCC prefixes the generated-C
+# directory onto #line paths in its SOL records, so a
+# debugger breaks there by function name, not file:line.
+mkdir -p "$work/debugproj"
+cat > "$work/debugproj/lib.gw" <<'GW'
+fn compute(base: int) -> int {
+    let doubled = base * 2
+    let shifted = doubled + 2
+    return shifted
+}
+GW
+cat > "$work/debugproj/main.gw" <<'GW'
+import "lib.gw"
+import "std:math"
+fn main() {
+    let result = compute(20)
+    let average = math_mean([10.0, 20.0, 30.0])
+    print(result)
+    print(average)
+}
+GW
+out=$(env -u CC -u GW_MUSL_CC -u GW_GWC_PAYLOAD \
+    GW_NO_CACHE=1 GW_GWC_PAYLOAD_CACHE="$work/payload-cache" \
+    timeout -k 5 "$timeout_s" nice -n 10 "$work/alone/gwc" \
+    build -g "$work/debugproj/main.gw" \
+    -o "$work/debugproj/prog-musl") \
+    || fail "embedded build -g with a system cc failed"
+[ "$out" = "build ok: $work/debugproj/prog-musl (payload, cc -g)" ] \
+    || fail "debug cc build line was '$out'"
+got=$("$work/debugproj/prog-musl" | tr '\n' ' ')
+[ "$got" = "42 20.0 " ] || fail "debug musl binary printed '$got'"
+if command -v readelf > /dev/null 2>&1; then
+    readelf -S "$work/debugproj/prog-musl" | grep -q ".debug_line" \
+        || fail "debug musl binary has no .debug_line"
+    if readelf -l "$work/debugproj/prog-musl" 2>/dev/null \
+            | grep -q INTERP; then
+        fail "debug musl binary has PT_INTERP; not static"
+    fi
+fi
+if command -v addr2line > /dev/null 2>&1 \
+    && command -v nm > /dev/null 2>&1; then
+    for sym in compute math_mean; do
+        sym_addr=$(nm "$work/debugproj/prog-musl" \
+            | awk -v s="$sym" '$3 == s {print $1; exit}')
+        [ -n "$sym_addr" ] || fail "debug musl binary has no $sym"
+        addr2line -f -e "$work/debugproj/prog-musl" "$sym_addr" \
+            > "$work/addr2line.out" 2>&1 \
+            || fail "addr2line failed on debug musl $sym"
+        case $sym in
+        compute) want="lib.gw:" ;;
+        *) want="std:math:" ;;
+        esac
+        grep -q "$want" "$work/addr2line.out" \
+            || fail "addr2line does not map debug musl $sym to $want: $(cat "$work/addr2line.out")"
+    done
+fi
+echo "debug musl ok: (payload, cc -g) static DWARF, lib.gw + std:math"
+out=$(alone_no_cc build -g "$work/debugproj/main.gw" \
+    -o "$work/debugproj/prog-tcc") \
+    || fail "embedded build -g through TinyCC failed"
+[ "$out" = "build ok: $work/debugproj/prog-tcc (payload)" ] \
+    || fail "debug TinyCC build line was '$out'"
+got=$("$work/debugproj/prog-tcc" | tr '\n' ' ')
+[ "$got" = "42 20.0 " ] || fail "debug TinyCC binary printed '$got'"
+if command -v readelf > /dev/null 2>&1; then
+    readelf -S "$work/debugproj/prog-tcc" | grep -q ".stab" \
+        || fail "debug TinyCC binary has no .stab (tcc -g stabs)"
+fi
+if command -v objdump > /dev/null 2>&1; then
+    objdump --stabs "$work/debugproj/prog-tcc" 2>/dev/null \
+        > "$work/stabs.out" || fail "objdump --stabs failed"
+    grep -q "lib.gw" "$work/stabs.out" \
+        || fail "TinyCC stabs do not name lib.gw"
+    grep -q "doubled:" "$work/stabs.out" \
+        || fail "TinyCC stabs do not name the doubled local"
+fi
+if command -v gdb > /dev/null 2>&1; then
+    gdb -batch -ex "set pagination off" \
+        -ex "break compute" -ex run -ex next -ex next \
+        -ex "print shifted" -ex continue \
+        "$work/debugproj/prog-tcc" > "$work/gdb.out" 2>&1 || true
+    grep -q "lib.gw" "$work/gdb.out" \
+        || fail "gdb TinyCC frame does not name lib.gw: $(cat "$work/gdb.out")"
+    grep -q "= 42" "$work/gdb.out" \
+        || fail "gdb TinyCC shifted is not 42: $(cat "$work/gdb.out")"
+fi
+echo "debug TinyCC ok: (payload) tcc -g stabs name lib.gw + doubled"
 
 # Flip one byte of a file in place (offset from the start).
 flip_byte() {

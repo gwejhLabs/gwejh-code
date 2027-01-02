@@ -34,10 +34,9 @@ record EmitLoader {
 // that file's text, like the checker loader
 // (check_stamp_node), so a #line directive can name the
 // .gw file and line a statement or function came from
-// after imports merge. Only a debug emit pays for this;
-// std: source modules are never stamped (they have no
-// file on disk to point a debugger at), so their code
-// keeps generated-C locations.
+// after imports merge. Only a debug emit pays for this.
+// std: source modules are stamped by the merge in
+// emit/main.gw under their import name (std:math).
 fn emit_stamp_nodes(node: Node, path: str,
 source: str) -> void {
     let stack = node_stack_new()

@@ -604,8 +604,18 @@ fn emit_for_pair(node: Node, ctx: EmitCtx) -> str {
         let start_tmp = fresh(ctx, "start")
         let end_tmp = fresh(ctx, "end")
         let idx_tmp = fresh(ctx, "i")
-        mark_var(ctx, first, "int")
-        mark_var(ctx, second, "int")
+        // Plain emit declares both names directly; a
+        // debug emit routes them through declare_var
+        // (deny/suffix rules, exact source names).
+        let first_cname = first
+        let second_cname = second
+        if ctx.debug_lines {
+            first_cname = declare_var(ctx, first, "int")
+            second_cname = declare_var(ctx, second, "int")
+        } else {
+            mark_var(ctx, first, "int")
+            mark_var(ctx, second, "int")
+        }
         ctx.grow_state[first] = ""
         ctx.grow_state[second] = ""
         ctx.grow_depth += 1
@@ -617,9 +627,11 @@ fn emit_for_pair(node: Node, ctx: EmitCtx) -> str {
             ") (void)gw_isub(" + end_tmp + ", " + start_tmp +
             ", " + node_loc(source) + "); long long " +
             idx_tmp + " = 0; for (long long " +
-            second + " = " + start_tmp + "; " + second + " < " +
-            end_tmp + "; " + second + "++, " + idx_tmp +
-            "++) { long long " + first + " = " + idx_tmp + ";\n" +
+            second_cname + " = " + start_tmp + "; " +
+            second_cname + " < " + end_tmp + "; " +
+            second_cname + "++, " + idx_tmp +
+            "++) { long long " + first_cname + " = " +
+            idx_tmp + ";\n" +
             pair_body + "} }\n"
     }
     let ty = node_type(source, ctx)
@@ -627,8 +639,15 @@ fn emit_for_pair(node: Node, ctx: EmitCtx) -> str {
         let keys_tmp = fresh(ctx, "keys")
         let idx_tmp = fresh(ctx, "i")
         let emitted = emit_expr_want(source, ctx, ty)
-        mark_var(ctx, first, "int")
-        mark_var(ctx, second, "str")
+        let first_cname = first
+        let second_cname = second
+        if ctx.debug_lines {
+            first_cname = declare_var(ctx, first, "int")
+            second_cname = declare_var(ctx, second, "str")
+        } else {
+            mark_var(ctx, first, "int")
+            mark_var(ctx, second, "str")
+        }
         ctx.grow_state[first] = ""
         ctx.grow_state[second] = ""
         ctx.grow_depth += 1
@@ -637,8 +656,9 @@ fn emit_for_pair(node: Node, ctx: EmitCtx) -> str {
         return "{ GwArrS " + keys_tmp + " = gw_map_keys_" +
             map_suffix(ty, ctx) + "(" + emitted + "); for (long long " +
             idx_tmp + " = 0; " + idx_tmp + " < " + keys_tmp +
-            ".len; " + idx_tmp + "++) { long long " + first + " = " +
-            idx_tmp + "; const char *" + second + " = " + keys_tmp +
+            ".len; " + idx_tmp + "++) { long long " +
+            first_cname + " = " + idx_tmp + "; const char *" +
+            second_cname + " = " + keys_tmp +
             ".data[" + idx_tmp + "];\n" +
             pair_body + "} }\n"
     }
@@ -646,8 +666,16 @@ fn emit_for_pair(node: Node, ctx: EmitCtx) -> str {
         let arr_tmp = fresh(ctx, "arr")
         let idx_tmp = fresh(ctx, "i")
         let emitted = emit_expr_want(source, ctx, ty)
-        mark_var(ctx, first, "int")
-        mark_var(ctx, second, elem_type(ty))
+        let first_cname = first
+        let second_cname = second
+        if ctx.debug_lines {
+            first_cname = declare_var(ctx, first, "int")
+            second_cname = declare_var(ctx, second,
+                elem_type(ty))
+        } else {
+            mark_var(ctx, first, "int")
+            mark_var(ctx, second, elem_type(ty))
+        }
         ctx.grow_state[first] = ""
         ctx.grow_state[second] = ""
         ctx.grow_depth += 1
@@ -655,9 +683,11 @@ fn emit_for_pair(node: Node, ctx: EmitCtx) -> str {
         ctx.grow_depth -= 1
         return "{ " + c_type(ty, ctx) + " " + arr_tmp + " = " + emitted +
             "; for (long long " + idx_tmp + " = 0; " + idx_tmp +
-            " < " + arr_tmp + ".len; " + idx_tmp + "++) { long long " +
-            first + " = " + idx_tmp + "; " +
-            decl_of(elem_type(ty), second, ctx) + " = " + arr_tmp +
+            " < " + arr_tmp + ".len; " + idx_tmp +
+            "++) { long long " + first_cname + " = " +
+            idx_tmp + "; " +
+            decl_of(elem_type(ty), second_cname, ctx) +
+            " = " + arr_tmp +
             ".data[" + idx_tmp + "];\n" +
             pair_body + "} }\n"
     }

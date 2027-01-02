@@ -569,8 +569,97 @@ fn c_var_name(ctx: EmitCtx, name: str) -> str {
     return map_has(ctx.var_names, name) ? ctx.var_names[name] : name
 }
 
+// The C name a user variable carries in a debug emit
+// (gwc build -g), or "" to keep the generated _gw_vN.
+// Plain emit always keeps _gw_vN, byte-identical; a
+// debug emit names the C local exactly like the .gw
+// variable so gdb info locals / print name show the
+// source name and value. A name is refused when it is
+// not a plain C identifier, when it could shadow a C
+// keyword, a libc/runtime identifier or macro the
+// emitted code calls, a generated gw_/Gw/_gw name, or
+// a program declaration (function, record, const,
+// enum, extern, std function): shadowing any of those
+// in scope could break the generated calls around it.
+// A shadowed or repeated name in the same visible
+// scope gets a _2, _3, ... suffix, so the C stays
+// valid; the first declaration keeps the exact name.
+fn debug_var_cname(ctx: EmitCtx, name: str) -> str {
+    if !ctx.debug_lines { return "" }
+    let data = bytes(name)
+    if len(data) == 0 { return "" }
+    for i in range(len(data)) {
+        let b = data[i]
+        let ok = b == 95 || (b >= 65 && b <= 90) ||
+            (b >= 97 && b <= 122) ||
+            (i > 0 && b >= 48 && b <= 57)
+        if !ok { return "" }
+    }
+    if starts_with(name, "gw_") ||
+        starts_with(name, "_gw") ||
+        starts_with(name, "Gw") { return "" }
+    if name in ["auto", "break", "case", "char", "const",
+        "continue", "default", "do", "double", "else",
+        "enum", "extern", "float", "for", "goto", "if",
+        "inline", "int", "long", "register", "restrict",
+        "return", "short", "signed", "sizeof", "static",
+        "struct", "switch", "typedef", "union",
+        "unsigned", "void", "volatile", "while", "_Bool",
+        "_Complex", "bool", "true", "false", "NULL",
+        "EOF", "errno", "stdin", "stdout", "stderr",
+        "main", "printf", "fprintf", "sprintf",
+        "snprintf", "vsnprintf", "puts", "putchar",
+        "fputs", "fwrite", "fread", "fopen", "fclose",
+        "fflush", "malloc", "calloc", "realloc", "free",
+        "memcpy", "memmove", "memset", "memcmp",
+        "strlen", "strcmp", "strncmp", "strcpy",
+        "strcat", "strdup", "strchr", "strstr", "atoi",
+        "atof", "strtol", "strtod", "exit", "abort",
+        "getenv", "setenv", "unsetenv", "system",
+        "popen", "pclose", "time", "clock", "sleep",
+        "usleep", "nanosleep", "pthread_create",
+        "pthread_join", "pthread_self", "assert",
+        "sqrt", "pow", "fabs", "floor", "ceil", "sin",
+        "cos", "tan", "exp", "log", "log10", "fmod",
+        "round", "trunc", "isnan", "isinf", "rand",
+        "srand", "qsort", "bsearch", "open", "read",
+        "write", "close", "socket", "bind", "listen",
+        "accept", "connect", "send", "recv", "poll",
+        "select", "stat", "mkdir", "unlink", "rename",
+        "remove", "access", "fork", "execvp", "waitpid",
+        "signal", "raise", "kill", "getpid", "size_t",
+        "ssize_t", "FILE", "DIR", "pid_t", "pthread_t",
+        "int64_t", "uint64_t", "int32_t", "uint32_t",
+        "uint8_t", "off_t", "time_t", "clock_t"] {
+        return ""
+    }
+    if map_has(ctx.fn_rets, name) ||
+        map_has(ctx.records, name) ||
+        map_has(ctx.const_types, name) ||
+        map_has(ctx.enums, name) ||
+        map_has(ctx.externs, name) ||
+        map_has(ctx.std_fns, name) {
+        return ""
+    }
+    let candidate = name
+    let suffix = 2
+    while true {
+        let taken = false
+        for other in ctx.var_names {
+            if ctx.var_names[other] == candidate {
+                taken = true
+            }
+        }
+        if !taken { return candidate }
+        candidate = name + "_" + str(suffix)
+        suffix += 1
+    }
+    return ""
+}
+
 fn declare_var(ctx: EmitCtx, name: str, kind: str) -> str {
-    let cname = fresh(ctx, "v")
+    let cname = debug_var_cname(ctx, name)
+    if cname == "" { cname = fresh(ctx, "v") }
     mark_var(ctx, name, kind)
     ctx.var_names[name] = cname
     return cname

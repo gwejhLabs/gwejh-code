@@ -78,7 +78,15 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
         let keys_tmp = fresh(ctx, "keys")
         let idx_tmp = fresh(ctx, "i")
         let emitted = emit_expr_want(source, ctx, ty)
-        mark_var(ctx, var_name, "str")
+        // Plain emit declares the key under its own name;
+        // a debug emit routes it through declare_var so
+        // the deny/suffix rules apply like every local.
+        let key_cname = var_name
+        if ctx.debug_lines {
+            key_cname = declare_var(ctx, var_name, "str")
+        } else {
+            mark_var(ctx, var_name, "str")
+        }
         ctx.grow_state[var_name] = ""
         ctx.grow_depth += 1
         let map_body = emit_block(node.kids[1], ctx)
@@ -86,7 +94,7 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
         return "{ GwArrS " + keys_tmp + " = gw_map_keys_" +
             map_suffix(ty, ctx) + "(" + emitted + "); for (long long " +
             idx_tmp + " = 0; " + idx_tmp + " < " + keys_tmp +
-            ".len; " + idx_tmp + "++) { const char *" + var_name +
+            ".len; " + idx_tmp + "++) { const char *" + key_cname +
             " = " + keys_tmp + ".data[" + idx_tmp + "];\n" +
             map_body + "} }\n"
     }
@@ -140,6 +148,7 @@ fn emit_fn(node: Node, base: EmitCtx, subst: {str: str},
     c_name: str, self_type: str) -> str {
     return emit_line_directive(node, base)
         + emit_fn_inner(node, base, subst, c_name, self_type)
+        + emit_line_reset(base)
 }
 
 fn emit_fn_inner(node: Node, base: EmitCtx,
