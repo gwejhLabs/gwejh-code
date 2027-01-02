@@ -1091,25 +1091,29 @@ want: str) -> str {
 }
 
 fn wasm_expr(ctx: WasmCtx, node: Node, want: str) -> str {
-    let key = chain_key(node)
-    if map_has(ctx.chain_stack, key)
-        && ctx.chain_stack[key] == "1" {
-        // A chain fold already emitted this level; its value
-        // is on the Wasm stack.
-        return ""
+    if ctx.chain_active > 0 {
+        let key = chain_key(node)
+        if map_has(ctx.chain_stack, key)
+            && ctx.chain_stack[key] == "1" {
+            // A chain fold already emitted this level; its
+            // value is on the Wasm stack.
+            return ""
+        }
     }
     if ctx.chain_level {
         ctx.chain_level = false
         return wasm_expr_wanted(ctx, node, want)
     }
-    let coalesce = coalesce_levels(node)
-    if len(coalesce) >= chain_fold_min() {
-        return wasm_expr_coalesce_chain(ctx, node, coalesce,
-            want)
-    }
-    let levels = chain_levels(node)
-    if len(levels) >= chain_fold_min() {
-        return wasm_expr_chain(ctx, node, levels, want)
+    if chain_is_level(node) {
+        let coalesce = coalesce_levels(node)
+        if len(coalesce) >= chain_fold_min() {
+            return wasm_expr_coalesce_chain(ctx, node,
+                coalesce, want)
+        }
+        let levels = chain_levels(node)
+        if len(levels) >= chain_fold_min() {
+            return wasm_expr_chain(ctx, node, levels, want)
+        }
     }
     return wasm_expr_wanted(ctx, node, want)
 }
@@ -1120,6 +1124,7 @@ fn wasm_expr(ctx: WasmCtx, node: Node, want: str) -> str {
 // the stack, exactly where the recursive walk left it.
 fn wasm_expr_chain(ctx: WasmCtx, node: Node, levels: [Node],
     want: str) -> str {
+    ctx.chain_active += 1
     let bottom = chain_bottom(node)
     let types = wasm_infer_chain_levels(ctx, levels, bottom)
     let wanted = wasm_resolve_type(ctx, want)
@@ -1170,6 +1175,7 @@ fn wasm_expr_chain(ctx: WasmCtx, node: Node, levels: [Node],
         ctx.chain_stack[chain_key(level)] = ""
         ctx.chain_types[chain_key(level)] = ""
     }
+    ctx.chain_active -= 1
     let joined = join(parts, "")
     if wrap_inner != "" {
         return wasm_wrap_optional(ctx, wrap_inner, joined)

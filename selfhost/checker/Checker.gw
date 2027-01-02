@@ -144,15 +144,25 @@ record Checker {
     std_origins: {str: str},
     std_origin_order: [str],
     race_summaries: {str: str},
+    // Summary keys the current summary walk consulted, while
+    // race_recording: the worklist in race_compute_summaries
+    // rewalks a function only when a summary it consulted
+    // changes, instead of every function every round.
+    race_consulted: {str: str},
+    race_recording: bool,
     env_closures: [str],
     closure_env: {str: str},
     // Stored-handler bindings by path (jobs.*, h.cb),
     // for spawn and whole-body data-race checks.
     path_closures: {str: str},
     // Long flat chain fold: recorded level types by chain_key,
-    // and the one-level guard for the level being inferred.
+    // the one-level guard for the level being inferred, and
+    // how many folds are active. The memo is only populated
+    // inside a fold, so infer consults it only then instead
+    // of building a chain_key for every expression node.
     chain_types: {str: str},
-    chain_level: bool
+    chain_level: bool,
+    chain_active: int
 }
 
 // Point the diagnostic at a node: its byte offset and the

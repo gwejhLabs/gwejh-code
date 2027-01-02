@@ -79,10 +79,15 @@ record EmitCtx {
     default_nodes: [Node],
     // Long flat chain fold: staged level values and level
     // types by chain_key (blanked after a fold; map_del is
-    // quadratic in the runtime map), plus the one-level guard.
+    // quadratic in the runtime map), the one-level guard,
+    // and how many folds are active. The memos are only
+    // populated inside a fold, so the expression walks
+    // consult them only then instead of building a
+    // chain_key for every expression node.
     chain_values: {str: str},
     chain_types: {str: str},
     chain_level: bool,
+    chain_active: int,
     // Per-function growable-string candidates (name ->
     // owner id) and whether the body contains try, both
     // set by the scan in stmt-mark-var.gw before emitting
@@ -154,6 +159,7 @@ fn clone_ctx(base: EmitCtx) -> EmitCtx {
         chain_values: base.chain_values,
         chain_types: base.chain_types,
         chain_level: base.chain_level,
+        chain_active: base.chain_active,
         grow_strs: base.grow_strs,
         grow_state: base.grow_state,
         grow_loops: base.grow_loops,

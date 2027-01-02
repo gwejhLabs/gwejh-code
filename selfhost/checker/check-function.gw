@@ -451,6 +451,32 @@ functions: [Node]) -> void {
         }
         annotated = append(annotated, has_returns)
     }
+    // Record methods by bare method name, in declaration
+    // order: a ".method" reference links every one, and
+    // scanning every function name for every such
+    // reference was quadratic in the program size.
+    let method_index: {str: [int]} = {}
+    let method_at = 0
+    while method_at < len(names) {
+        let full = names[method_at]
+        let dot = -1
+        let dot_at = 0
+        while dot_at < len(full) {
+            if substr(full, dot_at, dot_at + 1) == "." {
+                dot = dot_at
+            }
+            dot_at += 1
+        }
+        if dot >= 0 {
+            let method = substr(full, dot + 1, len(full))
+            let owners: [int] = []
+            if map_has(method_index, method) {
+                owners = method_index[method]
+            }
+            method_index[method] = append(owners, method_at)
+        }
+        method_at += 1
+    }
     let forward: {str: [int]} = {}
     let reverse: {str: [int]} = {}
     let edge_at = 0
@@ -469,26 +495,13 @@ functions: [Node]) -> void {
         for ref in collect_call_refs(body, no_refs) {
             if starts_with(ref, ".") {
                 let method = substr(ref, 1, len(ref))
-                let j = 0
-                while j < len(names) {
-                    let dot = -1
-                    let dot_at = 0
-                    while dot_at < len(names[j]) {
-                        if substr(names[j], dot_at,
-                            dot_at + 1) == "." {
-                            dot = dot_at
-                        }
-                        dot_at += 1
-                    }
-                    if dot >= 0
-                        && substr(names[j], dot + 1,
-                            len(names[j])) == method {
+                if map_has(method_index, method) {
+                    for j in method_index[method] {
                         forward[str(i)] = append(
                             forward[str(i)], j)
                         reverse[str(j)] = append(
                             reverse[str(j)], i)
                     }
-                    j += 1
                 }
             } else if map_has(index_of_name, ref) {
                 let j = index_of_name[ref]

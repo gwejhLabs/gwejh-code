@@ -257,7 +257,11 @@ record WasmCtx {
     infer_scope_dirty: bool,
     // Long flat chain fold: level types and already-emitted
     // levels by chain_key (blanked after a fold; map_del is
-    // quadratic in the runtime map), plus the one-level guard.
+    // quadratic in the runtime map), the one-level guard,
+    // and how many folds are active. The memos are only
+    // populated inside a fold, so the expression walks
+    // consult them only then instead of building a
+    // chain_key for every expression node.
     chain_types: {str: str},
     chain_stack: {str: str},
     chain_level: bool,
@@ -272,7 +276,8 @@ record WasmCtx {
     builder_scan_decls: int,
     builder_scan_finally: bool,
     builder_scan_locals: [str],
-    builder_scan_candidates: [str]
+    builder_scan_candidates: [str],
+    chain_active: int
 }
 
 fn wasm_fail(msg: str) -> str {

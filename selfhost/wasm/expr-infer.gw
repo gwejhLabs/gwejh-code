@@ -703,24 +703,28 @@ fn wasm_infer_node_key(node: Node) -> str {
 // not already make (instantiations dedupe by concrete name
 // and keep their E216 caps on every new one).
 fn wasm_infer(ctx: WasmCtx, node: Node, want: str) -> str {
-    let chain_key_text = chain_key(node)
-    if map_has(ctx.chain_types, chain_key_text)
-        && ctx.chain_types[chain_key_text] != "" {
-        return ctx.chain_types[chain_key_text]
+    if ctx.chain_active > 0 {
+        let chain_key_text = chain_key(node)
+        if map_has(ctx.chain_types, chain_key_text)
+            && ctx.chain_types[chain_key_text] != "" {
+            return ctx.chain_types[chain_key_text]
+        }
     }
     if ctx.chain_level {
         ctx.chain_level = false
         return wasm_infer_wanted(ctx, node,
             wasm_resolve_type(ctx, want))
     }
-    let coalesce = coalesce_levels(node)
-    if len(coalesce) >= chain_fold_min() {
-        return wasm_infer_coalesce_chain(ctx, node, coalesce,
-            want)
-    }
-    let levels = chain_levels(node)
-    if len(levels) >= chain_fold_min() {
-        return wasm_infer_chain(ctx, node, levels, want)
+    if chain_is_level(node) {
+        let coalesce = coalesce_levels(node)
+        if len(coalesce) >= chain_fold_min() {
+            return wasm_infer_coalesce_chain(ctx, node,
+                coalesce, want)
+        }
+        let levels = chain_levels(node)
+        if len(levels) >= chain_fold_min() {
+            return wasm_infer_chain(ctx, node, levels, want)
+        }
     }
     let wanted = wasm_resolve_type(ctx, want)
     let key = wasm_scope_key(ctx) + "|" +
@@ -770,6 +774,7 @@ fn wasm_infer_chain_levels(ctx: WasmCtx, levels: [Node],
 
 fn wasm_infer_chain(ctx: WasmCtx, node: Node, levels: [Node],
     want: str) -> str {
+    ctx.chain_active += 1
     let bottom = chain_bottom(node)
     let types = wasm_infer_chain_levels(ctx, levels, bottom)
     ctx.chain_level = true
@@ -777,11 +782,13 @@ fn wasm_infer_chain(ctx: WasmCtx, node: Node, levels: [Node],
     ctx.chain_level = false
     ctx.chain_types[chain_key(bottom)] = ""
     for level in levels { ctx.chain_types[chain_key(level)] = "" }
+    ctx.chain_active -= 1
     return result
 }
 
 fn wasm_infer_coalesce_chain(ctx: WasmCtx, node: Node,
     levels: [Node], want: str) -> str {
+    ctx.chain_active += 1
     let operands = coalesce_operands(node)
     let index = 0
     while index < len(operands) - 1 {
@@ -804,6 +811,7 @@ fn wasm_infer_coalesce_chain(ctx: WasmCtx, node: Node,
         ctx.chain_types[chain_key(operand)] = ""
     }
     for level in levels { ctx.chain_types[chain_key(level)] = "" }
+    ctx.chain_active -= 1
     return result
 }
 

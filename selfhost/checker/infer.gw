@@ -90,13 +90,19 @@ fn is_record_ty(c: Checker, ty: str) -> bool {
 
 // Inferensi tipe ekspresi; "unknown" berarti di luar subset.
 fn infer(c: Checker, node: Node) -> str {
-    let key = chain_key(node)
-    if map_has(c.chain_types, key) && c.chain_types[key] != "" {
-        c.err_pos = node.pos
-        return c.chain_types[key]
+    if c.chain_active > 0 {
+        let key = chain_key(node)
+        if map_has(c.chain_types, key)
+            && c.chain_types[key] != "" {
+            c.err_pos = node.pos
+            return c.chain_types[key]
+        }
     }
     if c.chain_level {
         c.chain_level = false
+        return infer_inner(c, node)
+    }
+    if !chain_is_level(node) {
         return infer_inner(c, node)
     }
     let coalesce = coalesce_levels(node)
@@ -114,6 +120,7 @@ fn infer(c: Checker, node: Node) -> str {
     // context belongs to the top level only.
     let expected = c.expected
     c.expected = ""
+    c.chain_active += 1
     let bottom = chain_bottom(node)
     let bottom_needs_context = (bottom.kind == "array"
         || bottom.kind == "map") && len(bottom.kids) == 0
@@ -133,6 +140,7 @@ fn infer(c: Checker, node: Node) -> str {
     }
     c.chain_types[chain_key(bottom)] = ""
     for level in levels { c.chain_types[chain_key(level)] = "" }
+    c.chain_active -= 1
     return result
 }
 
@@ -145,6 +153,7 @@ fn infer_coalesce_chain(c: Checker, node: Node,
     levels: [Node]) -> str {
     let expected = c.expected
     c.expected = ""
+    c.chain_active += 1
     let operands = coalesce_operands(node)
     let index = 0
     while index < len(operands) - 1 {
@@ -166,6 +175,7 @@ fn infer_coalesce_chain(c: Checker, node: Node,
         c.chain_types[chain_key(operand)] = ""
     }
     for level in levels { c.chain_types[chain_key(level)] = "" }
+    c.chain_active -= 1
     return result
 }
 

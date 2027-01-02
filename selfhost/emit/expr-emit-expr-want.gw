@@ -119,13 +119,18 @@ fn emit_comprehension(node: Node, ctx: EmitCtx, want: str) -> str {
 }
 
 fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
-    let key = chain_key(node)
-    if map_has(ctx.chain_values, key)
-        && ctx.chain_values[key] != "" {
-        return ctx.chain_values[key]
+    if ctx.chain_active > 0 {
+        let key = chain_key(node)
+        if map_has(ctx.chain_values, key)
+            && ctx.chain_values[key] != "" {
+            return ctx.chain_values[key]
+        }
     }
     if ctx.chain_level {
         ctx.chain_level = false
+        return emit_expr_want_inner(node, ctx, want)
+    }
+    if !chain_is_level(node) {
         return emit_expr_want_inner(node, ctx, want)
     }
     let coalesce = coalesce_levels(node)
@@ -142,6 +147,7 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
     // ordinary one-level arm with the staged left value, so
     // neither this walk nor the C string copying grows with
     // the chain. Level types are computed once, bottom up.
+    ctx.chain_active += 1
     let bottom = chain_bottom(node)
     let types = node_type_chain(levels, bottom, ctx)
     let top_ty = types[len(types) - 1]
@@ -203,6 +209,7 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
         ctx.chain_values[chain_key(level)] = ""
         ctx.chain_types[chain_key(level)] = ""
     }
+    ctx.chain_active -= 1
     let joined = join(parts, "")
     if wrap_want != "" {
         return wrap_optional_code(wrap_want, joined, ctx)
@@ -215,6 +222,7 @@ fn emit_expr_want(node: Node, ctx: EmitCtx, want: str) -> str {
 // this walk nor the C nesting grows with the chain.
 fn emit_coalesce_chain(node: Node, levels: [Node],
     ctx: EmitCtx, want: str) -> str {
+    ctx.chain_active += 1
     let operands = coalesce_operands(node)
     let types = node_type_coalesce_chain(node, levels, ctx)
     let result_ty = types[0]
@@ -261,6 +269,7 @@ fn emit_coalesce_chain(node: Node, levels: [Node],
         ctx.chain_types[chain_key(operand)] = ""
     }
     for level in levels { ctx.chain_types[chain_key(level)] = "" }
+    ctx.chain_active -= 1
     let joined = join(parts, "")
     if wrap_want != "" {
         return wrap_optional_code(wrap_want, joined, ctx)

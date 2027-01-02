@@ -91,10 +91,12 @@ fn emit_binary_chain(node: Node, ctx: EmitCtx,
 want: str) -> str {
     // A chain fold already staged the left value; collecting
     // the subchain here would emit it a second time.
-    if len(node.kids) > 0
-        && map_has(ctx.chain_values, chain_key(node.kids[0]))
-        && ctx.chain_values[chain_key(node.kids[0])] != "" {
-        return ""
+    if ctx.chain_active > 0 && len(node.kids) > 0 {
+        let left_key = chain_key(node.kids[0])
+        if map_has(ctx.chain_values, left_key)
+            && ctx.chain_values[left_key] != "" {
+            return ""
+        }
     }
     let group = binary_chain_group(node_rest(node))
     if group == "" { return "" }

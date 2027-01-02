@@ -118,6 +118,7 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
     let empty_report_files: {str: str} = {}
     let empty_report_sources: {str: str} = {}
     let empty_race_summaries: {str: str} = {}
+    let empty_race_consulted: {str: str} = {}
     let empty_std_origins: {str: str} = {}
     let empty_std_origin_order: [str] = []
     let empty_closure_env: {str: str} = {}
@@ -158,10 +159,13 @@ fn collect_and_check(loader: Loader, strict: bool) -> void {
         std_origins: empty_std_origins,
         std_origin_order: empty_std_origin_order,
         race_summaries: empty_race_summaries,
+        race_consulted: empty_race_consulted,
+        race_recording: false,
         env_closures: empty_inst_queue,
         closure_env: empty_closure_env,
         path_closures: empty_path_closures,
-        chain_types: empty_path_closures, chain_level: false}
+        chain_types: empty_path_closures, chain_level: false,
+        chain_active: 0}
     // Known std: modules register from their inline
     // sources (checker/std-register.gw): signatures,
     // record fields, externs, and declaration origins are

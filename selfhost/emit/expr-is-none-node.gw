@@ -56,17 +56,23 @@ fn literal_elem_type(kids: [Node], ctx: EmitCtx) -> str {
 }
 
 fn node_type(node: Node, ctx: EmitCtx) -> str {
-    let key = chain_key(node)
-    if map_has(ctx.chain_types, key)
-        && ctx.chain_types[key] != "" {
-        return ctx.chain_types[key]
+    if ctx.chain_active > 0 {
+        let key = chain_key(node)
+        if map_has(ctx.chain_types, key)
+            && ctx.chain_types[key] != "" {
+            return ctx.chain_types[key]
+        }
     }
     if ctx.chain_level {
         ctx.chain_level = false
         return node_type_inner(node, ctx)
     }
+    if !chain_is_level(node) {
+        return node_type_inner(node, ctx)
+    }
     let coalesce = coalesce_levels(node)
     if len(coalesce) >= chain_fold_min() {
+        ctx.chain_active += 1
         let types = node_type_coalesce_chain(node, coalesce, ctx)
         let result = types[0]
         for operand in coalesce_operands(node) {
@@ -75,16 +81,19 @@ fn node_type(node: Node, ctx: EmitCtx) -> str {
         for level in coalesce {
             ctx.chain_types[chain_key(level)] = ""
         }
+        ctx.chain_active -= 1
         return result
     }
     let levels = chain_levels(node)
     if len(levels) < chain_fold_min() {
         return node_type_inner(node, ctx)
     }
+    ctx.chain_active += 1
     let types = node_type_chain(levels, chain_bottom(node), ctx)
     let result = types[len(types) - 1]
     ctx.chain_types[chain_key(chain_bottom(node))] = ""
     for level in levels { ctx.chain_types[chain_key(level)] = "" }
+    ctx.chain_active -= 1
     return result
 }
 

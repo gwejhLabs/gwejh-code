@@ -230,6 +230,7 @@ debug_lines: bool) -> str {
         fn_required: {}, decl_order: [], method_order: [],
         default_keys: [], default_nodes: [],
         chain_values: {}, chain_types: {}, chain_level: false,
+        chain_active: 0,
         grow_strs: {}, grow_state: {},
         grow_loops: {}, grow_depth: 0,
         fn_has_try: false, entry_file: loader.entry_file,

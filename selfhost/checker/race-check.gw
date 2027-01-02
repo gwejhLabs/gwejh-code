@@ -52,10 +52,19 @@ record RaceWalk {
     loop_depth: int,
     pending: [str],
     // Long flat chain fold: visited level keys, the one-level
-    // guard, and memoized type guesses by chain_key.
+    // guard, how many folds are active (the visited set is
+    // only populated inside one, so race_expr consults it
+    // only then), and memoized type guesses by chain_key.
     chain_visited: {str: str},
     chain_level: bool,
-    guess_cache: {str: str}
+    chain_active: int,
+    guess_cache: {str: str},
+    // Merged any-method summaries by method name. Summaries
+    // do not change during one walk (a summary walk updates
+    // its own only after it finishes), so the merge over
+    // every record method with the name is computed once
+    // per walk instead of once per call site.
+    any_method_cache: {str: str}
 }
 
 fn race_fail(c: Checker, pos: int, msg: str) -> void {
@@ -334,10 +343,20 @@ fn race_type_guess_inner(c: Checker, w: RaceWalk,
     let cur = node
     let base = ""
     let done = false
+    let first = true
     while !done {
-        if chain_key(cur) != chain_key(node)
-            && map_has(w.guess_cache, chain_key(cur)) {
-            base = w.guess_cache[chain_key(cur)]
+        let cached = ""
+        let have_cached = false
+        if !first {
+            let cur_key = chain_key(cur)
+            if map_has(w.guess_cache, cur_key) {
+                cached = w.guess_cache[cur_key]
+                have_cached = true
+            }
+        }
+        first = false
+        if have_cached {
+            base = cached
             done = true
         } else if cur.kind == "binary" {
             let op = header_rest(cur)
@@ -746,19 +765,33 @@ fn race_store_value(c: Checker, w: RaceWalk, path: str,
     race_store_container(c, w, path, node)
 }
 
+// The map without the entries rooted at name. Rebuilding
+// the whole map on every bind/scope exit allocated a fresh
+// map and rehashed every kept entry even when nothing was
+// rooted at the name (the common case); return the map
+// itself then, contents and key order unchanged.
+fn race_drop_root(source: {str: str}, name: str) -> {str: str} {
+    let drops = false
+    for path in map_keys(source) {
+        if race_root(path) == name { drops = true }
+    }
+    if !drops { return source }
+    let kept: {str: str} = {}
+    for path in map_keys(source) {
+        if race_root(path) != name {
+            kept[path] = source[path]
+        }
+    }
+    return kept
+}
+
 fn race_bind(w: RaceWalk, name: str, ty: str) -> void {
     let cleared_guess: {str: str} = {}
     w.guess_cache = cleared_guess
     if name == "_" { return }
     w.bound = append(w.bound, name)
     if map_has(w.taint, name) { map_del(w.taint, name) }
-    let kept_closures: {str: str} = {}
-    for path in map_keys(w.closures) {
-        if race_root(path) != name {
-            kept_closures[path] = w.closures[path]
-        }
-    }
-    w.closures = kept_closures
+    w.closures = race_drop_root(w.closures, name)
     if ty != "" {
         w.types[name] = ty
     } else if map_has(w.types, name) {
@@ -776,21 +809,9 @@ fn race_scope_restore(w: RaceWalk, mark: int) -> void {
     let removed = slice(w.bound, mark, len(w.bound))
     w.bound = slice(w.bound, 0, mark)
     for name in removed {
-        let kept: {str: str} = {}
-        for path in map_keys(w.taint) {
-            if race_root(path) != name {
-                kept[path] = w.taint[path]
-            }
-        }
-        w.taint = kept
+        w.taint = race_drop_root(w.taint, name)
         if map_has(w.types, name) { map_del(w.types, name) }
-        let kept_closures: {str: str} = {}
-        for path in map_keys(w.closures) {
-            if race_root(path) != name {
-                kept_closures[path] = w.closures[path]
-            }
-        }
-        w.closures = kept_closures
+        w.closures = race_drop_root(w.closures, name)
     }
 }
 
@@ -1104,10 +1125,14 @@ fn race_spawned_stored_kind(c: Checker, w: RaceWalk,
 // Summary spelling "mutated|calls|escaped|sent|spawned"
 // index lists, "" unknown.
 fn race_summary(c: Checker, name: str) -> str {
+    let bare = strip_generic(name)
+    if c.race_recording {
+        c.race_consulted[name] = "1"
+        c.race_consulted[bare] = "1"
+    }
     if map_has(c.race_summaries, name) {
         return c.race_summaries[name]
     }
-    let bare = strip_generic(name)
     if map_has(c.race_summaries, bare) {
         return c.race_summaries[bare]
     }
@@ -1116,38 +1141,44 @@ fn race_summary(c: Checker, name: str) -> str {
 
 fn race_summary_has(summary: str, part: int, index: int) -> bool {
     if summary == "" { return part < 2 }
-    let parts = split(summary, "|")
-    if part >= len(parts) { return false }
-    return str(index) in split_names(parts[part])
+    // Scan the "a b|c||d|e" spelling in place: splitting it
+    // into part and name lists allocated several arrays on
+    // every call-site check.
+    let data = bytes(summary)
+    let segment = 0
+    let value = -1
+    let i = 0
+    while i <= len(data) {
+        let b = i < len(data) ? data[i] : 124
+        if b == 124 {
+            if segment == part && value == index {
+                return true
+            }
+            if segment == part { return false }
+            segment += 1
+            value = -1
+        } else if b == 32 {
+            if segment == part && value == index {
+                return true
+            }
+            value = -1
+        } else if b >= 48 && b <= 57 {
+            value = (value < 0 ? 0 : value) * 10 + b - 48
+        }
+        i += 1
+    }
+    return false
 }
 
 fn race_std_readonly_method(record: str, method: str) -> bool {
-    let table = " Queue.size Queue.empty StrSet.has StrSet.size "
-        + "HttpRouter.dispatch HttpRouter.serve "
-        + "TaskQueue.pending SqlDb.last_insert_id Cache.find "
-        + "Cache.size RateLimit.find Heap.before Heap.peek "
-        + "Heap.peek_priority Heap.size Heap.empty "
-        + "Bloom.positions Bloom.has Bloom.count "
-        + "Bloom.capacity Bloom.load Trie.child Trie.walk "
-        + "Trie.has Trie.has_prefix Trie.collect "
-        + "Trie.complete Trie.size Stack.peek Stack.size "
-        + "Stack.empty Stack.to_list Stack.contains "
-        + "Graph.has_node Graph.node_count Graph.edge_count "
-        + "Graph.has_edge Graph.weight Graph.neighbors "
-        + "Graph.bfs Graph.dfs Graph.reachable "
-        + "Graph.shortest_path Graph.distance Graph.topo_sort "
-        + "Graph.has_cycle UnionFind.components UnionFind.size "
-        + "Deque.peek_front Deque.peek_back Deque.size "
-        + "Deque.empty Deque.to_list Deque.contains "
-        + "BitSet.test BitSet.count BitSet.size BitSet.any "
-        + "BitSet.all BitSet.none_set BitSet.indices "
-        + "BitSet.combine BitSet.and_with BitSet.or_with "
-        + "BitSet.xor_with BitSet.equals "
+    // One literal: a concat chain here rebuilt the table
+    // string on every method-summary lookup.
+    let table = " Queue.size Queue.empty StrSet.has StrSet.size HttpRouter.dispatch HttpRouter.serve TaskQueue.pending SqlDb.last_insert_id Cache.find Cache.size RateLimit.find Heap.before Heap.peek Heap.peek_priority Heap.size Heap.empty Bloom.positions Bloom.has Bloom.count Bloom.capacity Bloom.load Trie.child Trie.walk Trie.has Trie.has_prefix Trie.collect Trie.complete Trie.size Stack.peek Stack.size Stack.empty Stack.to_list Stack.contains Graph.has_node Graph.node_count Graph.edge_count Graph.has_edge Graph.weight Graph.neighbors Graph.bfs Graph.dfs Graph.reachable Graph.shortest_path Graph.distance Graph.topo_sort Graph.has_cycle UnionFind.components UnionFind.size Deque.peek_front Deque.peek_back Deque.size Deque.empty Deque.to_list Deque.contains BitSet.test BitSet.count BitSet.size BitSet.any BitSet.all BitSet.none_set BitSet.indices BitSet.combine BitSet.and_with BitSet.or_with BitSet.xor_with BitSet.equals "
     return contains(table, " " + record + "." + method + " ")
 }
 
-fn race_method_summary(c: Checker, receiver_ty: str,
-    method: str) -> str {
+fn race_method_summary(c: Checker, w: RaceWalk,
+    receiver_ty: str, method: str) -> str {
     let record = is_optional_ty(receiver_ty)
         ? opt_inner(receiver_ty) : receiver_ty
     if starts_with(record, "Channel[")
@@ -1167,12 +1198,12 @@ fn race_method_summary(c: Checker, receiver_ty: str,
         }
         if race_std_readonly_method(bare, method) { return "|" }
         if map_has(c.interfaces, bare) {
-            return race_any_method_summary(c, method)
+            return race_any_method_summary(c, w, method)
         }
         // Std or unknown record method: assume it writes self.
         return "0|"
     }
-    return race_any_method_summary(c, method)
+    return race_any_method_summary(c, w, method)
 }
 
 fn race_merge_part(old: str, new: str) -> [str] {
@@ -1183,7 +1214,14 @@ fn race_merge_part(old: str, new: str) -> [str] {
     return out
 }
 
-fn race_any_method_summary(c: Checker, method: str) -> str {
+fn race_any_method_summary(c: Checker, w: RaceWalk,
+    method: str) -> str {
+    if c.race_recording {
+        c.race_consulted["	method	" + method] = "1"
+    }
+    if map_has(w.any_method_cache, method) {
+        return w.any_method_cache[method]
+    }
     let merged = "||||"
     let found = false
     for name in map_keys(c.race_summaries) {
@@ -1194,7 +1232,8 @@ fn race_any_method_summary(c: Checker, method: str) -> str {
                 c.race_summaries[name])
         }
     }
-    if !found { return "|" }
+    if !found { merged = "|" }
+    w.any_method_cache[method] = merged
     return merged
 }
 
@@ -1453,20 +1492,8 @@ fn race_stmt(c: Checker, w: RaceWalk, node: Node) -> void {
                     && w.live[old] != "sent" {
                     race_report_live(c, w, node.pos, old)
                 }
-                let kept: {str: str} = {}
-                for p in map_keys(w.taint) {
-                    if race_root(p) != root {
-                        kept[p] = w.taint[p]
-                    }
-                }
-                w.taint = kept
-                let kept_closures: {str: str} = {}
-                for p in map_keys(w.closures) {
-                    if race_root(p) != root {
-                        kept_closures[p] = w.closures[p]
-                    }
-                }
-                w.closures = kept_closures
+                w.taint = race_drop_root(w.taint, root)
+                w.closures = race_drop_root(w.closures, root)
                 w.next_id += 1
                 let fresh_id = root + "#" + str(w.next_id)
                 w.taint[root] = fresh_id
@@ -1485,11 +1512,7 @@ fn race_stmt(c: Checker, w: RaceWalk, node: Node) -> void {
                 race_take_pending(w, bound_identity)
                 return
             }
-            let kept: {str: str} = {}
-            for p in map_keys(w.taint) {
-                if race_root(p) != root { kept[p] = w.taint[p] }
-            }
-            w.taint = kept
+            w.taint = race_drop_root(w.taint, root)
             let origin = race_taint_of_expr(w, node.kids[1])
             if origin != "" {
                 w.taint[root] = origin
@@ -1853,10 +1876,17 @@ fn race_await_join(w: RaceWalk, node: Node) -> void {
 }
 
 fn race_expr(c: Checker, w: RaceWalk, node: Node) -> void {
-    if map_has(w.chain_visited, chain_key(node))
-        && w.chain_visited[chain_key(node)] == "1" { return }
+    if w.chain_active > 0 {
+        let key = chain_key(node)
+        if map_has(w.chain_visited, key)
+            && w.chain_visited[key] == "1" { return }
+    }
     if w.chain_level {
         w.chain_level = false
+        race_expr_inner(c, w, node)
+        return
+    }
+    if !chain_is_level(node) {
         race_expr_inner(c, w, node)
         return
     }
@@ -1879,6 +1909,7 @@ fn race_expr(c: Checker, w: RaceWalk, node: Node) -> void {
     let bottom = chain_bottom(node)
     let skip_bottom = levels[0].kind == "call-expr"
         && bottom.kind == "var"
+    w.chain_active += 1
     if !skip_bottom { race_expr(c, w, bottom) }
     w.chain_visited[chain_key(bottom)] = "1"
     for level in levels {
@@ -1891,6 +1922,7 @@ fn race_expr(c: Checker, w: RaceWalk, node: Node) -> void {
     for level in levels {
         w.chain_visited[chain_key(level)] = ""
     }
+    w.chain_active -= 1
 }
 
 fn race_expr_inner(c: Checker, w: RaceWalk, node: Node) -> void {
@@ -2098,7 +2130,7 @@ fn race_method_call(c: Checker, w: RaceWalk, node: Node) -> void {
         race_check_call_args(c, w, node.pos, "", args, 0)
         return
     }
-    let summary = race_method_summary(c, receiver_ty, method)
+    let summary = race_method_summary(c, w, receiver_ty, method)
     let origin = race_identity_of_expr(c, w, object)
     if origin == "" && w.mode != "body" {
         origin = race_taint_of_expr(w, object)
@@ -2317,6 +2349,7 @@ fn race_new_walk(mode: str) -> RaceWalk {
     let empty_holds: {str: str} = {}
     let empty_chain: {str: str} = {}
     let empty_guess: {str: str} = {}
+    let empty_any_method: {str: str} = {}
     let empty_list: [str] = []
     return RaceWalk{mode: mode, taint: empty_taint,
         bound: empty_list, types: empty_types,
@@ -2328,56 +2361,107 @@ fn race_new_walk(mode: str) -> RaceWalk {
         live: empty_live, holds: empty_holds, next_id: 0,
         in_spawn: 0, loop_depth: 0, pending: empty_list,
         chain_visited: empty_chain, chain_level: false,
-        guess_cache: empty_guess}
+        chain_active: 0, guess_cache: empty_guess,
+        any_method_cache: empty_any_method}
 }
 
 fn race_compute_summaries(c: Checker, functions: [Node]) -> void {
     for function in functions {
         c.race_summaries[strip_generic(check_fn_name_of(function))] = "|"
     }
-    let rounds = 0
-    while rounds <= len(functions) {
-        let changed = false
-        for function in functions {
-            check_diag_node(c, function)
-            let name = strip_generic(check_fn_name_of(function))
-            let w = race_new_walk("summary")
-            let param_index = 0
-            for kid in function.kids {
-                if kid.kind == "param" {
-                    let param = replace(word_at(kid.text, 1),
-                        "...", "")
-                    let ty = after_words(kid.text, 1)
-                    let variadic = starts_with(
-                        word_at(kid.text, 1), "...")
-                    if variadic { ty = "[" + ty + "]" }
-                    w.params = append(w.params, param)
-                    race_bind(w, param, ty)
-                    if race_type_may_share(ty) {
-                        w.taint[param] = "#" + str(param_index)
-                    }
-                    if starts_with(ty, "fn(") {
-                        w.closures[param] = "?"
-                    }
-                    param_index += 1
+    // Worklist fixpoint: every function walks once in
+    // declaration order, then only a function whose walk
+    // consulted a summary that later changed walks again
+    // (race_summary records the consulted keys, including
+    // the any-method merges, while race_recording). The
+    // old rounds rewalked every body until a full round
+    // changed nothing -- five full walks of gwc.gw, most
+    // of them reproducing the summary they already had.
+    // Summaries only grow (race_merge_summary unions), and
+    // a walk marks more as the summaries it consults grow,
+    // so the worklist reaches the same fixpoint; a walk
+    // that consults a new summary only once an earlier
+    // consultation grows records that edge on the rewalk
+    // the growth already queued.
+    let callers: {str: [int]} = {}
+    let queue: [int] = []
+    let in_queue: {str: bool} = {}
+    let queue_at = 0
+    while queue_at < len(functions) {
+        queue = append(queue, queue_at)
+        in_queue[str(queue_at)] = true
+        queue_at += 1
+    }
+    let head = 0
+    while head < len(queue) {
+        let index = queue[head]
+        head += 1
+        in_queue[str(index)] = false
+        let function = functions[index]
+        check_diag_node(c, function)
+        let name = strip_generic(check_fn_name_of(function))
+        let w = race_new_walk("summary")
+        let param_index = 0
+        for kid in function.kids {
+            if kid.kind == "param" {
+                let param = replace(word_at(kid.text, 1),
+                    "...", "")
+                let ty = after_words(kid.text, 1)
+                let variadic = starts_with(
+                    word_at(kid.text, 1), "...")
+                if variadic { ty = "[" + ty + "]" }
+                w.params = append(w.params, param)
+                race_bind(w, param, ty)
+                if race_type_may_share(ty) {
+                    w.taint[param] = "#" + str(param_index)
                 }
-            }
-            let body = function.kids[len(function.kids) - 1]
-            race_block(c, w, body.kids)
-            let summary = join(w.marked_mutated, " ") + "|"
-                + join(w.marked_calls, " ") + "|"
-                + join(w.marked_escaped, " ") + "|"
-                + join(w.marked_sent, " ") + "|"
-                + join(w.marked_spawned, " ")
-            let merged = race_merge_summary(
-                c.race_summaries[name], summary)
-            if merged != c.race_summaries[name] {
-                c.race_summaries[name] = merged
-                changed = true
+                if starts_with(ty, "fn(") {
+                    w.closures[param] = "?"
+                }
+                param_index += 1
             }
         }
-        if !changed { return }
-        rounds += 1
+        let body = function.kids[len(function.kids) - 1]
+        let fresh_consulted: {str: str} = {}
+        c.race_consulted = fresh_consulted
+        c.race_recording = true
+        race_block(c, w, body.kids)
+        c.race_recording = false
+        for key in map_keys(c.race_consulted) {
+            let edges: [int] = []
+            if map_has(callers, key) {
+                edges = callers[key]
+            }
+            if !(index in edges) {
+                callers[key] = append(edges, index)
+            }
+        }
+        let summary = join(w.marked_mutated, " ") + "|"
+            + join(w.marked_calls, " ") + "|"
+            + join(w.marked_escaped, " ") + "|"
+            + join(w.marked_sent, " ") + "|"
+            + join(w.marked_spawned, " ")
+        let merged = race_merge_summary(
+            c.race_summaries[name], summary)
+        if merged != c.race_summaries[name] {
+            c.race_summaries[name] = merged
+            let keys = [name]
+            let dot = race_last_dot(name)
+            if dot > 0 {
+                keys = append(keys, "	method	"
+                    + substr(name, dot + 1, len(name)))
+            }
+            for key in keys {
+                if map_has(callers, key) {
+                    for caller in callers[key] {
+                        if !in_queue[str(caller)] {
+                            in_queue[str(caller)] = true
+                            queue = append(queue, caller)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
