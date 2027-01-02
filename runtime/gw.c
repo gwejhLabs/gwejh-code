@@ -1202,6 +1202,7 @@ static void gc_arena_publish(void) {
     }
 }
 static uintptr_t gc_stack_base;
+static uintptr_t gc_stack_fallback;
 static gc_int gc_collect_locked(void);
 /* Registry meta packing (see gw.h): size in 24 bits, so an object
  * larger than that registers as consecutive chunks; every chunk
@@ -2053,6 +2054,11 @@ GW_HOT static gc_int gc_collect_locked(void) {
     volatile char stack_marker;
     uintptr_t sp = (uintptr_t)&stack_marker;
     uintptr_t base = gc_stack_base ? gc_stack_base : sp + 8 * 1024 * 1024;
+    /* Cap at the main-parameter slot plus a margin: the
+     * platform stack top can name an unmapped guard above
+     * the argv/env area (macOS pthread_get_stackaddr_np). */
+    if (gc_stack_fallback && base > gc_stack_fallback + 4096)
+        base = gc_stack_fallback + 4096;
     if (base > sp && base - sp < 512u * 1024 * 1024)
         gc_scan_range(sp, base, &work, &work_len, &work_cap);
     /* Every registered map is a root. Its keys/values live in malloc
@@ -4155,6 +4161,7 @@ void gc_init(int argc, char **argv) {
      * (a guessed base above argc) segfaults depending on ASLR and
      * environment size. */
     gc_stack_base = (uintptr_t)&argc;
+    gc_stack_fallback = (uintptr_t)&argc;
     /* The real stack top is resolved lazily on the first
      * collection (gc_resolve_stack_base): the collector is its
      * only reader, and musl pthread_getattr_np probes the stack
