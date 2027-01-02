@@ -455,7 +455,7 @@ stated plainly so you can decide whether the language fits your program.
   and division by zero or a missing map key traps. Everything
   else errors by name; see `examples/wasm.gw` through
   `examples/wasm12.gw`. The self-host `gw emit-wasm`
-  additionally covers throw/catch/finally, `bytes` values,
+  also covers throw/catch/finally, `bytes` values,
   `type_name`, general externs as `env.<name>` host imports,
   `std:http` through host imports (`http_serve` runs
   in-module over the tcp host), and the tcp/clock/fs
