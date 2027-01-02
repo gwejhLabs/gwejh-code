@@ -48,6 +48,7 @@ static void test_dl(void) {
     void *sym;
     CHECK(lib != NULL, "dl_open(NULL) opens the main program");
     sym = gw_plat_dl_sym(lib, "malloc");
+    (void)sym; /* checked below only off Windows */
     /* Windows executables export almost nothing, so the symbol
      * may legitimately be absent there. */
 #if !defined(_WIN32)
