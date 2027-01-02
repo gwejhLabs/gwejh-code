@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-2.1.4-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.1.5-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -138,7 +138,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 2.1.4
+./gw --version  # Gwejh Code 2.1.5
 ```
 
 ## Quick start
@@ -350,7 +350,7 @@ produces
 
 ## Status and limitations
 
-Version 2.1.4 is an early release aimed at small CLI programs, with
+Version 2.1.5 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -483,6 +483,23 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **2.1.5** — CLI differential proof and std
+  single-source: tools/cli-diff.py runs bounded
+  argv/stdin/env cases against both compilers,
+  which found and fixed C99 trigraph corruption
+  of string literals in the self-host emitter
+  (question marks are escaped at every C literal
+  emission point, case 99-trigraph-str), and an
+  inherited sandbox marker no longer sandboxes
+  the compiler itself — a compiler-entry build
+  scrubs it before main while user programs stay
+  fail-closed and no source can opt out. The std
+  modules have one authored copy; generated
+  wrappers, one Rust module table, and Wasm
+  delegation are guarded by signature/origin
+  differential probes for all 46 modules. Seed
+  refreshed once in this release.
+
 - **2.1.4** — runtime margin far ahead: map keys
   consumed directly by a map operation build in a
   stack buffer (lookups allocate nothing, inserts
@@ -576,23 +593,3 @@ stated plainly so you can decide whether the language fits your program.
   the Rust and self-hosted mirrors produce
   byte-identical output, checked by a host-header
   sweep. Seed refreshed once in this release.
-
-- **2.1.0** — performance margin and Windows stage 3:
-  the GC auto-collection floor drops from 32 MiB to
-  4 MiB of garbage, map keys and values are packed
-  (map RSS 18.1 to 8.9 MiB across both steps, below
-  the Rust comparison at 9.9 MiB, with map time about
-  25% better), strings grow x8 and arrays x16, and
-  append 500k and interleaved concat now beat the
-  Rust comparison in lane-measured medians, with no
-  fib/startup/regex regression reported. Windows
-  x86-64 gains the Win64 coroutine context switch
-  (callee-saved registers, xmm6-xmm15, TEB stack
-  bounds), a backend cc route through MinGW-w64 gcc
-  or clang (MSVC cl unsupported) producing a normal
-  .exe, and an sqlite3.dll shim load; this is proven
-  against stub Win32 headers and a native harness
-  only -- still no MinGW, Wine, or real .exe proof,
-  Windows aarch64 keeps thread-per-future, and the
-  self-hosted emitter/seed remain the largest
-  Windows gap. Seed refreshed once in this release.

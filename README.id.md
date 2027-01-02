@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-2.1.4-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-2.1.5-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -141,7 +141,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 2.1.4
+./gw --version  # Gwejh Code 2.1.5
 ```
 
 ## Langsung coba
@@ -311,7 +311,7 @@ self-host
 
 ## Status dan batasan
 
-Versi 2.1.4 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 2.1.5 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -428,6 +428,23 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **2.1.5** — bukti diferensial CLI dan std
+  satu-sumber: tools/cli-diff.py menjalankan kasus
+  argv/stdin/env terbatas melawan kedua compiler,
+  yang menemukan dan memperbaiki korupsi trigraph
+  C99 pada literal string di emitter self-host
+  (tanda tanya di-escape di setiap titik emisi
+  literal C, kasus 99-trigraph-str), dan marker
+  sandbox warisan tidak lagi men-sandbox compiler
+  itu sendiri — build compiler-entry
+  membersihkannya sebelum main sementara program
+  user tetap fail-closed dan tidak ada sumber yang
+  bisa opt-out. Modul std punya satu salinan
+  authored; wrapper hasil generate, satu tabel
+  modul Rust, dan delegasi Wasm dijaga probe
+  diferensial signature/origin untuk semua 46
+  modul. Seed disegarkan sekali di rilis ini.
+
 - **2.1.4** — margin runtime jauh di depan: kunci
   map yang langsung dipakai operasi map dibangun
   di buffer stack (lookup tidak mengalokasi apa
@@ -525,24 +542,3 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   Rust dan self-hosted menghasilkan keluaran
   identik byte-per-byte, dicek sapuan header host.
   Seed disegarkan sekali di rilis ini.
-
-- **2.1.0** — margin performa dan Windows tahap 3:
-  lantai auto-collection GC turun dari 32 MiB ke
-  4 MiB sampah, kunci dan nilai map dipadatkan
-  (RSS map 18,1 ke 8,9 MiB dalam dua langkah, di
-  bawah pembanding Rust 9,9 MiB, waktu map sekitar
-  25% lebih baik), string tumbuh x8 dan array x16,
-  dan append 500k serta concat interleaved kini
-  mengalahkan pembanding Rust pada median terukur
-  lane, tanpa regresi fib/startup/regex yang
-  dilaporkan. Windows x86-64 mendapat context
-  switch coroutine Win64 (register callee-saved,
-  xmm6-xmm15, batas stack TEB), jalur backend cc
-  lewat MinGW-w64 gcc atau clang (MSVC cl tidak
-  didukung) yang menghasilkan .exe biasa, dan
-  pemuatan shim sqlite3.dll; ini terbukti melawan
-  header Win32 stub dan harness native saja --
-  belum ada bukti MinGW, Wine, atau .exe nyata,
-  Windows aarch64 tetap thread-per-future, dan
-  emitter/seed self-hosted tetap celah Windows
-  terbesar. Seed disegarkan sekali di rilis ini.
