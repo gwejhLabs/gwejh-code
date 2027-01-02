@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-2.1.1-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-2.1.2-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -138,7 +138,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 2.1.1
+./gw --version  # Gwejh Code 2.1.2
 ```
 
 ## Langsung coba
@@ -306,7 +306,7 @@ sendiri dan pemakaian resource tetap tak diatur.
 
 ## Status dan batasan
 
-Versi 2.1.1 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 2.1.2 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -422,6 +422,33 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **2.1.2** — sandbox tahap 2 dan scheduler M:N
+  tahap 2: `--allow-fs=DIR` memberi fs hanya di
+  bawah root kanonis (pelarian symlink dan symlink
+  menggantung ditolak), `--allow-net=HOST:PORT`
+  memberi net hanya ke endpoint itu yang dicek
+  sebelum DNS, operasi socket butuh fd yang dibuat
+  operasi tcp yang diizinkan (handle palsu ditolak,
+  menutupnya no-op), dan `--sandbox-os` menambah
+  kurungan Landlock Linux atas root fs dan port TCP
+  di tingkat kernel, diwarisi subprocess dan
+  fail-closed bila Landlock tidak bisa
+  menegakkannya; gerbang builtin saja tetap bukan
+  isolasi OS, dan cek path serta open tidak atomik
+  melawan pertukaran symlink tanpa lapisan
+  Landlock. Scheduler mendapat preemption safe-point
+  (`GW_TASK_SLICE_MS`, bawaan 5, kooperatif saja),
+  offload panggilan blocking sehingga builtin
+  tcp/file/input/run_cmd/https di dalam task jalan
+  di thread pembantu alih-alih menahan worker, dan
+  deteksi deadlock R013 alih-alih menggantung bila
+  tak ada yang bisa membangunkan thread utama
+  (mati begitu ada thread extern/asing). Sandbox
+  dan scheduler berpadu: cek endpoint dan fd jalan
+  sebelum offload, dan runtime native menjaga
+  ejaan lapisan platform. Seed disegarkan sekali
+  di rilis ini.
 
 - **2.1.1** — DWARF tahap 2 dan bindgen tahap 2:
   `gwc -g` kini mencap modul std dengan nama
@@ -550,37 +577,4 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   dan 48 runtime-error, Wasm 18 positif
   dan 65 superset. Seed diperbarui sekali di
   rilis ini.
-
-- **2.0.7** — build debug DWARF, seed 34% lebih kecil,
-  regex_match Wasm, dan lokasi error runtime: `gwc
-  build -g` (dan `emit-c -g`) mengeluarkan direktif
-  `#line` yang menyebut berkas .gw dan baris setiap
-  fungsi dan statement, import termasuk, lalu me-link
-  `-g -O0` tanpa strip di semua rute (cc biasa, cc
-  payload, TinyCC payload, aarch64), jadi DWARF dan
-  addr2line/gdb menyebut sumber Gwejh Code, bukan C
-  hasil generate; `-g` bersama `--release` ditolak,
-  dan build biasa tanpa `#line` tetap identik
-  byte-per-byte. Companion concat kini hanya inline di
-  situs builder-loop -- builder garis lurus tetap satu
-  panggilan amortized per situs -- jadi seed C
-  ter-check-in turun 34% (13.205.462 ke 8.698.501
-  byte, tambahan lane lain termasuk) sementara
-  kemenangan loop-nya bertahan
-  (terukur di lane: median concat 25,32 ms melawan
-  Rust push_str 25,83 ms pada 2M). Backend Wasm
-  meng-inline `regex_match` sebagai Thompson NFA
-  prelude yang mencerminkan parser native aturan demi
-  aturan, jadi `std:money`, `std:semver`, `std:units`,
-  dan `std:validate` jalan di sana; sisa keluarga
-  regex tetap ditolak dengan nama. Error runtime pada
-  program hasil gwc kini mencetak prefiks native
-  `file:line:column R-code` byte per byte --
-  aritmetika, bounds, kunci map, parse, batas,
-  rekursi -- dengan 48 kasus runtime-error dibandingkan
-  byte-per-byte di stdout, stderr, dan exit code.
-  Paritas checker 536 kasus, parser 173 berkas, korpus
-  emit 174 positif dan 44 negatif plus 9 kasus
-  runtime-fail dan 48 runtime-error, Wasm 18 positif
-  dan 65 superset. Seed diperbarui sekali di rilis ini.
 

@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-2.1.1-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.1.2-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -134,7 +134,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 2.1.1
+./gw --version  # Gwejh Code 2.1.2
 ```
 
 ## Quick start
@@ -344,7 +344,7 @@ resource use stay ungoverned.
 
 ## Status and limitations
 
-Version 2.1.1 is an early release aimed at small CLI programs, with
+Version 2.1.2 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -477,6 +477,33 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **2.1.2** — sandbox stage 2 and M:N scheduler
+  stage 2: `--allow-fs=DIR` grants fs only under
+  canonical roots (symlink and dangling-symlink
+  escapes refused), `--allow-net=HOST:PORT` grants
+  net only to those endpoints checked before DNS,
+  socket operations need an fd created by an allowed
+  tcp operation (forged handles are refused, closing
+  one is a no-op), and `--sandbox-os` adds Linux
+  Landlock confinement of fs roots and TCP ports at
+  kernel level, inherited by subprocesses and
+  fail-closed where Landlock cannot enforce it; the
+  builtin gate alone is still not OS isolation, and
+  the path check and open are not atomic against a
+  symlink swap without the Landlock layer. The
+  scheduler gains safe-point preemption
+  (`GW_TASK_SLICE_MS`, default 5, cooperative only),
+  blocking-call offload so tcp/file/input/run_cmd/
+  https builtins inside a task run on a helper
+  thread instead of holding a worker, and R013
+  deadlock detection instead of hanging when nothing
+  can wake the main thread (disabled once an
+  extern/foreign thread exists). Sandbox and
+  scheduler compose: endpoint and fd checks run
+  before offload, and the native runtime keeps the
+  platform layer spelling. Seed refreshed once in
+  this release.
+
 - **2.1.1** — DWARF stage 2 and bindgen stage 2:
   `gwc -g` now stamps std modules under their import
   name in #line/DWARF, resets generated code after a
@@ -599,36 +626,4 @@ stated plainly so you can decide whether the language fits your program.
   runtime-fail and 48 runtime-error cases, Wasm
   18 positive and 65 superset. Seed
   refreshed once in this release.
-
-- **2.0.7** — DWARF debug builds, a 34% smaller seed,
-  Wasm regex_match, and runtime-error locations: `gwc
-  build -g` (and `emit-c -g`) emits `#line` directives
-  naming the .gw file and line of every function and
-  statement, imports included, and links `-g -O0`
-  unstripped on every route (plain cc, payload cc,
-  payload TinyCC, aarch64), so DWARF and addr2line/gdb
-  name Gwejh Code source instead of generated C; `-g`
-  with `--release` is refused, and a plain build carries
-  no `#line` and stays byte-identical. The concat
-  companion now inlines only at builder-loop sites --
-  straight-line builders keep one amortized call per
-  site -- so the checked-in seed C drops 34%
-  (13,205,462 to 8,698,501 bytes, the other lanes'
-  additions included) while the loop win
-  survives (lane-measured concat median 25.32 ms
-  against Rust push_str 25.83 ms at 2M). The Wasm
-  backend inlines `regex_match` as a prelude Thompson
-  NFA mirroring the native parser rule for rule, so
-  `std:money`, `std:semver`, `std:units`, and
-  `std:validate` run there; the rest of the regex
-  family stays refused by name. A runtime error in a
-  gwc-built program now prints the native
-  `file:line:column R-code` prefix byte for byte --
-  arithmetic, bounds, map keys, parse, limits,
-  recursion -- with 48 runtime-error cases byte-compared
-  in stdout, stderr, and exit code. Checker parity is
-  536 cases, parser 173 files, emit corpus 174 positive
-  and 44 negative plus 9 runtime-fail and 48
-  runtime-error cases, Wasm 18 positive and 65
-  superset. Seed refreshed once in this release.
 
