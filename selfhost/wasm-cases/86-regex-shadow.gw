@@ -1,0 +1,17 @@
+// A user declaration named like one regex builtin
+// shadows only itself: regex_split here is the user's
+// function, while regex_find/regex_valid beside it
+// still inline the prelude engine, as natively the
+// declaration shadows the builtin of the same name.
+// Superset case: `gw wasm` refuses the family.
+// Prints are single-argument (see check-wasm.sh).
+fn regex_split(pattern: str, text: str) -> [str] {
+    return ["shadow", pattern, text]
+}
+
+fn main() {
+    print(regex_split("[0-9]+", "a1b"))
+    print(regex_find("([a-z]+)([0-9]+)", "abc123"))
+    print(regex_valid("["))
+    print(str(regex_match("a+", "aaa")))
+}
