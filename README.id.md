@@ -212,17 +212,34 @@ extern FFI, memori mentah `ptr_*`) berarti kepercayaan penuh.
   ditautkan ke library sistem dan menjadi binary dinamis biasa.
   Emitter self-hosting mencakup permukaan yang sama untuk libc dan
   libm (C hasil emit menautkan `-lm`); lihat `examples/ffi.gw`.
-  `gw bindgen [--lib NAME] FILE.h` membuat wrapper `extern` dari
-  subset header C: prototipe (termasuk varargs dan callback),
-  typedef, enum dan konstanta `#define`, serta record yang semua
-  field-nya berlayout eksak (integer 8 byte, `double`, pointer,
-  `const char *`). Yang di luar subset -- variabel, definisi
-  `static`/`inline`, `float` C by-value, struct tak eksak
-  by-value -- menjadi komentar `// skipped:` yang menyebut
-  alasannya, dan return yang lebih lebar dari `int` C diberi
-  `// note:`. `#include` tidak diikuti, jadi jalankan pada
-  header daun (misalnya `SDL_video.h`, bukan `SDL.h`); hasilnya
-  `.gw` biasa yang dibuktikan `gw check --lib`.
+  `gw bindgen [--lib NAME] [-I DIR] [-D NAME[=VALUE]] [-U NAME]
+  [--include-system] [--no-includes] FILE.h` membuat wrapper
+  `extern` dari subset header C ber-ABI LP64: preprocessor
+  terbatas mengikuti `#include` (kutip: direktori berkas
+  peng-include lalu `-I`; sudut: `-I`, plus direktori sistem
+  dengan `--include-system`, yang extern-nya tidak memakai
+  `--lib`), mengevaluasi kondisional, dan mengekspansi makro
+  object/function-like (variadic, stringify `#`, paste `##`)
+  dengan makro predefined LP64 Linux yang bisa diubah
+  `-D`/`-U`. Prototipe (termasuk varargs dan callback),
+  typedef, enum dan konstanta `#define` menjadi deklarasi;
+  struct yang semua field-nya menempati slot 8 byte eksak
+  menjadi record by-value, dan struct/union berukuran lain
+  (field sempit, bitfield, packed atau `#pragma pack`, member
+  anonim) mendapat komentar layout LP64, const
+  size/align/offset, dan accessor `ptr`. Yang di luar subset
+  -- variabel, definisi `static`/`inline`, `float`/`long
+  double`/complex C by-value, struct tak eksak atau union
+  by-value, return function-pointer -- menjadi komentar
+  `// skipped:` yang menyebut alasannya, dan return yang
+  lebih lebar dari `int` C diberi `// note:`. Header glibc
+  daun membuka lebih sedikit deklarasi karena kondisional
+  dievaluasi sungguhan; tambah `--include-system` dan makro
+  fitur seperti `-D_GNU_SOURCE` bila perlu. Hasilnya `.gw`
+  biasa yang dibuktikan `gw check --lib`, dan `gwc bindgen`
+  menghasilkan output identik byte-per-byte
+  (`selfhost/sweep-headers.sh` menyapu header sistem host
+  dua arah).
 - **Paket:** manifest `gwejh.json`, lockfile dengan hash SHA-256, dan
   `gw pkg search` / `gw pkg add` dari indeks publik statis. Pemasangan
   hanya menyalin berkas `.gw`; kode paket tidak pernah dijalankan saat

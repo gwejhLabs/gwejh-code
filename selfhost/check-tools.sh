@@ -316,6 +316,38 @@ extern int sample_count;
 static inline int sample_helper(int x) { return x; }
 #endif
 EOF
+
+    mkdir -p "$d/sub" "$d/inc"
+    cat > "$d/sub/types.h" <<'EOF'
+#pragma once
+#define DEMO_MAX 64
+#define DEMO_DECL(name) int name(void)
+struct Rect { int x; int y; int w; int h; };
+union Value { int i; double d; void *p; };
+struct Flags { unsigned a:3; unsigned b:5; int c; };
+struct Packed { char c; long v; } __attribute__((packed));
+EOF
+    printf 'int demo_extra(void);\n' > "$d/inc/extra.h"
+    cat > "$d/demo.h" <<'EOF'
+#include "sub/types.h"
+#include <stddef.h>
+#include <extra.h>
+#define DEMO_VERSION() 3
+#define CAT(a, b) a##b
+#define STR(x) #x
+#define DEMO_SIZE sizeof(struct Rect)
+#define DEMO_STR STR(hello)
+#if defined(DEMO_NEW) && DEMO_NEW
+int demo_new_api(struct Rect *r);
+#else
+int demo_old_api(void);
+#endif
+DEMO_DECL(demo_ping);
+int CAT(demo_, pong)(void);
+const char *demo_name(void);
+union Value demo_value(void);
+int demo_asm(void) __asm__("demo_renamed");
+EOF
 done
 run_case "$work/bind-rust" "$GW" bindgen sample.wit
 run_case "$work/bind-gwc" "$GWC" bindgen sample.wit
@@ -389,6 +421,37 @@ compare_case "bindgen component on header" \
 run_case "$work/bind-rust" "$GW" bindgen --lib
 run_case "$work/bind-gwc" "$GWC" bindgen --lib
 compare_case "bindgen lib no value" \
+    "$work/bind-rust" "$work/bind-gwc"
+
+run_case "$work/bind-rust" "$GW" bindgen --lib demo -I inc -DDEMO_NEW=1 demo.h
+run_case "$work/bind-gwc" "$GWC" bindgen --lib demo -I inc -DDEMO_NEW=1 demo.h
+compare_case "bindgen header includes macros layout" \
+    "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen --no-includes demo.h
+run_case "$work/bind-gwc" "$GWC" bindgen --no-includes demo.h
+compare_case "bindgen header no-includes" \
+    "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen -DDEMO_NEW=1 -UDEMO_NEW demo.h -o wrapper2.gw
+run_case "$work/bind-gwc" "$GWC" bindgen -DDEMO_NEW=1 -UDEMO_NEW demo.h -o wrapper2.gw
+compare_case "bindgen header -o wrapper2" \
+    "$work/bind-rust" "$work/bind-gwc"
+cmp -s "$work/bind-rust/wrapper2.gw" "$work/bind-gwc/wrapper2.gw" \
+    || fail "bindgen header wrapper2 file differs"
+run_case "$work/bind-rust" "$GW" check --lib wrapper2.gw
+run_case "$work/bind-gwc" "$GWC" check --lib wrapper2.gw
+compare_case "bindgen header wrapper2 check" \
+    "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen -D 9BAD demo.h
+run_case "$work/bind-gwc" "$GWC" bindgen -D 9BAD demo.h
+compare_case "bindgen bad define" \
+    "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen -I
+run_case "$work/bind-gwc" "$GWC" bindgen -I
+compare_case "bindgen -I no value" \
+    "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen -DDEMO_NEW sample.wit
+run_case "$work/bind-gwc" "$GWC" bindgen -DDEMO_NEW sample.wit
+compare_case "bindgen header flag on wit" \
     "$work/bind-rust" "$work/bind-gwc"
 
 echo "== pkg publish: fresh registry, republish, immutable"

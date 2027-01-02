@@ -161,7 +161,7 @@ sh selfhost/seed-build.sh ./gwc   # seed C + cc, no Rust
 ./gwc pkg add NAME ../local-package
 ./gwc pkg publish ../local-package --registry ../registry
 ./gwc bindgen [--component] file.wit [-o out]
-./gwc bindgen [--lib name] file.h [-o out]
+./gwc bindgen [--lib name] [-I dir] [-D name[=value]] [-U name] [--include-system] [--no-includes] file.h [-o out]
 ./gwc bindgen --validate file.wat
 ./gwc lsp                           # language server, stdio
 ./gwc build selfhost/gwc.gw gwc-b   # gwc builds itself
@@ -180,8 +180,13 @@ bytes, and publishes to a local registry folder or
 `registry.json` (`publish`, immutable name+version,
 descriptions inherited on republish); `bindgen` turns WIT
 into `.gw` stubs or component WAT, structurally
-validates component WAT, and turns a C header subset into
-an `extern` `.gw` wrapper, with the Rust messages; `lsp` answers initialize with
+validates component WAT, and turns a C header subset
+(includes, conditionals, macros, LP64 struct/union layout
+with `ptr` accessors) into an `extern` `.gw` wrapper,
+byte-identical to the Rust command, with the Rust
+messages; `sweep-headers.sh` sweeps the host system
+headers through both compilers as a manual coverage
+probe; `lsp` answers initialize with
 the Rust server's capabilities, publishDiagnostics on
 didOpen/didChange, formatting, hover, completion, definition,
 references, rename, document symbols, semantic tokens, and

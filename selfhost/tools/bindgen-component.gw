@@ -717,15 +717,44 @@ fn gwc_wat_validate(src: str) -> GwcWatResult {
 }
 
 // gwc bindgen [--component] FILE.wit [-o OUT]
-// gwc bindgen [--lib NAME] FILE.h [-o OUT]
+// gwc bindgen [--lib NAME] [-I DIR] [-D NAME[=VALUE]]
+//   [-U NAME] [--include-system] [--no-includes] FILE.h
+//   [-o OUT]
 // gwc bindgen --validate FILE.wat
 // Flags may repeat and -o may repeat (the last wins), as
 // in the Rust command; there is no '-' stdin form, and
 // --validate wins over --component and ignores -o.
+fn gwc_valid_macro_name(name: str) -> bool {
+    if name == "" { return false }
+    let first_h = substr(name, 0, 1)
+    if index_of("abcdefghijklmnopqrstuvwxyz"
+        + "ABCDEFGHIJKLMNOPQRSTUVWXYZ_", first_h) < 0 {
+        return false
+    }
+    let i = 0
+    while i < len(name) {
+        let ch = substr(name, i, i + 1)
+        if index_of("abcdefghijklmnopqrstuvwxyz"
+            + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_",
+            ch) < 0 {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
 fn gwc_cmd_bindgen(argv: [str]) -> void {
     let component = false
     let validate = false
     let lib = ""
+    let include_dirs: [str] = []
+    let def_names: [str] = []
+    let def_values: [str] = []
+    let def_undef: [bool] = []
+    let system_includes = false
+    let no_includes = false
+    let header_flags = false
     let input = ""
     let have_input = false
     let output = ""
@@ -737,6 +766,73 @@ fn gwc_cmd_bindgen(argv: [str]) -> void {
             component = true
         } else if arg == "--validate" {
             validate = true
+        } else if arg == "--include-system" {
+            system_includes = true
+            header_flags = true
+        } else if arg == "--no-includes" {
+            no_includes = true
+            header_flags = true
+        } else if arg == "-I" {
+            if i + 1 >= len(argv) {
+                gwc_write_err("E_CLI -I needs a"
+                    + " directory\n")
+                exit(1)
+            }
+            include_dirs = append(include_dirs, argv[i + 1])
+            header_flags = true
+            i += 1
+        } else if arg == "-D" || arg == "-U"
+            || (starts_with(arg, "-I") && len(arg) > 2)
+            || (starts_with(arg, "-D") && len(arg) > 2)
+            || (starts_with(arg, "-U") && len(arg) > 2) {
+            let flag = substr(arg, 0, 2)
+            let spec = substr(arg, 2, len(arg))
+            if spec == "" {
+                if i + 1 >= len(argv) {
+                    if flag == "-D" {
+                        gwc_write_err("E_CLI -D needs"
+                            + " NAME[=VALUE]\n")
+                    } else {
+                        gwc_write_err("E_CLI -U needs a"
+                            + " macro name\n")
+                    }
+                    exit(1)
+                }
+                spec = argv[i + 1]
+                i += 1
+            }
+            header_flags = true
+            if flag == "-I" {
+                include_dirs = append(include_dirs, spec)
+            } else if flag == "-U" {
+                if !gwc_valid_macro_name(spec) {
+                    gwc_write_err("E_CLI -U needs a macro"
+                        + " name like \"FOO\", got \""
+                        + spec + "\"\n")
+                    exit(1)
+                }
+                def_names = append(def_names, spec)
+                def_values = append(def_values, "")
+                def_undef = append(def_undef, true)
+            } else {
+                let eq = index_of(spec, "=")
+                let name = spec
+                let value = "1"
+                if eq >= 0 {
+                    name = substr(spec, 0, eq)
+                    value = substr(spec, eq + 1, len(spec))
+                }
+                if !gwc_valid_macro_name(name) {
+                    gwc_write_err("E_CLI -D needs"
+                        + " NAME[=VALUE] with a macro name"
+                        + " like \"FOO\", got \"" + spec
+                        + "\"\n")
+                    exit(1)
+                }
+                def_names = append(def_names, name)
+                def_values = append(def_values, value)
+                def_undef = append(def_undef, false)
+            }
         } else if arg == "--lib" {
             if i + 1 >= len(argv) {
                 gwc_write_err("E_CLI --lib needs a"
@@ -759,9 +855,11 @@ fn gwc_cmd_bindgen(argv: [str]) -> void {
         } else {
             gwc_write_err("E_CLI use gw bindgen"
                 + " [--component] FILE.wit [-o OUT]"
-                + " | gw bindgen [--lib NAME] FILE.h"
-                + " [-o OUT] | gw bindgen --validate"
-                + " FILE.wat\n")
+                + " | gw bindgen [--lib NAME] [-I DIR]"
+                + " [-D NAME[=VALUE]] [-U NAME]"
+                + " [--include-system] [--no-includes]"
+                + " FILE.h [-o OUT] | gw bindgen"
+                + " --validate FILE.wat\n")
             exit(1)
         }
         i += 1
@@ -769,7 +867,9 @@ fn gwc_cmd_bindgen(argv: [str]) -> void {
     if !have_input {
         gwc_write_err("E_CLI use gw bindgen [--component]"
             + " FILE.wit [-o OUT] | gw bindgen"
-            + " [--lib NAME] FILE.h [-o OUT]\n")
+            + " [--lib NAME] [-I DIR] [-D NAME[=VALUE]]"
+            + " [-U NAME] [--include-system]"
+            + " [--no-includes] FILE.h [-o OUT]\n")
         exit(1)
     }
     let lowered = lower(input)
@@ -778,9 +878,11 @@ fn gwc_cmd_bindgen(argv: [str]) -> void {
         || ends_with(lowered, ".hpp")
         || ends_with(lowered, ".hxx")
     if (component || validate) && is_header
-        || lib != "" && !is_header {
+        || (lib != "" || header_flags) && !is_header {
         gwc_write_err("E_CLI --component/--validate take"
-            + " FILE.wit/FILE.wat; --lib takes FILE.h\n")
+            + " FILE.wit/FILE.wat;"
+            + " --lib/-I/-D/-U/--include-system/"
+            + "--no-includes take FILE.h\n")
         exit(1)
     }
     if lib != "" {
@@ -834,7 +936,9 @@ fn gwc_cmd_bindgen(argv: [str]) -> void {
     if is_header {
         let parts = split(replace(input, "\\", "/"), "/")
         generated.text = gwc_h_generate(source,
-            parts[len(parts) - 1], lib)
+            parts[len(parts) - 1], input, lib,
+            include_dirs, def_names, def_values,
+            def_undef, system_includes, no_includes)
     } else {
         let wit = gwc_wit_parse(source)
         if wit.error != "" {

@@ -82,7 +82,7 @@ const HELP: &str = "Gwejh Code
   gw pkg init|search [QUERY]|add NAME [SOURCE [VER]]|install|verify|list  packages
   gw pkg publish [DIR] --registry PATH  publish a package to a local registry
   gw bindgen [--component] FILE.wit [-o OUT]  WIT to .gw stubs or component WAT
-  gw bindgen [--lib NAME] FILE.h [-o OUT]  C header to extern .gw wrapper
+  gw bindgen [--lib NAME] [-I DIR] [-D NAME[=VALUE]] [-U NAME] [--include-system] [--no-includes] FILE.h [-o OUT]  C header to extern .gw wrapper
   gw bindgen --validate FILE.wat        structural check of component WAT
   gw emit-c FILE [-o PATH]              emit generated C (cross-compile)
   gw fuzz FILE [N]                      deterministic parse/check mutations

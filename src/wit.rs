@@ -21,8 +21,10 @@
 //! for `wasm-tools validate` on the assembled binary; it is the
 //! check available without that tool, and it never claims more.
 //!
-//! `gw bindgen [--lib NAME] FILE.h` is the C header form; it
-//! lives in `cheader.rs` and generates `extern` declarations.
+//! `gw bindgen [--lib NAME] [-I DIR] [-D NAME[=VALUE]]
+//! [-U NAME] [--include-system] [--no-includes] FILE.h` is
+//! the C header form; it lives in `cheader.rs` and generates
+//! `extern` declarations.
 //!
 //! Supported WIT subset: `package`, `interface`, `world`,
 //! `record`, `enum`, `variant`, `flags`, `resource` (handle record
@@ -1385,6 +1387,8 @@ pub fn command(rest: &[String]) -> Result<u8, String> {
     let mut component = false;
     let mut validate = false;
     let mut lib = String::new();
+    let mut header_opts = crate::cheader::Options::default();
+    let mut header_flags = false;
     let mut input: Option<String> = None;
     let mut output: Option<PathBuf> = None;
     let mut args = rest.iter();
@@ -1392,35 +1396,90 @@ pub fn command(rest: &[String]) -> Result<u8, String> {
         match arg.as_str() {
             "--component" => component = true,
             "--validate" => validate = true,
+            "--include-system" => {
+                header_opts.system_includes = true;
+                header_flags = true;
+            }
+            "--no-includes" => {
+                header_opts.no_includes = true;
+                header_flags = true;
+            }
             "--lib" => {
                 lib = args
                     .next()
                     .ok_or("E_CLI --lib needs a library name")?
                     .clone();
             }
+            "-I" => {
+                header_opts.include_dirs.push(
+                    args.next()
+                        .ok_or("E_CLI -I needs a directory")?
+                        .clone(),
+                );
+                header_flags = true;
+            }
+            "-D" => {
+                let spec = args
+                    .next()
+                    .ok_or("E_CLI -D needs NAME[=VALUE]")?
+                    .clone();
+                push_define(&mut header_opts, &spec)?;
+                header_flags = true;
+            }
+            "-U" => {
+                let name = args
+                    .next()
+                    .ok_or("E_CLI -U needs a macro name")?
+                    .clone();
+                if !valid_macro_name(&name) {
+                    return Err(format!(
+                        "E_CLI -U needs a macro name like \"FOO\", got \"{name}\""
+                    ));
+                }
+                header_opts.defines.push((name, None));
+                header_flags = true;
+            }
             "-o" => {
                 output = Some(PathBuf::from(
                     args.next().ok_or("E_CLI -o needs a path")?,
                 ));
             }
+            _ if arg.starts_with("-I") && arg.len() > 2 => {
+                header_opts.include_dirs.push(arg[2..].to_string());
+                header_flags = true;
+            }
+            _ if arg.starts_with("-D") && arg.len() > 2 => {
+                push_define(&mut header_opts, &arg[2..])?;
+                header_flags = true;
+            }
+            _ if arg.starts_with("-U") && arg.len() > 2 => {
+                let name = arg[2..].to_string();
+                if !valid_macro_name(&name) {
+                    return Err(format!(
+                        "E_CLI -U needs a macro name like \"FOO\", got \"{name}\""
+                    ));
+                }
+                header_opts.defines.push((name, None));
+                header_flags = true;
+            }
             _ if input.is_none() && !arg.starts_with('-') => input = Some(arg.clone()),
             _ => {
                 return Err(
-                    "E_CLI use gw bindgen [--component] FILE.wit [-o OUT] | gw bindgen [--lib NAME] FILE.h [-o OUT] | gw bindgen --validate FILE.wat"
+                    "E_CLI use gw bindgen [--component] FILE.wit [-o OUT] | gw bindgen [--lib NAME] [-I DIR] [-D NAME[=VALUE]] [-U NAME] [--include-system] [--no-includes] FILE.h [-o OUT] | gw bindgen --validate FILE.wat"
                         .into(),
                 )
             }
         }
     }
     let input = input.ok_or(
-        "E_CLI use gw bindgen [--component] FILE.wit [-o OUT] | gw bindgen [--lib NAME] FILE.h [-o OUT]",
+        "E_CLI use gw bindgen [--component] FILE.wit [-o OUT] | gw bindgen [--lib NAME] [-I DIR] [-D NAME[=VALUE]] [-U NAME] [--include-system] [--no-includes] FILE.h [-o OUT]",
     )?;
     let is_header = [".h", ".hh", ".hpp", ".hxx"]
         .iter()
         .any(|ext| input.to_ascii_lowercase().ends_with(ext));
-    if (component || validate) && is_header || !lib.is_empty() && !is_header {
+    if (component || validate) && is_header || (!lib.is_empty() || header_flags) && !is_header {
         return Err(
-            "E_CLI --component/--validate take FILE.wit/FILE.wat; --lib takes FILE.h"
+            "E_CLI --component/--validate take FILE.wit/FILE.wat; --lib/-I/-D/-U/--include-system/--no-includes take FILE.h"
                 .into(),
         );
     }
@@ -1448,7 +1507,8 @@ pub fn command(rest: &[String]) -> Result<u8, String> {
             .rsplit(['/', '\\'])
             .next()
             .unwrap_or(&input);
-        crate::cheader::generate(&source, base, &lib)
+        header_opts.lib = lib;
+        crate::cheader::generate(&source, base, &input, &header_opts)
     } else {
         let wit = parse_wit(&source)?;
         if component { emit_component(&wit)? } else { emit_gw(&wit)? }
@@ -1463,6 +1523,32 @@ pub fn command(rest: &[String]) -> Result<u8, String> {
         }
     }
     Ok(0)
+}
+
+fn valid_macro_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn push_define(
+    opts: &mut crate::cheader::Options,
+    spec: &str,
+) -> Result<(), String> {
+    let (name, value) = match spec.split_once('=') {
+        Some((name, value)) => (name, value.to_string()),
+        None => (spec, "1".to_string()),
+    };
+    if !valid_macro_name(name) {
+        return Err(format!(
+            "E_CLI -D needs NAME[=VALUE] with a macro name like \"FOO\", got \"{spec}\""
+        ));
+    }
+    opts.defines.push((name.to_string(), Some(value)));
+    Ok(())
 }
 
 #[cfg(test)]

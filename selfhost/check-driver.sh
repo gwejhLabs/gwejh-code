@@ -675,6 +675,38 @@ extern int sample_count;
 static inline int sample_helper(int x) { return x; }
 #endif
 EOF
+
+mkdir -p sub inc
+cat > sub/types.h <<'EOF'
+#pragma once
+#define DEMO_MAX 64
+#define DEMO_DECL(name) int name(void)
+struct Rect { int x; int y; int w; int h; };
+union Value { int i; double d; void *p; };
+struct Flags { unsigned a:3; unsigned b:5; int c; };
+struct Packed { char c; long v; } __attribute__((packed));
+EOF
+printf 'int demo_extra(void);\n' > inc/extra.h
+cat > demo.h <<'EOF'
+#include "sub/types.h"
+#include <stddef.h>
+#include <extra.h>
+#define DEMO_VERSION() 3
+#define CAT(a, b) a##b
+#define STR(x) #x
+#define DEMO_SIZE sizeof(struct Rect)
+#define DEMO_STR STR(hello)
+#if defined(DEMO_NEW) && DEMO_NEW
+int demo_new_api(struct Rect *r);
+#else
+int demo_old_api(void);
+#endif
+DEMO_DECL(demo_ping);
+int CAT(demo_, pong)(void);
+const char *demo_name(void);
+union Value demo_value(void);
+int demo_asm(void) __asm__("demo_renamed");
+EOF
 same_cmd "bindgen gw" empty-stdin.txt bindgen sample.wit
 same_cmd "bindgen component" empty-stdin.txt \
     bindgen --component sample.wit
@@ -721,6 +753,20 @@ same_cmd "bindgen lib no value" empty-stdin.txt \
     bindgen --lib
 same_cmd "bindgen lib bad name" empty-stdin.txt \
     bindgen --lib 'bad/name' sample.h
+same_cmd "bindgen header includes macros layout" \
+    empty-stdin.txt bindgen --lib demo -I inc \
+    -DDEMO_NEW=1 demo.h
+same_cmd "bindgen header no-includes" empty-stdin.txt \
+    bindgen --no-includes demo.h
+same_cmd "bindgen header -o wrapper2" empty-stdin.txt \
+    bindgen -DDEMO_NEW=1 -UDEMO_NEW demo.h -o wrapper2.gw
+same_cmd "bindgen header wrapper2 check" \
+    empty-stdin.txt check --lib wrapper2.gw
+same_cmd "bindgen bad define" empty-stdin.txt \
+    bindgen -D 9BAD demo.h
+same_cmd "bindgen -I no value" empty-stdin.txt bindgen -I
+same_cmd "bindgen header flag on wit" empty-stdin.txt \
+    bindgen -DDEMO_NEW sample.wit
 ok "bindgen matches gw (.gw stubs, component WAT, --validate, C header wrapper, errors)"
 # pkg publish: gw publishes fresh, gwc republishes the
 # same registry (descriptions inherited, index rewritten

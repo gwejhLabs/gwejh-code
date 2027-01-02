@@ -3404,6 +3404,77 @@ fn bindgen_header_generates_checkable_extern_wrapper() {
 }
 
 #[test]
+fn bindgen_header_includes_macros_and_layout() {
+    let project = Project::empty();
+    let sub = project.0.join("sub");
+    let inc = project.0.join("inc");
+    fs::create_dir_all(&sub).unwrap();
+    fs::create_dir_all(&inc).unwrap();
+    fs::write(
+        sub.join("types.h"),
+        "#pragma once\n#define DEMO_MAX 64\n\
+         struct Rect { int x; int y; int w; int h; };\n\
+         struct Flags { unsigned a:3; unsigned b:5; int c; };\n",
+    )
+    .unwrap();
+    fs::write(inc.join("extra.h"), "int demo_extra(void);\n").unwrap();
+    let header = project.0.join("demo.h");
+    fs::write(
+        &header,
+        "#include \"sub/types.h\"\n#include <extra.h>\n\
+         #if defined(DEMO_NEW) && DEMO_NEW\n\
+         int demo_new_api(struct Rect *r);\n\
+         #else\n\
+         int demo_old_api(void);\n\
+         #endif\n",
+    )
+    .unwrap();
+    let generated = project.0.join("demo.gw");
+    execute(
+        Command::new(GW)
+            .args(["bindgen", "--lib", "demo", "-I"])
+            .arg(&inc)
+            .arg("-DDEMO_NEW=1")
+            .arg(&header)
+            .arg("-o")
+            .arg(&generated),
+        true,
+    );
+    let gw = fs::read_to_string(&generated).unwrap();
+    assert!(gw.contains("const DEMO_MAX = 64"), "{gw}");
+    assert!(gw.contains("// layout: Rect size=16 align=4"), "{gw}");
+    assert!(gw.contains("fn Flags_b(p: ptr) -> int"), "{gw}");
+    assert!(
+        gw.contains("extern \"demo\" fn demo_extra() -> int"),
+        "{gw}"
+    );
+    assert!(gw.contains("demo_new_api"), "{gw}");
+    assert!(!gw.contains("demo_old_api"), "{gw}");
+    execute(Command::new(GW).arg("check").arg("--lib").arg(&generated), true);
+    // Accessors read/write the C layout bytes.
+    let mut program = gw.clone();
+    program.push_str(
+        "let p = ptr_alloc(16)\nlet q = ptr_alloc(16)\n\
+         Rect_set_x(p, 0 - 5)\nRect_set_h(p, 9)\n\
+         Flags_set_a(q, 5)\nFlags_set_b(q, 17)\n\
+         print(Rect_x(p), Rect_h(p), Flags_a(q), Flags_b(q), ptr_read_byte(q, 0))\n",
+    );
+    fs::write(&generated, program).unwrap();
+    let out = execute(Command::new(GW).arg("run").arg(&generated), true);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "-5 9 5 17 141\n");
+    // Header-only flags are refused on WIT, bad macro
+    // names are refused anywhere.
+    execute(
+        Command::new(GW).args(["bindgen", "-DDEMO_NEW", "x.wit"]),
+        false,
+    );
+    execute(
+        Command::new(GW).args(["bindgen", "-D", "9BAD"]).arg(&header),
+        false,
+    );
+}
+
+#[test]
 fn pkg_publish_local_registry_roundtrip() {
     let project = Project::empty();
     let registry = project.0.join("registry");

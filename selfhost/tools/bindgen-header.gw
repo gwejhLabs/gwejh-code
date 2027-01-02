@@ -1,18 +1,22 @@
 // Part of the self-hosted tools: C header bindgen, mirroring
-// src/cheader.rs. `gwc bindgen [--lib NAME] FILE.h` turns a
-// practical subset of a C header into Gwejh Code `extern`
-// declarations, records, and constants: function prototypes
-// (varargs and function-pointer parameters included),
-// typedefs, struct definitions whose fields all have an
-// exact Gwejh layout (8-byte integers, double, pointers,
-// const char *, nested exact records), enums (values become
-// consts), and object-like #define constants. Anything
-// outside the subset is a `// skipped:` comment naming the
-// reason, never a guess. #include is not followed: run this
-// on a leaf header. The ABI mapping is the FFI's own: int
-// parameter = C long long, int return = C int, float = C
-// double, bool = C int, str = const char *, ptr = void *;
-// wider or unsigned returns carry a `// note:` line.
+// src/cheader.rs. `gwc bindgen [--lib NAME] [-I DIR]
+// [-D NAME[=VALUE]] [-U NAME] [--include-system]
+// [--no-includes] FILE.h` turns a practical subset of a C
+// header into Gwejh Code `extern` declarations, records,
+// and constants, targeting the LP64 ABI: a bounded real
+// preprocessor (includes, conditionals, object/function
+// macro expansion with stringify/paste), function
+// prototypes (varargs and callbacks included), typedefs,
+// enums, #define constants, and struct/union definitions
+// with a computed LP64 layout (bitfields, packed/aligned,
+// #pragma pack). Exact-slot structs become records usable
+// by value; other sized structs/unions get layout consts
+// and ptr accessors. Anything outside the subset is a
+// `// skipped:` comment naming the reason, never a guess.
+// The ABI mapping is the FFI's own: int parameter = C long
+// long, int return = C int, float = C double, bool = C
+// int, str = const char *, ptr = void *; wider or unsigned
+// returns carry a `// note:` line.
 // Not standalone: gwc.gw imports it before bindgen.gw.
 
 record GwcHTok {
@@ -22,33 +26,89 @@ record GwcHTok {
 
 record GwcHDecl {
     toks: [GwcHTok],
-    definition: bool
+    definition: bool,
+    lib_ok: bool,
+    origin: str,
+    pack: int,
+    marker: str,
+    start: int
 }
 
 record GwcHRes {
     code: str,
     note: str,
-    wide: bool,
-    is_char: bool
+    is_char: bool,
+    size: int,
+    align: int,
+    sign: str
+}
+
+record GwcHField {
+    name: str,
+    gw_name: str,
+    offset: int,
+    size: int,
+    kind: str,
+    sign: str,
+    bit_off: int,
+    bit_width: int,
+    nested: str
 }
 
 record GwcHRec {
     gw_name: str,
+    c_name: str,
+    kind: str,
     fields: [GwcHDecl],
     state: str,
     field_text: str,
-    reason: str
+    reason: str,
+    size: int,
+    align: int,
+    infos: [GwcHField],
+    pack: int,
+    attr_packed: int,
+    attr_aligned: int
 }
 
 record GwcHSeg {
     base: GwcHRes,
     stars: int,
     is_array: bool,
+    array_counts: [GwcHDecl],
     is_const: bool,
     name: str,
     func: GwcHRes,
     has_func: bool,
-    bitfield: bool
+    bitfield: bool,
+    bit_width: [GwcHTok],
+    attr_packed: int,
+    attr_aligned: int,
+    has_vector: bool
+}
+
+record GwcHLayout {
+    ok: bool,
+    waiting: bool,
+    reason: str,
+    size: int,
+    align: int,
+    infos: [GwcHField],
+    parts: [str],
+    exact: bool,
+    members: int
+}
+
+record GwcHFieldType {
+    size: int,
+    align: int,
+    kind: str,
+    sign: str,
+    nested: str,
+    nested_exact: bool,
+    code: str,
+    error: str,
+    waiting: bool
 }
 
 record GwcHGen {
@@ -62,15 +122,44 @@ record GwcHGen {
     const_lits: [str],
     const_vals: {str: int},
     items: [str],
+    item_origins: [str],
     extern_names: [str],
-    lib: str
+    lib: str,
+    enum_names: [str],
+    enum_sizes: [int],
+    enum_signs: [str],
+    cur_origin: str,
+    cur_lib_ok: bool,
+    cur_pack: int
 }
 
-record GwcHPre {
-    kinds: [str],
-    names: [str],
-    values: [GwcHDecl],
-    body: str
+record GwcHFlat {
+    macro_names: [str],
+    macro_params: [str],
+    macro_variadic: [bool],
+    macro_bodies: [GwcHDecl],
+    macro_index: {str: int},
+    dir_kinds: [str],
+    dir_names: [str],
+    dir_values: [GwcHDecl],
+    dir_origins: [str],
+    toks: [GwcHTok],
+    tok_lib: [bool],
+    tok_origin: [str],
+    tok_pack: [int],
+    marker_at: [int],
+    markers: [GwcHDecl],
+    once: [str],
+    pack: int,
+    pack_stack: [int],
+    budget: int,
+    budget_hit: bool,
+    include_dirs: [str],
+    system_dirs: [str],
+    system_includes: bool,
+    no_includes: bool,
+    decls: [GwcHDecl],
+    dummy: GwcHGen
 }
 
 record GwcHRead {
@@ -92,8 +181,84 @@ fn gwc_h_pun(t: GwcHTok, text: str) -> bool {
 }
 
 fn gwc_h_res(code: str) -> GwcHRes {
-    return GwcHRes{code: code, note: "", wide: false,
-        is_char: false}
+    return GwcHRes{code: code, note: "", is_char: false,
+        size: 0 - 1, align: 0 - 1, sign: ""}
+}
+
+fn gwc_h_res_int(size: int, sign: str,
+note: str) -> GwcHRes {
+    let found = gwc_h_res("int")
+    found.note = note
+    found.size = size
+    found.align = size
+    found.sign = sign
+    return found
+}
+
+fn gwc_h_decl(toks: [GwcHTok],
+definition: bool) -> GwcHDecl {
+    return GwcHDecl{toks: toks, definition: definition,
+        lib_ok: true, origin: "", pack: 0, marker: "",
+        start: 0}
+}
+
+fn gwc_h_align_up(value: int, align: int) -> int {
+    if align <= 1 { return value }
+    let rem = value % align
+    if rem == 0 { return value }
+    if rem > 0 { return value + align - rem }
+    return value - rem
+}
+
+fn gwc_h_ceil_div(value: int, divisor: int) -> int {
+    let q = value / divisor
+    if value % divisor != 0 && value > 0 { q += 1 }
+    return q
+}
+
+fn gwc_h_effective_cap(a: int, b: int) -> int {
+    if a == 0 { return b }
+    if b == 0 { return a }
+    if a < b { return a }
+    return b
+}
+
+// Layout attributes from attr token texts, encoded as
+// [packed, aligned, vector 0/1].
+fn gwc_h_parse_attrs(toks: [GwcHTok]) -> [int] {
+    let packed = 0
+    let aligned = 0
+    let vector = 0
+    for t in toks {
+        if t.kind == "attr" {
+            let words = split(t.text, " ")
+            let i = 0
+            while i < len(words) {
+                let word = words[i]
+                if word == "packed" || word == "__packed__" {
+                    packed = 1
+                } else if word == "aligned"
+                    || word == "__aligned__" {
+                    let j = i + 1
+                    let scanning = true
+                    while j < len(words) && j <= i + 3
+                        && scanning {
+                        let parsed = gwc_h_parse_int_literal(
+                            words[j])
+                        if len(parsed) > 0 {
+                            aligned = parsed[0]
+                            scanning = false
+                        }
+                        j += 1
+                    }
+                } else if word == "vector_size" {
+                    vector = 1
+                }
+                i += 1
+            }
+        }
+    }
+    return [packed, aligned, vector]
 }
 
 fn gwc_h_bad(reason: str) -> GwcHRes {
@@ -313,77 +478,1179 @@ fn gwc_h_trim(text: str) -> str {
     return substr(text, start, end)
 }
 
-// Split the source into object-like #define/#undef items
-// (in order) and the remaining body text. Every other
-// directive is dropped: conditional branches are all parsed
-// and duplicate declarations are de-duplicated.
-fn gwc_h_preprocess(src: str) -> GwcHPre {
-    let joined = replace(replace(src, "\\\r\n", ""), "\\\n", "")
-    let clean = gwc_h_strip_comments(joined)
-    let kinds: [str] = []
-    let names_h: [str] = []
-    let values: [GwcHDecl] = []
-    let pre = GwcHPre{kinds: kinds, names: names_h,
-        values: values, body: ""}
-    let body_parts: [str] = []
-    for line in split(clean, "\n") {
-        let trimmed = gwc_h_trim_start(line)
-        if starts_with(trimmed, "#") {
-            let rest = gwc_h_trim_start(substr(trimmed, 1,
-                len(trimmed)))
-            if starts_with(rest, "define")
-                && len(rest) > 6
-                && gwc_h_is_space(substr(rest, 6, 7)) {
-                let after = gwc_h_trim_start(substr(rest, 6,
-                    len(rest)))
-                let name_len = 0
-                while name_len < len(after)
-                    && gwc_h_is_ident_char(substr(after,
-                        name_len, name_len + 1)) {
-                    name_len += 1
+// ---- preprocessor: includes, conditionals, macros ----
+
+record GwcHArgs {
+    args: [GwcHDecl],
+    after: int,
+    ok: bool
+}
+
+record GwcHExpand {
+    toks: [GwcHTok],
+    ok: bool
+}
+
+record GwcHCands {
+    paths: [str],
+    libs: [bool]
+}
+
+fn gwc_h_join_path(dir: str, name: str) -> str {
+    if starts_with(name, "/") || dir == "" { return name }
+    if ends_with(dir, "/") { return dir + name }
+    return dir + "/" + name
+}
+
+fn gwc_h_dir_of(path: str) -> str {
+    let at = 0 - 1
+    let i = 0
+    while i < len(path) {
+        if substr(path, i, i + 1) == "/" { at = i }
+        i += 1
+    }
+    if at < 0 { return "" }
+    return substr(path, 0, at)
+}
+
+// Lexical path normalization for pragma-once keys.
+fn gwc_h_normalize_path(path: str) -> str {
+    let absolute = starts_with(path, "/")
+    let parts: [str] = []
+    for part in split(path, "/") {
+        if part == "" || part == "." {
+            // skip
+        } else if part == ".." {
+            if len(parts) > 0
+                && parts[len(parts) - 1] != ".." {
+                let kept: [str] = []
+                let i = 0
+                while i < len(parts) - 1 {
+                    kept = append(kept, parts[i])
+                    i += 1
                 }
-                if name_len > 0 {
-                    let value = substr(after, name_len,
-                        len(after))
-                    // Function-like macro: '(' touches name.
-                    if !starts_with(value, "(") {
-                        pre.kinds = append(pre.kinds, "define")
-                        pre.names = append(pre.names,
-                            substr(after, 0, name_len))
-                        let toks = gwc_h_tokenize(
-                            gwc_h_trim(value))
-                        pre.values = append(pre.values,
-                            GwcHDecl{toks: toks,
-                                definition: false})
-                    }
-                }
-            } else if starts_with(rest, "undef")
-                && len(rest) > 5
-                && gwc_h_is_space(substr(rest, 5, 6)) {
-                let after = gwc_h_trim_start(substr(rest, 5,
-                    len(rest)))
-                let name_len = 0
-                while name_len < len(after)
-                    && gwc_h_is_ident_char(substr(after,
-                        name_len, name_len + 1)) {
-                    name_len += 1
-                }
-                if name_len > 0 {
-                    pre.kinds = append(pre.kinds, "undef")
-                    pre.names = append(pre.names,
-                        substr(after, 0, name_len))
-                    let empty_h: [GwcHTok] = []
-                    pre.values = append(pre.values,
-                        GwcHDecl{toks: empty_h, definition: false})
-                }
+                parts = kept
+            } else if !absolute {
+                parts = append(parts, part)
             }
-            body_parts = append(body_parts, "\n")
         } else {
-            body_parts = append(body_parts, line + "\n")
+            parts = append(parts, part)
         }
     }
-    pre.body = join(body_parts, "")
-    return pre
+    let joined = join(parts, "/")
+    if absolute { return "/" + joined }
+    if joined == "" { return "." }
+    return joined
+}
+
+// System include dirs in cc search order, discovered the
+// same way in both compilers.
+fn gwc_h_system_dirs() -> [str] {
+    let dirs: [str] = []
+    for triple in split("x86_64-linux-gnu"
+        + " aarch64-linux-gnu", " ") {
+        let base = "/usr/lib/gcc/" + triple
+        if is_dir(base) {
+            let versions = sort(list_dir(base))
+            let i = len(versions) - 1
+            while i >= 0 {
+                let dir = base + "/" + versions[i]
+                    + "/include"
+                if is_dir(dir) {
+                    dirs = append(dirs, dir)
+                }
+                i -= 1
+            }
+        }
+    }
+    for dir in split("/usr/local/include"
+        + " /usr/include/x86_64-linux-gnu"
+        + " /usr/include/aarch64-linux-gnu"
+        + " /usr/include", " ") {
+        dirs = append(dirs, dir)
+    }
+    return dirs
+}
+
+fn gwc_h_macro_set(flat: GwcHFlat, name: str,
+params: str, variadic: bool, body: [GwcHTok]) -> void {
+    if map_has(flat.macro_index, name) {
+        let at = map_get(flat.macro_index, name, 0)
+        flat.macro_params = gwc_h_set_str(
+            flat.macro_params, at, params)
+        let kept: [bool] = []
+        let i = 0
+        while i < len(flat.macro_variadic) {
+            if i == at {
+                kept = append(kept, variadic)
+            } else {
+                kept = append(kept, flat.macro_variadic[i])
+            }
+            i += 1
+        }
+        flat.macro_variadic = kept
+        let bodies: [GwcHDecl] = []
+        i = 0
+        while i < len(flat.macro_bodies) {
+            if i == at {
+                bodies = append(bodies,
+                    gwc_h_decl(body, false))
+            } else {
+                bodies = append(bodies,
+                    flat.macro_bodies[i])
+            }
+            i += 1
+        }
+        flat.macro_bodies = bodies
+        return
+    }
+    flat.macro_index[name] = len(flat.macro_names)
+    flat.macro_names = append(flat.macro_names, name)
+    flat.macro_params = append(flat.macro_params, params)
+    flat.macro_variadic = append(flat.macro_variadic,
+        variadic)
+    flat.macro_bodies = append(flat.macro_bodies,
+        gwc_h_decl(body, false))
+}
+
+fn gwc_h_macro_del(flat: GwcHFlat, name: str) -> void {
+    if map_has(flat.macro_index, name) {
+        map_del(flat.macro_index, name)
+    }
+}
+
+fn gwc_h_marker(flat: GwcHFlat, text: str,
+origin: str) -> void {
+    let empty_h: [GwcHTok] = []
+    let decl = gwc_h_decl(empty_h, false)
+    decl.origin = origin
+    decl.marker = text
+    flat.marker_at = append(flat.marker_at, len(flat.toks))
+    flat.markers = append(flat.markers, decl)
+}
+
+fn gwc_h_stringify(toks: [GwcHTok]) -> str {
+    let out = ""
+    for t in toks {
+        if out != "" { out = out + " " }
+        if t.kind == "str" {
+            out = out + "\"" + replace(t.text, chr(1), "")
+                + "\""
+        } else if t.kind == "chr" {
+            out = out + "'" + replace(t.text, chr(1), "")
+                + "'"
+        } else {
+            out = out + t.text
+        }
+    }
+    out = replace(out, "\\", "\\\\")
+    out = replace(out, "\"", "\\\"")
+    return out
+}
+
+fn gwc_h_paste(left: GwcHTok, right: GwcHTok) -> GwcHTok {
+    let text = left.text + right.text
+    let all_ident = len(text) > 0
+        && gwc_h_is_ident_start(substr(text, 0, 1))
+    let i = 0
+    while i < len(text) {
+        if !gwc_h_is_ident_char(substr(text, i, i + 1)) {
+            all_ident = false
+        }
+        i += 1
+    }
+    if all_ident { return gwc_h_tok("id", text) }
+    let all_num = len(text) > 0
+        && gwc_h_is_digit(substr(text, 0, 1))
+    i = 0
+    while i < len(text) {
+        let ch = substr(text, i, i + 1)
+        if !gwc_h_is_ident_char(ch) && ch != "." {
+            all_num = false
+        }
+        i += 1
+    }
+    if all_num { return gwc_h_tok("num", text) }
+    return gwc_h_tok("pun", text)
+}
+
+fn gwc_h_parse_macro_args(toks: [GwcHTok],
+open: int) -> GwcHArgs {
+    let empty_h: [GwcHDecl] = []
+    let out = GwcHArgs{args: empty_h, after: 0, ok: false}
+    let close = gwc_h_skip_balanced(toks, open, "(", ")")
+    if close == 0 || close > len(toks)
+        || !gwc_h_pun(toks[close - 1], ")") {
+        return out
+    }
+    let inner_h = gwc_h_slice_toks(toks, open + 1,
+        close - 1)
+    out.after = close
+    out.ok = true
+    if len(inner_h) > 0 {
+        out.args = gwc_h_split_commas(inner_h)
+    }
+    return out
+}
+
+// Substitute a function-like macro invocation; ok=false on
+// arity mismatch (left unexpanded downstream).
+fn gwc_h_substitute(flat: GwcHFlat, at: int,
+args_in: [GwcHDecl], disabled: [str]) -> GwcHExpand {
+    let empty_h: [GwcHTok] = []
+    let out = GwcHExpand{toks: empty_h, ok: false}
+    let params_text = flat.macro_params[at]
+    let params: [str] = []
+    if params_text != "()" && params_text != "" {
+        params = split(params_text, ",")
+    }
+    let variadic = flat.macro_variadic[at]
+    let fixed = len(params)
+    if variadic { fixed = len(params) - 1 }
+    let args = args_in
+    if len(args) == 0 && fixed == 1 && !variadic {
+        args = append(args, gwc_h_decl(empty_h, false))
+    }
+    if variadic {
+        if len(args) < fixed { return out }
+    } else if len(args) != fixed {
+        return out
+    }
+    // Pre-expand arguments (unless # or ## operand).
+    let expanded: [GwcHDecl] = []
+    for arg in args {
+        expanded = append(expanded, gwc_h_decl(
+            gwc_h_expand(flat, arg.toks, disabled), false))
+    }
+    let body = flat.macro_bodies[at].toks
+    let result: [GwcHTok] = []
+    let i = 0
+    while i < len(body) {
+        let t = body[i]
+        let handled = false
+        if gwc_h_pun(t, "#") && i + 1 < len(body)
+            && body[i + 1].kind == "id" {
+            let at_param = gwc_h_index_of(params,
+                body[i + 1].text)
+            if at_param >= 0 {
+                let raw = gwc_h_decl(empty_h, false)
+                if at_param < len(args) {
+                    raw = args[at_param]
+                }
+                result = append(result, gwc_h_tok("str",
+                    gwc_h_stringify(raw.toks)))
+                i += 2
+                handled = true
+            }
+        }
+        if !handled && t.kind == "id" {
+            let near_paste = (i > 0
+                && gwc_h_pun(body[i - 1], "##"))
+                || (i + 1 < len(body)
+                    && gwc_h_pun(body[i + 1], "##"))
+            if t.text == "__VA_ARGS__" && variadic {
+                for x in gwc_h_variadic_args(args,
+                    expanded, fixed, near_paste) {
+                    result = append(result, x)
+                }
+                i += 1
+                handled = true
+            } else {
+                let at_param = gwc_h_index_of(params, t.text)
+                if at_param >= 0 {
+                    if variadic
+                        && at_param == len(params) - 1
+                        && t.text != "..." {
+                        for x in gwc_h_variadic_args(args,
+                            expanded, fixed, near_paste) {
+                            result = append(result, x)
+                        }
+                    } else if at_param < len(args) {
+                        let source = expanded[at_param].toks
+                        if near_paste {
+                            source = args[at_param].toks
+                        }
+                        for x in source {
+                            result = append(result, x)
+                        }
+                    }
+                    i += 1
+                    handled = true
+                }
+            }
+        }
+        if !handled {
+            result = append(result, t)
+            i += 1
+        }
+    }
+    // Token paste pass; an empty operand pastes to the
+    // other side.
+    let pasted: [GwcHTok] = []
+    i = 0
+    while i < len(result) {
+        if gwc_h_pun(result[i], "##") {
+            if len(pasted) > 0 && i + 1 < len(result) {
+                let left = pasted[len(pasted) - 1]
+                let kept: [GwcHTok] = []
+                let j = 0
+                while j < len(pasted) - 1 {
+                    kept = append(kept, pasted[j])
+                    j += 1
+                }
+                pasted = append(kept,
+                    gwc_h_paste(left, result[i + 1]))
+                i += 2
+            } else if len(pasted) > 0 {
+                i += 1
+            } else if i + 1 < len(result) {
+                pasted = append(pasted, result[i + 1])
+                i += 2
+            } else {
+                i += 1
+            }
+        } else {
+            pasted = append(pasted, result[i])
+            i += 1
+        }
+    }
+    out.toks = pasted
+    out.ok = true
+    return out
+}
+
+fn gwc_h_variadic_args(args: [GwcHDecl],
+expanded: [GwcHDecl], fixed: int,
+raw: bool) -> [GwcHTok] {
+    let out: [GwcHTok] = []
+    let source = expanded
+    if raw { source = args }
+    let i = fixed
+    let first_h = true
+    while i < len(source) {
+        if !first_h {
+            out = append(out, gwc_h_tok("pun", ","))
+        }
+        first_h = false
+        for x in source[i].toks {
+            out = append(out, x)
+        }
+        i += 1
+    }
+    return out
+}
+
+fn gwc_h_index_of(list: [str], want: str) -> int {
+    let i = 0
+    while i < len(list) {
+        if list[i] == want { return i }
+        i += 1
+    }
+    return 0 - 1
+}
+
+fn gwc_h_expand(flat: GwcHFlat, toks: [GwcHTok],
+disabled: [str]) -> [GwcHTok] {
+    let out: [GwcHTok] = []
+    let i = 0
+    while i < len(toks) {
+        let t = toks[i]
+        if flat.budget <= 0 {
+            if !flat.budget_hit {
+                flat.budget_hit = true
+                gwc_h_marker(flat,
+                    "// skipped: macro expansion limit"
+                    + " reached; later macros left"
+                    + " unexpanded", "")
+            }
+            out = append(out, t)
+            i += 1
+        } else if t.kind == "id"
+            && !gwc_h_contains(disabled, t.text)
+            && map_has(flat.macro_index, t.text) {
+            let at = map_get(flat.macro_index, t.text, 0)
+            let next_disabled = append(disabled, t.text)
+            if flat.macro_params[at] == "" {
+                let body = flat.macro_bodies[at].toks
+                flat.budget -= len(body)
+                for x in gwc_h_expand(flat, body,
+                    next_disabled) {
+                    out = append(out, x)
+                }
+                i += 1
+            } else if i + 1 < len(toks)
+                && gwc_h_pun(toks[i + 1], "(") {
+                let parsed = gwc_h_parse_macro_args(toks,
+                    i + 1)
+                let done = false
+                if parsed.ok {
+                    let sub = gwc_h_substitute(flat, at,
+                        parsed.args, disabled)
+                    if sub.ok {
+                        flat.budget -= len(sub.toks)
+                        for x in gwc_h_expand(flat,
+                            sub.toks, next_disabled) {
+                            out = append(out, x)
+                        }
+                        i = parsed.after
+                        done = true
+                    }
+                }
+                if !done {
+                    out = append(out, t)
+                    i += 1
+                }
+            } else {
+                out = append(out, t)
+                i += 1
+            }
+        } else {
+            out = append(out, t)
+            i += 1
+        }
+    }
+    return out
+}
+
+fn gwc_h_include_name_of(inner_h: [GwcHTok]) -> str {
+    if len(inner_h) == 1 && inner_h[0].kind == "str" {
+        return inner_h[0].text
+    }
+    if len(inner_h) >= 2 && gwc_h_pun(inner_h[0], "<")
+        && gwc_h_pun(inner_h[len(inner_h) - 1], ">") {
+        let name = ""
+        let i = 1
+        while i < len(inner_h) - 1 {
+            name = name + inner_h[i].text
+            i += 1
+        }
+        return name
+    }
+    return ""
+}
+
+fn gwc_h_include_candidates(flat: GwcHFlat, name: str,
+quoted: bool, dir: str) -> GwcHCands {
+    let paths: [str] = []
+    let libs: [bool] = []
+    let out = GwcHCands{paths: paths, libs: libs}
+    if starts_with(name, "/") {
+        let system = false
+        for sys in flat.system_dirs {
+            if starts_with(name, sys + "/") {
+                system = true
+            }
+        }
+        out.paths = append(out.paths, name)
+        out.libs = append(out.libs, !system)
+        return out
+    }
+    if quoted {
+        out.paths = append(out.paths,
+            gwc_h_join_path(dir, name))
+        out.libs = append(out.libs, true)
+    }
+    for inc in flat.include_dirs {
+        out.paths = append(out.paths,
+            gwc_h_join_path(inc, name))
+        out.libs = append(out.libs, true)
+    }
+    if !quoted && flat.system_includes {
+        for sys in flat.system_dirs {
+            out.paths = append(out.paths,
+                gwc_h_join_path(sys, name))
+            out.libs = append(out.libs, false)
+        }
+    }
+    return out
+}
+
+// First existing candidate, or empty paths.
+fn gwc_h_resolve_include(flat: GwcHFlat, name: str,
+quoted: bool, dir: str) -> GwcHCands {
+    let paths: [str] = []
+    let libs: [bool] = []
+    let out = GwcHCands{paths: paths, libs: libs}
+    let cands = gwc_h_include_candidates(flat, name,
+        quoted, dir)
+    let i = 0
+    while i < len(cands.paths) {
+        if is_file(cands.paths[i]) {
+            out.paths = append(out.paths, cands.paths[i])
+            out.libs = append(out.libs, cands.libs[i])
+            return out
+        }
+        i += 1
+    }
+    return out
+}
+
+// Evaluate a #if expression: defined first, then macro
+// expansion, remaining identifiers are 0 (C rules).
+fn gwc_h_eval_pp(flat: GwcHFlat, toks: [GwcHTok],
+dir: str) -> int {
+    let stage: [GwcHTok] = []
+    let i = 0
+    while i < len(toks) {
+        let t = toks[i]
+        let handled = false
+        if t.kind == "id" && (t.text == "defined"
+            || t.text == "__has_include") {
+            let is_defined = t.text == "defined"
+            let name = ""
+            let after = i + 1
+            if after < len(toks)
+                && gwc_h_pun(toks[after], "(") {
+                let close = gwc_h_skip_balanced(toks,
+                    after, "(", ")")
+                let inner_h = gwc_h_slice_toks(toks,
+                    after + 1, close - 1)
+                if is_defined {
+                    if len(inner_h) == 1
+                        && inner_h[0].kind == "id" {
+                        name = inner_h[0].text
+                    }
+                } else {
+                    name = gwc_h_include_name_of(inner_h)
+                }
+                after = close
+            } else if is_defined && after < len(toks)
+                && toks[after].kind == "id" {
+                name = toks[after].text
+                after += 1
+            }
+            if name != "" {
+                let value = false
+                if is_defined {
+                    value = map_has(flat.macro_index, name)
+                } else {
+                    value = len(gwc_h_resolve_include(flat,
+                        name, true, dir).paths) > 0
+                        || len(gwc_h_resolve_include(flat,
+                            name, false, dir).paths) > 0
+                }
+                if value {
+                    stage = append(stage,
+                        gwc_h_tok("num", "1"))
+                } else {
+                    stage = append(stage,
+                        gwc_h_tok("num", "0"))
+                }
+                i = after
+                handled = true
+            }
+        }
+        if !handled && t.kind == "id"
+            && gwc_h_word_in("__has_include_next"
+                + " __has_builtin __has_attribute"
+                + " __has_feature __has_extension"
+                + " __has_warning", t.text) {
+            let after = i + 1
+            if after < len(toks)
+                && gwc_h_pun(toks[after], "(") {
+                after = gwc_h_skip_balanced(toks, after,
+                    "(", ")")
+            }
+            stage = append(stage, gwc_h_tok("num", "0"))
+            i = after
+            handled = true
+        }
+        if !handled {
+            stage = append(stage, t)
+            i += 1
+        }
+    }
+    let empty_h: [str] = []
+    let expanded = gwc_h_expand(flat, stage, empty_h)
+    let zeroed: [GwcHTok] = []
+    for t in expanded {
+        if t.kind == "id" {
+            zeroed = append(zeroed, gwc_h_tok("num", "0"))
+        } else {
+            zeroed = append(zeroed, t)
+        }
+    }
+    let value = gwc_h_eval_int_expr(zeroed, flat.dummy,
+        false)
+    if len(value) > 0 { return value[0] }
+    return 0
+}
+
+fn gwc_h_cap_text(text_in: str) -> str {
+    let text = gwc_h_trim(text_in)
+    if len(text) > 72 {
+        return substr(text, 0, 72) + "..."
+    }
+    return text
+}
+
+fn gwc_h_flush_body(flat: GwcHFlat, chunk: str,
+origin: str, lib_ok: bool) -> void {
+    if gwc_h_trim(chunk) == "" { return }
+    let empty_h: [str] = []
+    let expanded = gwc_h_expand(flat,
+        gwc_h_tokenize(chunk), empty_h)
+    for t in gwc_h_clean_tokens(expanded) {
+        flat.toks = append(flat.toks, t)
+        flat.tok_lib = append(flat.tok_lib, lib_ok)
+        flat.tok_origin = append(flat.tok_origin, origin)
+        flat.tok_pack = append(flat.tok_pack, flat.pack)
+    }
+}
+
+fn gwc_h_pragma_pack(flat: GwcHFlat, rest: str) -> void {
+    let inner_h = gwc_h_trim(rest)
+    if starts_with(inner_h, "(") && ends_with(inner_h, ")") {
+        inner_h = gwc_h_trim(substr(inner_h, 1,
+            len(inner_h) - 1))
+    } else {
+        inner_h = ""
+    }
+    if inner_h == "" {
+        flat.pack = 0
+        return
+    }
+    let parts: [str] = []
+    for part in split(inner_h, ",") {
+        parts = append(parts, gwc_h_trim(part))
+    }
+    if parts[0] == "push" {
+        flat.pack_stack = append(flat.pack_stack, flat.pack)
+        if len(parts) > 1 {
+            let parsed = gwc_h_parse_int_literal(parts[1])
+            if len(parsed) > 0 { flat.pack = parsed[0] }
+        }
+    } else if parts[0] == "pop" {
+        if len(flat.pack_stack) > 0 {
+            flat.pack = flat.pack_stack[
+                len(flat.pack_stack) - 1]
+            let kept: [int] = []
+            let i = 0
+            while i < len(flat.pack_stack) - 1 {
+                kept = append(kept, flat.pack_stack[i])
+                i += 1
+            }
+            flat.pack_stack = kept
+        } else {
+            flat.pack = 0
+        }
+    } else {
+        let parsed = gwc_h_parse_int_literal(parts[0])
+        if len(parsed) > 0 { flat.pack = parsed[0] }
+    }
+    if flat.pack < 1 || flat.pack > 16 {
+        flat.pack = 0
+    }
+}
+
+fn gwc_h_define_directive(flat: GwcHFlat, after: str,
+origin: str) -> void {
+    let name_len = 0
+    while name_len < len(after)
+        && gwc_h_is_ident_char(substr(after, name_len,
+            name_len + 1)) {
+        name_len += 1
+    }
+    if name_len == 0 { return }
+    let name = substr(after, 0, name_len)
+    let rest = substr(after, name_len, len(after))
+    let empty_h: [str] = []
+    if starts_with(rest, "(") {
+        // Function-like: '(' touches the name.
+        let close = index_of(rest, ")")
+        if close < 0 { return }
+        let params_raw = substr(rest, 1, close)
+        let body = gwc_h_tokenize(gwc_h_trim(
+            substr(rest, close + 1, len(rest))))
+        let params: [str] = []
+        let variadic = false
+        if gwc_h_trim(params_raw) != "" {
+            for part_in in split(params_raw, ",") {
+                let part = gwc_h_trim(part_in)
+                if part == "..." {
+                    params = append(params, "...")
+                    variadic = true
+                } else if ends_with(part, "...") {
+                    params = append(params, gwc_h_trim(
+                        substr(part, 0, len(part) - 3)))
+                    variadic = true
+                } else if part != "" {
+                    params = append(params, part)
+                }
+            }
+        }
+        if len(params) == 0 && !variadic {
+            let value = gwc_h_expand(flat, body, empty_h)
+            flat.dir_kinds = append(flat.dir_kinds,
+                "define")
+            flat.dir_names = append(flat.dir_names, name)
+            flat.dir_values = append(flat.dir_values,
+                gwc_h_decl(value, false))
+            flat.dir_origins = append(flat.dir_origins,
+                origin)
+        }
+        let params_text = "()"
+        if len(params) > 0 {
+            params_text = join(params, ",")
+        }
+        gwc_h_macro_set(flat, name, params_text, variadic,
+            body)
+    } else {
+        let body = gwc_h_tokenize(gwc_h_trim(rest))
+        let value = gwc_h_expand(flat, body, empty_h)
+        flat.dir_kinds = append(flat.dir_kinds, "define")
+        flat.dir_names = append(flat.dir_names, name)
+        flat.dir_values = append(flat.dir_values,
+            gwc_h_decl(value, false))
+        flat.dir_origins = append(flat.dir_origins, origin)
+        gwc_h_macro_set(flat, name, "", false, body)
+    }
+}
+
+fn gwc_h_handle_include(flat: GwcHFlat, rest_in: str,
+dir: str, origin: str, depth: int, next: bool) -> void {
+    let rest = gwc_h_trim(rest_in)
+    let name = ""
+    let quoted = true
+    let resolved_name = true
+    if starts_with(rest, "\"") {
+        let after = substr(rest, 1, len(rest))
+        let end = index_of(after, "\"")
+        if end >= 0 {
+            name = substr(after, 0, end)
+        } else {
+            resolved_name = false
+        }
+        quoted = true
+    } else if starts_with(rest, "<") {
+        let after = substr(rest, 1, len(rest))
+        let end = index_of(after, ">")
+        if end >= 0 {
+            name = substr(after, 0, end)
+        } else {
+            resolved_name = false
+        }
+        quoted = false
+    } else {
+        let empty_h: [str] = []
+        let expanded = gwc_h_expand(flat,
+            gwc_h_tokenize(rest), empty_h)
+        if len(expanded) == 1
+            && expanded[0].kind == "str" {
+            name = expanded[0].text
+            quoted = true
+        } else if len(expanded) >= 2
+            && gwc_h_pun(expanded[0], "<")
+            && gwc_h_pun(expanded[len(expanded) - 1],
+                ">") {
+            name = gwc_h_include_name_of(expanded)
+            quoted = false
+        } else {
+            resolved_name = false
+        }
+    }
+    if !resolved_name || name == "" {
+        if starts_with(rest, "\"")
+            || starts_with(rest, "<") {
+            gwc_h_marker(flat,
+                "// skipped: #include with unresolvable"
+                + " name: " + rest, origin)
+        } else {
+            gwc_h_marker(flat,
+                "// skipped: #include with unresolvable"
+                + " name: "
+                + gwc_h_snippet(gwc_h_tokenize(rest)),
+                origin)
+        }
+        return
+    }
+    let shown = "<" + name + ">"
+    if quoted { shown = "\"" + name + "\"" }
+    if flat.no_includes {
+        gwc_h_marker(flat, "// skipped: #include " + shown
+            + " not followed (--no-includes)", origin)
+        return
+    }
+    if depth >= 64 {
+        gwc_h_marker(flat, "// skipped: #include " + shown
+            + " past the include depth limit", origin)
+        return
+    }
+    let found = gwc_h_resolve_include(flat, name, quoted,
+        dir)
+    if next {
+        let paths: [str] = []
+        let libs: [bool] = []
+        found = GwcHCands{paths: paths, libs: libs}
+        let cands = gwc_h_include_candidates(flat, name,
+            false, dir)
+        let i = 0
+        while i < len(cands.paths)
+            && len(found.paths) == 0 {
+            if gwc_h_dir_of(cands.paths[i]) != dir
+                && is_file(cands.paths[i]) {
+                found.paths = append(found.paths,
+                    cands.paths[i])
+                found.libs = append(found.libs,
+                    cands.libs[i])
+            }
+            i += 1
+        }
+    }
+    if len(found.paths) == 0 {
+        gwc_h_marker(flat, "// skipped: #include " + shown
+            + " not found", origin)
+        return
+    }
+    let path = found.paths[0]
+    let key = gwc_h_normalize_path(path)
+    if gwc_h_contains(flat.once, key) {
+        gwc_h_marker(flat, "// ---- include " + shown
+            + " skipped by #pragma once ----", origin)
+        return
+    }
+    if !gwc_valid_utf8(read_bytes(path)) {
+        gwc_h_marker(flat, "// skipped: #include " + shown
+            + " not readable (invalid UTF-8)", origin)
+        return
+    }
+    gwc_h_process_file(flat, read_file(path), path, name,
+        found.libs[0], depth + 1)
+}
+
+fn gwc_h_process_file(flat: GwcHFlat, source: str,
+path: str, origin: str, lib_ok: bool,
+depth: int) -> void {
+    let dir = gwc_h_dir_of(path)
+    let key = gwc_h_normalize_path(path)
+    let joined = replace(replace(source, "\\\r\n", ""),
+        "\\\n", "")
+    let clean = gwc_h_strip_comments(joined)
+    // Conditional stack frames as parallel lists:
+    // parent_active, branch_taken, active, seen_else.
+    let cond_parent: [bool] = []
+    let cond_taken: [bool] = []
+    let cond_active: [bool] = []
+    let cond_else: [bool] = []
+    let chunk_parts: [str] = []
+    for line in split(clean, "\n") {
+        let trimmed = gwc_h_trim_start(line)
+        if !starts_with(trimmed, "#") {
+            let active = true
+            if len(cond_active) > 0 {
+                active = cond_active[len(cond_active) - 1]
+            }
+            if active {
+                chunk_parts = append(chunk_parts,
+                    line + "\n")
+            }
+        } else {
+            let rest = gwc_h_trim_start(substr(trimmed, 1,
+                len(trimmed)))
+            let word_len = 0
+            while word_len < len(rest)
+                && gwc_h_is_ident_char(substr(rest,
+                    word_len, word_len + 1)) {
+                word_len += 1
+            }
+            let word = substr(rest, 0, word_len)
+            let after = gwc_h_trim_start(substr(rest,
+                word_len, len(rest)))
+            let active = true
+            if len(cond_active) > 0 {
+                active = cond_active[len(cond_active) - 1]
+            }
+            if word == "if" || word == "ifdef"
+                || word == "ifndef" {
+                gwc_h_flush_body(flat,
+                    join(chunk_parts, ""), origin, lib_ok)
+                chunk_parts = []
+                let value = false
+                if active {
+                    if word == "ifdef"
+                        || word == "ifndef" {
+                        let name_len = 0
+                        while name_len < len(after)
+                            && gwc_h_is_ident_char(
+                                substr(after, name_len,
+                                    name_len + 1)) {
+                            name_len += 1
+                        }
+                        let defined_h = map_has(
+                            flat.macro_index,
+                            substr(after, 0, name_len))
+                        value = defined_h
+                        if word == "ifndef" {
+                            value = !defined_h
+                        }
+                    } else {
+                        value = gwc_h_eval_pp(flat,
+                            gwc_h_tokenize(after),
+                            dir) != 0
+                    }
+                }
+                cond_parent = append(cond_parent, active)
+                cond_taken = append(cond_taken, value)
+                cond_active = append(cond_active, value)
+                cond_else = append(cond_else, false)
+            } else if word == "elif" {
+                gwc_h_flush_body(flat,
+                    join(chunk_parts, ""), origin, lib_ok)
+                chunk_parts = []
+                if len(cond_active) > 0 {
+                    let top = len(cond_active) - 1
+                    let value = false
+                    if !cond_else[top] && !cond_taken[top]
+                        && cond_parent[top] {
+                        value = gwc_h_eval_pp(flat,
+                            gwc_h_tokenize(after),
+                            dir) != 0
+                        cond_taken = gwc_h_set_bool(
+                            cond_taken, top, value)
+                    }
+                    cond_active = gwc_h_set_bool(
+                        cond_active, top, value)
+                }
+            } else if word == "else" {
+                gwc_h_flush_body(flat,
+                    join(chunk_parts, ""), origin, lib_ok)
+                chunk_parts = []
+                if len(cond_active) > 0 {
+                    let top = len(cond_active) - 1
+                    cond_active = gwc_h_set_bool(
+                        cond_active, top,
+                        cond_parent[top]
+                            && !cond_taken[top])
+                    cond_taken = gwc_h_set_bool(cond_taken,
+                        top, true)
+                    cond_else = gwc_h_set_bool(cond_else,
+                        top, true)
+                }
+            } else if word == "endif" {
+                gwc_h_flush_body(flat,
+                    join(chunk_parts, ""), origin, lib_ok)
+                chunk_parts = []
+                if len(cond_active) > 0 {
+                    cond_parent = gwc_h_pop_bool(
+                        cond_parent)
+                    cond_taken = gwc_h_pop_bool(cond_taken)
+                    cond_active = gwc_h_pop_bool(
+                        cond_active)
+                    cond_else = gwc_h_pop_bool(cond_else)
+                }
+            } else if !active {
+                // Inactive branch: drop the directive.
+            } else if word == "define" {
+                gwc_h_flush_body(flat,
+                    join(chunk_parts, ""), origin, lib_ok)
+                chunk_parts = []
+                gwc_h_define_directive(flat, after, origin)
+            } else if word == "undef" {
+                gwc_h_flush_body(flat,
+                    join(chunk_parts, ""), origin, lib_ok)
+                chunk_parts = []
+                let name_len = 0
+                while name_len < len(after)
+                    && gwc_h_is_ident_char(substr(after,
+                        name_len, name_len + 1)) {
+                    name_len += 1
+                }
+                if name_len > 0 {
+                    let name = substr(after, 0, name_len)
+                    gwc_h_macro_del(flat, name)
+                    let empty_h: [GwcHTok] = []
+                    flat.dir_kinds = append(flat.dir_kinds,
+                        "undef")
+                    flat.dir_names = append(flat.dir_names,
+                        name)
+                    flat.dir_values = append(
+                        flat.dir_values,
+                        gwc_h_decl(empty_h, false))
+                    flat.dir_origins = append(
+                        flat.dir_origins, origin)
+                }
+            } else if word == "include"
+                || word == "include_next" {
+                gwc_h_flush_body(flat,
+                    join(chunk_parts, ""), origin, lib_ok)
+                chunk_parts = []
+                gwc_h_handle_include(flat, after, dir,
+                    origin, depth,
+                    word == "include_next")
+            } else if word == "pragma" {
+                gwc_h_flush_body(flat,
+                    join(chunk_parts, ""), origin, lib_ok)
+                chunk_parts = []
+                if after == "once"
+                    || starts_with(after, "once ")
+                    || starts_with(after, "once\t") {
+                    flat.once = append(flat.once, key)
+                } else if starts_with(after, "pack") {
+                    gwc_h_pragma_pack(flat, gwc_h_trim(
+                        substr(after, 4, len(after))))
+                }
+            } else if word == "error" {
+                gwc_h_flush_body(flat,
+                    join(chunk_parts, ""), origin, lib_ok)
+                chunk_parts = []
+                gwc_h_marker(flat, "// skipped: #error "
+                    + gwc_h_cap_text(after), origin)
+            } else if word == "warning" {
+                gwc_h_flush_body(flat,
+                    join(chunk_parts, ""), origin, lib_ok)
+                chunk_parts = []
+                gwc_h_marker(flat, "// note: #warning "
+                    + gwc_h_cap_text(after), origin)
+            } else {
+                gwc_h_flush_body(flat,
+                    join(chunk_parts, ""), origin, lib_ok)
+                chunk_parts = []
+            }
+        }
+    }
+    gwc_h_flush_body(flat, join(chunk_parts, ""), origin,
+        lib_ok)
+}
+
+fn gwc_h_set_bool(list: [bool], index: int,
+value: bool) -> [bool] {
+    let out: [bool] = []
+    let i = 0
+    while i < len(list) {
+        if i == index {
+            out = append(out, value)
+        } else {
+            out = append(out, list[i])
+        }
+        i += 1
+    }
+    return out
+}
+
+fn gwc_h_pop_bool(list: [bool]) -> [bool] {
+    let out: [bool] = []
+    let i = 0
+    while i < len(list) - 1 {
+        out = append(out, list[i])
+        i += 1
+    }
+    return out
+}
+
+// LP64 Linux predefined macros; -D/-U adjust them.
+fn gwc_h_flatten(source: str, source_path: str,
+include_dirs: [str], def_names: [str],
+def_values: [str], def_undef: [bool],
+system_includes: bool, no_includes: bool) -> GwcHFlat {
+    let macro_names: [str] = []
+    let macro_params: [str] = []
+    let macro_variadic: [bool] = []
+    let macro_bodies: [GwcHDecl] = []
+    let macro_index: {str: int} = {}
+    let dir_kinds: [str] = []
+    let dir_names: [str] = []
+    let dir_values: [GwcHDecl] = []
+    let dir_origins: [str] = []
+    let toks: [GwcHTok] = []
+    let tok_lib: [bool] = []
+    let tok_origin: [str] = []
+    let tok_pack: [int] = []
+    let marker_at: [int] = []
+    let markers: [GwcHDecl] = []
+    let once: [str] = []
+    let pack_stack: [int] = []
+    let decls: [GwcHDecl] = []
+    let system_dirs: [str] = []
+    if system_includes {
+        system_dirs = gwc_h_system_dirs()
+    }
+    let flat = GwcHFlat{macro_names: macro_names,
+        macro_params: macro_params,
+        macro_variadic: macro_variadic,
+        macro_bodies: macro_bodies,
+        macro_index: macro_index, dir_kinds: dir_kinds,
+        dir_names: dir_names, dir_values: dir_values,
+        dir_origins: dir_origins, toks: toks,
+        tok_lib: tok_lib, tok_origin: tok_origin,
+        tok_pack: tok_pack, marker_at: marker_at,
+        markers: markers, once: once, pack: 0,
+        pack_stack: pack_stack, budget: 4000000,
+        budget_hit: false, include_dirs: include_dirs,
+        system_dirs: system_dirs,
+        system_includes: system_includes,
+        no_includes: no_includes, decls: decls,
+        dummy: gwc_h_new_gen("")}
+    let predefined = split("__STDC__=1"
+        + " __STDC_VERSION__=201112L __STDC_HOSTED__=1"
+        + " __LP64__=1 _LP64=1 __x86_64__=1 __x86_64=1"
+        + " __linux__=1 __linux=1 __unix__=1 __unix=1"
+        + " __ELF__=1 __SIZEOF_POINTER__=8"
+        + " __SIZEOF_LONG__=8 __SIZEOF_INT__=4"
+        + " __SIZEOF_LONG_LONG__=8 __SIZEOF_SHORT__=2"
+        + " __SIZEOF_FLOAT__=4 __SIZEOF_DOUBLE__=8"
+        + " __SIZEOF_LONG_DOUBLE__=16 __SIZEOF_SIZE_T__=8"
+        + " __SIZEOF_PTRDIFF_T__=8 __SIZEOF_WCHAR_T__=4"
+        + " __SIZEOF_WINT_T__=4", " ")
+    for entry in predefined {
+        let eq = index_of(entry, "=")
+        gwc_h_macro_set(flat, substr(entry, 0, eq), "",
+            false, gwc_h_tokenize(substr(entry, eq + 1,
+                len(entry))))
+    }
+    let empty_h: [str] = []
+    let i = 0
+    while i < len(def_names) {
+        if def_undef[i] {
+            gwc_h_macro_del(flat, def_names[i])
+            let empty_t: [GwcHTok] = []
+            flat.dir_kinds = append(flat.dir_kinds, "undef")
+            flat.dir_names = append(flat.dir_names,
+                def_names[i])
+            flat.dir_values = append(flat.dir_values,
+                gwc_h_decl(empty_t, false))
+            flat.dir_origins = append(flat.dir_origins, "")
+        } else {
+            let body = gwc_h_tokenize(def_values[i])
+            let value = gwc_h_expand(flat, body, empty_h)
+            flat.dir_kinds = append(flat.dir_kinds,
+                "define")
+            flat.dir_names = append(flat.dir_names,
+                def_names[i])
+            flat.dir_values = append(flat.dir_values,
+                gwc_h_decl(value, false))
+            flat.dir_origins = append(flat.dir_origins, "")
+            gwc_h_macro_set(flat, def_names[i], "", false,
+                body)
+        }
+        i += 1
+    }
+    gwc_h_process_file(flat, source, source_path, "",
+        true, 0)
+    let split_decls = gwc_h_split_decls(flat.toks)
+    for decl in split_decls {
+        if decl.start < len(flat.toks) {
+            decl.lib_ok = flat.tok_lib[decl.start]
+            decl.origin = flat.tok_origin[decl.start]
+            decl.pack = flat.tok_pack[decl.start]
+        }
+    }
+    // Merge markers at their token positions.
+    let merged: [GwcHDecl] = []
+    let m = 0
+    for decl in split_decls {
+        while m < len(flat.markers)
+            && flat.marker_at[m] <= decl.start {
+            merged = append(merged, flat.markers[m])
+            m += 1
+        }
+        merged = append(merged, decl)
+    }
+    while m < len(flat.markers) {
+        merged = append(merged, flat.markers[m])
+        m += 1
+    }
+    flat.decls = merged
+    return flat
 }
 
 // Read a string/char literal starting at the quote in
@@ -539,7 +1806,10 @@ open: str, close: str) -> int {
 }
 
 // Drop attribute / declspec / asm groups and normalize a
-// few GNU spellings, so the declaration parser sees plain C.
+// few GNU spellings, so the declaration parser sees plain
+// C. Layout attributes survive as one attr token (inner
+// texts joined by spaces); an __asm__ label survives as an
+// asm token carrying the label.
 fn gwc_h_clean_tokens(toks: [GwcHTok]) -> [GwcHTok] {
     let out: [GwcHTok] = []
     let i = 0
@@ -548,9 +1818,39 @@ fn gwc_h_clean_tokens(toks: [GwcHTok]) -> [GwcHTok] {
         if t.kind == "id" && gwc_h_word_in("__attribute__"
             + " __attribute __declspec _Pragma __asm__ __asm"
             + " __based", t.text) {
+            let kind = t.text
             i += 1
             if i < len(toks) && gwc_h_pun(toks[i], "(") {
-                i = gwc_h_skip_balanced(toks, i, "(", ")")
+                let end = gwc_h_skip_balanced(toks, i,
+                    "(", ")")
+                let inner_h = gwc_h_slice_toks(toks, i + 1,
+                    end - 1)
+                if kind == "__asm__" || kind == "__asm" {
+                    for x in inner_h {
+                        if x.kind == "str" {
+                            out = append(out,
+                                gwc_h_tok("asm", x.text))
+                            break
+                        }
+                    }
+                } else if kind != "_Pragma"
+                    && kind != "__based" {
+                    let texts: [str] = []
+                    for x in inner_h {
+                        texts = append(texts, x.text)
+                    }
+                    let joined = join(texts, " ")
+                    if contains(joined, "packed")
+                        || contains(joined, "aligned")
+                        || contains(joined, "vector_size")
+                        || contains(joined,
+                            "transparent_union")
+                        || contains(joined, "mode") {
+                        out = append(out,
+                            gwc_h_tok("attr", joined))
+                    }
+                }
+                i = end
             } else if i < len(toks) && gwc_h_pun(toks[i], "{") {
                 i = gwc_h_skip_balanced(toks, i, "{", "}")
             }
@@ -601,6 +1901,7 @@ end: int) -> [GwcHTok] {
 fn gwc_h_split_decls(toks: [GwcHTok]) -> [GwcHDecl] {
     let decls: [GwcHDecl] = []
     let cur: [GwcHTok] = []
+    let cur_start = 0
     let paren = 0
     let bracket = 0
     let i = 0
@@ -614,8 +1915,9 @@ fn gwc_h_split_decls(toks: [GwcHTok]) -> [GwcHDecl] {
         }
         if gwc_h_pun(t, ";") && paren <= 0 && bracket <= 0 {
             if len(cur) > 0 {
-                decls = append(decls, GwcHDecl{toks: cur,
-                    definition: false})
+                let made = gwc_h_decl(cur, false)
+                made.start = cur_start
+                decls = append(decls, made)
                 cur = []
             }
             i += 1
@@ -624,6 +1926,7 @@ fn gwc_h_split_decls(toks: [GwcHTok]) -> [GwcHDecl] {
             i += 1
         } else if gwc_h_pun(t, "{") && paren <= 0
             && bracket <= 0 {
+            if len(cur) == 0 { cur_start = i }
             let is_linkage = len(cur) >= 2
                 && cur[0].text == "extern"
                 && cur[1].kind == "str"
@@ -658,19 +1961,22 @@ fn gwc_h_split_decls(toks: [GwcHTok]) -> [GwcHDecl] {
                         && gwc_h_pun(toks[i], ";") {
                         i += 1
                     }
-                    decls = append(decls,
-                        GwcHDecl{toks: cur, definition: true})
+                    let made = gwc_h_decl(cur, true)
+                    made.start = cur_start
+                    decls = append(decls, made)
                     cur = []
                 }
             }
         } else {
+            if len(cur) == 0 { cur_start = i }
             cur = append(cur, t)
             i += 1
         }
     }
     if len(cur) > 0 {
-        decls = append(decls, GwcHDecl{toks: cur,
-            definition: false})
+        let made = gwc_h_decl(cur, false)
+        made.start = cur_start
+        decls = append(decls, made)
     }
     return decls
 }
@@ -691,15 +1997,40 @@ fn gwc_h_split_commas(toks: [GwcHTok]) -> [GwcHDecl] {
             depth -= 1
             cur = append(cur, t)
         } else if text == "," && depth == 0 {
-            parts = append(parts, GwcHDecl{toks: cur,
-                definition: false})
+            parts = append(parts, gwc_h_decl(cur, false))
             cur = []
         } else {
             cur = append(cur, t)
         }
     }
-    parts = append(parts, GwcHDecl{toks: cur,
-        definition: false})
+    parts = append(parts, gwc_h_decl(cur, false))
+    return parts
+}
+
+// Split a record body into field segments at top-level
+// semicolons (nested bodies keep their own semicolons).
+fn gwc_h_split_fields(body: [GwcHTok]) -> [GwcHDecl] {
+    let parts: [GwcHDecl] = []
+    let cur: [GwcHTok] = []
+    let depth = 0
+    for t in body {
+        let text = ""
+        if t.kind == "pun" { text = t.text }
+        if text == "(" || text == "[" || text == "{" {
+            depth += 1
+            cur = append(cur, t)
+        } else if text == ")" || text == "]"
+            || text == "}" {
+            depth -= 1
+            cur = append(cur, t)
+        } else if text == ";" && depth == 0 {
+            parts = append(parts, gwc_h_decl(cur, false))
+            cur = []
+        } else {
+            cur = append(cur, t)
+        }
+    }
+    parts = append(parts, gwc_h_decl(cur, false))
     return parts
 }
 
@@ -713,6 +2044,10 @@ fn gwc_h_snippet(toks: [GwcHTok]) -> str {
         } else if t.kind == "chr" {
             out = out + "'" + replace(t.text, chr(1), "")
                 + "'"
+        } else if t.kind == "attr" {
+            out = out + "__attribute__((" + t.text + "))"
+        } else if t.kind == "asm" {
+            out = out + "__asm__(\"" + t.text + "\")"
         } else {
             out = out + t.text
         }
@@ -1036,7 +2371,9 @@ record GwcHExpr {
     toks: [GwcHTok],
     pos: int,
     vals: {str: int},
-    ok: bool
+    ok: bool,
+    gen: GwcHGen,
+    has_gen: bool
 }
 
 fn gwc_h_expr_peek(expr: GwcHExpr) -> str {
@@ -1053,6 +2390,39 @@ fn gwc_h_expr_eat(expr: GwcHExpr, text: str) -> bool {
         return true
     }
     return false
+}
+
+fn gwc_h_expr_cond(expr: GwcHExpr) -> int {
+    let value = gwc_h_expr_logical_or(expr)
+    if expr.ok && gwc_h_expr_eat(expr, "?") {
+        let then_value = gwc_h_expr_cond(expr)
+        if !gwc_h_expr_eat(expr, ":") {
+            expr.ok = false
+            return 0
+        }
+        let else_value = gwc_h_expr_cond(expr)
+        if value != 0 { return then_value }
+        return else_value
+    }
+    return value
+}
+
+fn gwc_h_expr_logical_or(expr: GwcHExpr) -> int {
+    let value = gwc_h_expr_logical_and(expr)
+    while expr.ok && gwc_h_expr_eat(expr, "||") {
+        let rhs = gwc_h_expr_logical_and(expr)
+        if value != 0 || rhs != 0 { value = 1 } else { value = 0 }
+    }
+    return value
+}
+
+fn gwc_h_expr_logical_and(expr: GwcHExpr) -> int {
+    let value = gwc_h_expr_or(expr)
+    while expr.ok && gwc_h_expr_eat(expr, "&&") {
+        let rhs = gwc_h_expr_or(expr)
+        if value != 0 && rhs != 0 { value = 1 } else { value = 0 }
+    }
+    return value
 }
 
 fn gwc_h_expr_or(expr: GwcHExpr) -> int {
@@ -1072,9 +2442,43 @@ fn gwc_h_expr_xor(expr: GwcHExpr) -> int {
 }
 
 fn gwc_h_expr_and(expr: GwcHExpr) -> int {
-    let value = gwc_h_expr_shift(expr)
+    let value = gwc_h_expr_equality(expr)
     while expr.ok && gwc_h_expr_eat(expr, "&") {
-        value = value & gwc_h_expr_shift(expr)
+        value = value & gwc_h_expr_equality(expr)
+    }
+    return value
+}
+
+fn gwc_h_expr_equality(expr: GwcHExpr) -> int {
+    let value = gwc_h_expr_relational(expr)
+    let scanning = true
+    while expr.ok && scanning {
+        if gwc_h_expr_eat(expr, "==") {
+            if value == gwc_h_expr_relational(expr) { value = 1 } else { value = 0 }
+        } else if gwc_h_expr_eat(expr, "!=") {
+            if value != gwc_h_expr_relational(expr) { value = 1 } else { value = 0 }
+        } else {
+            scanning = false
+        }
+    }
+    return value
+}
+
+fn gwc_h_expr_relational(expr: GwcHExpr) -> int {
+    let value = gwc_h_expr_shift(expr)
+    let scanning = true
+    while expr.ok && scanning {
+        if gwc_h_expr_eat(expr, "<=") {
+            if value <= gwc_h_expr_shift(expr) { value = 1 } else { value = 0 }
+        } else if gwc_h_expr_eat(expr, ">=") {
+            if value >= gwc_h_expr_shift(expr) { value = 1 } else { value = 0 }
+        } else if gwc_h_expr_eat(expr, "<") {
+            if value < gwc_h_expr_shift(expr) { value = 1 } else { value = 0 }
+        } else if gwc_h_expr_eat(expr, ">") {
+            if value > gwc_h_expr_shift(expr) { value = 1 } else { value = 0 }
+        } else {
+            scanning = false
+        }
     }
     return value
 }
@@ -1167,6 +2571,46 @@ fn gwc_h_expr_unary(expr: GwcHExpr) -> int {
         if gwc_h_expr_unary(expr) == 0 { return 1 }
         return 0
     }
+    if expr.pos < len(expr.toks)
+        && expr.toks[expr.pos].kind == "id"
+        && gwc_h_word_in("sizeof _Alignof alignof"
+            + " __alignof__ __alignof",
+            expr.toks[expr.pos].text) {
+        let want_align = expr.toks[expr.pos].text != "sizeof"
+        expr.pos += 1
+        if expr.pos < len(expr.toks)
+            && expr.toks[expr.pos].kind == "str" {
+            let text = expr.toks[expr.pos].text
+            expr.pos += 1
+            if want_align { return 1 }
+            return len(replace(text, chr(1), "")) + 1
+        }
+        if expr.pos < len(expr.toks)
+            && gwc_h_pun(expr.toks[expr.pos], "(") {
+            let close = gwc_h_skip_balanced(expr.toks,
+                expr.pos, "(", ")")
+            let inner_h = gwc_h_slice_toks(expr.toks,
+                expr.pos + 1, close - 1)
+            if len(inner_h) == 1
+                && inner_h[0].kind == "str" {
+                expr.pos = close
+                if want_align { return 1 }
+                return len(replace(inner_h[0].text,
+                    chr(1), "")) + 1
+            }
+            if expr.has_gen {
+                let sized = gwc_h_type_size(expr.gen,
+                    inner_h)
+                if len(sized) == 2 {
+                    expr.pos = close
+                    if want_align { return sized[1] }
+                    return sized[0]
+                }
+            }
+        }
+        expr.ok = false
+        return 0
+    }
     return gwc_h_expr_primary(expr)
 }
 
@@ -1215,15 +2659,19 @@ fn gwc_h_expr_primary(expr: GwcHExpr) -> int {
         let is_cast = len(inner_h) > 0
         let any_id = false
         for x in inner_h {
-            if x.kind != "id" { is_cast = false }
             if x.kind == "id" { any_id = true }
+            if x.kind != "id" && !(x.kind == "pun"
+                && gwc_h_word_in("* [ ]",
+                    x.text)) && x.kind != "num" {
+                is_cast = false
+            }
         }
         if is_cast && any_id && close < len(expr.toks) {
             expr.pos = close
             return gwc_h_expr_unary(expr)
         }
         expr.pos += 1
-        let value = gwc_h_expr_or(expr)
+        let value = gwc_h_expr_cond(expr)
         if gwc_h_expr_eat(expr, ")") {
             return value
         }
@@ -1234,13 +2682,14 @@ fn gwc_h_expr_primary(expr: GwcHExpr) -> int {
     return 0
 }
 
-fn gwc_h_eval_int_expr(toks: [GwcHTok],
-vals: {str: int}) -> [int] {
+fn gwc_h_eval_int_expr(toks: [GwcHTok], gen: GwcHGen,
+has_gen: bool) -> [int] {
     let empty_h: [int] = []
     if len(toks) == 0 { return empty_h }
-    let expr = GwcHExpr{toks: toks, pos: 0, vals: vals,
-        ok: true}
-    let value = gwc_h_expr_or(expr)
+    let expr = GwcHExpr{toks: toks, pos: 0,
+        vals: gen.const_vals, ok: true, gen: gen,
+        has_gen: has_gen}
+    let value = gwc_h_expr_cond(expr)
     if expr.ok && expr.pos == len(toks) {
         return [value]
     }
@@ -1255,6 +2704,46 @@ fn gwc_h_int_literal(value: int) -> str {
 }
 
 // ---- type resolution ----
+
+record GwcHPlace {
+    cursor: int,
+    max_end: int,
+    align: int,
+    used: [str]
+}
+
+record GwcHTaken {
+    names: [str]
+}
+
+fn gwc_h_new_gen(lib: str) -> GwcHGen {
+    let alias_names: [str] = []
+    let alias_res: [GwcHRes] = []
+    let tag_names: [str] = []
+    let tag_codes: [str] = []
+    let records: [GwcHRec] = []
+    let record_names: [str] = []
+    let const_names: [str] = []
+    let const_lits: [str] = []
+    let const_vals: {str: int} = {}
+    let items: [str] = []
+    let item_origins: [str] = []
+    let extern_names: [str] = []
+    let enum_names: [str] = []
+    let enum_sizes: [int] = []
+    let enum_signs: [str] = []
+    return GwcHGen{alias_names: alias_names,
+        alias_res: alias_res, tag_names: tag_names,
+        tag_codes: tag_codes, records: records,
+        record_names: record_names,
+        const_names: const_names, const_lits: const_lits,
+        const_vals: const_vals, items: items,
+        item_origins: item_origins,
+        extern_names: extern_names, lib: lib,
+        enum_names: enum_names, enum_sizes: enum_sizes,
+        enum_signs: enum_signs, cur_origin: "",
+        cur_lib_ok: true, cur_pack: 0}
+}
 
 fn gwc_h_is_type_word(word: str) -> bool {
     return gwc_h_word_in("void char short int long float"
@@ -1335,13 +2824,68 @@ code: str) -> void {
     let i = 0
     while i < len(gen.tag_names) {
         if gen.tag_names[i] == name {
-            gen.tag_codes = gwc_h_set_str(gen.tag_codes, i, code)
+            gen.tag_codes = gwc_h_set_str(gen.tag_codes,
+                i, code)
             return
         }
         i += 1
     }
     gen.tag_names = append(gen.tag_names, name)
     gen.tag_codes = append(gen.tag_codes, code)
+}
+
+fn gwc_h_enum_get(gen: GwcHGen, name: str) -> [GwcHRes] {
+    let empty_h: [GwcHRes] = []
+    let i = 0
+    while i < len(gen.enum_names) {
+        if gen.enum_names[i] == name {
+            let found = gwc_h_res("int")
+            found.size = gen.enum_sizes[i]
+            found.align = gen.enum_sizes[i]
+            found.sign = gen.enum_signs[i]
+            return [found]
+        }
+        i += 1
+    }
+    return empty_h
+}
+
+fn gwc_h_enum_set(gen: GwcHGen, name: str, size: int,
+sign: str) -> void {
+    let i = 0
+    while i < len(gen.enum_names) {
+        if gen.enum_names[i] == name {
+            gen.enum_sizes = gwc_h_set_int(gen.enum_sizes,
+                i, size)
+            gen.enum_signs = gwc_h_set_str(gen.enum_signs,
+                i, sign)
+            return
+        }
+        i += 1
+    }
+    gen.enum_names = append(gen.enum_names, name)
+    gen.enum_sizes = append(gen.enum_sizes, size)
+    gen.enum_signs = append(gen.enum_signs, sign)
+}
+
+fn gwc_h_record_by_gw(gen: GwcHGen,
+gw_name: str) -> [GwcHRec] {
+    let empty_h: [GwcHRec] = []
+    for record in gen.records {
+        if record.gw_name == gw_name { return [record] }
+    }
+    return empty_h
+}
+
+fn gwc_h_record_by_c(gen: GwcHGen, kind: str,
+c_name: str) -> [GwcHRec] {
+    let empty_h: [GwcHRec] = []
+    for record in gen.records {
+        if record.kind == kind && record.c_name == c_name {
+            return [record]
+        }
+    }
+    return empty_h
 }
 
 fn gwc_h_add_const(gen: GwcHGen, name: str,
@@ -1354,10 +2898,52 @@ literal: str, has_value: bool, value: int) -> void {
     }
 }
 
+fn gwc_h_add_item(gen: GwcHGen, text: str,
+origin: str) -> void {
+    gen.items = append(gen.items, text)
+    gen.item_origins = append(gen.item_origins, origin)
+}
+
 fn gwc_h_skipped(gen: GwcHGen, reason: str,
 toks: [GwcHTok]) -> void {
-    gen.items = append(gen.items, "// skipped: " + reason
-        + ": " + gwc_h_snippet(toks))
+    gwc_h_add_item(gen, "// skipped: " + reason + ": "
+        + gwc_h_snippet(toks), gen.cur_origin)
+}
+
+fn gwc_h_clone_res(found: GwcHRes) -> GwcHRes {
+    let copy = gwc_h_res(found.code)
+    copy.note = found.note
+    copy.is_char = found.is_char
+    copy.size = found.size
+    copy.align = found.align
+    copy.sign = found.sign
+    return copy
+}
+
+// Fill size/align from a decided record named by a
+// record:/pending:/opaque:/union: code.
+fn gwc_h_fill_record_size(gen: GwcHGen,
+found: GwcHRes) -> GwcHRes {
+    let name = ""
+    if starts_with(found.code, "record:") {
+        name = substr(found.code, 7, len(found.code))
+    } else if starts_with(found.code, "pending:") {
+        name = substr(found.code, 8, len(found.code))
+    } else if starts_with(found.code, "opaque:") {
+        name = substr(found.code, 7, len(found.code))
+    } else if starts_with(found.code, "union:") {
+        name = substr(found.code, 6, len(found.code))
+    }
+    if name != "" {
+        let record = gwc_h_record_by_gw(gen, name)
+        if len(record) > 0
+            && (record[0].state == "exact"
+                || record[0].state == "sized") {
+            found.size = record[0].size
+            found.align = record[0].align
+        }
+    }
+    return found
 }
 
 // Resolve the base type words of a declarator (no stars,
@@ -1370,8 +2956,6 @@ words_in: [str]) -> GwcHRes {
             words = append(words, w)
         }
     }
-    // Drop export/calling macros (SDL_API, WINAPI, ...)
-    // when a real type remains beside them.
     if len(words) > 1 {
         let kept: [str] = []
         for w in words {
@@ -1396,82 +2980,155 @@ words_in: [str]) -> GwcHRes {
                 + join(words, " ") + "`")
         }
         let tag = words[1]
-        if kind == "enum" { return gwc_h_res("int") }
-        if kind == "union" {
-            return gwc_h_res("union:" + tag)
+        if kind == "enum" {
+            let info = gwc_h_enum_get(gen, tag)
+            if len(info) > 0 { return info[0] }
+            return gwc_h_res("int")
         }
-        let found = gwc_h_tag_get(gen, tag)
-        if len(found) > 0 { return gwc_h_res(found[0]) }
+        if kind == "union" {
+            let found = gwc_h_res("union:" + tag)
+            let record = gwc_h_record_by_c(gen, "union",
+                tag)
+            if len(record) > 0
+                && (record[0].state == "exact"
+                    || record[0].state == "sized") {
+                found.size = record[0].size
+                found.align = record[0].align
+            }
+            return found
+        }
+        let found_tag = gwc_h_tag_get(gen, tag)
+        if len(found_tag) > 0 {
+            return gwc_h_fill_record_size(gen,
+                gwc_h_res(found_tag[0]))
+        }
         return gwc_h_res("unknown:" + tag)
     }
     if len(words) == 1 {
         let word = words[0]
         if word == "void" { return gwc_h_res("void") }
         if word == "bool" || word == "_Bool" {
-            return gwc_h_res("bool")
+            let found = gwc_h_res("bool")
+            found.size = 1
+            found.align = 1
+            return found
         }
         if word == "char" {
-            let found = gwc_h_res("int")
+            let found = gwc_h_res_int(1, "s", "")
             found.is_char = true
             return found
         }
-        if gwc_h_word_in("short int signed", word) {
-            return gwc_h_res("int")
+        if word == "short" {
+            return gwc_h_res_int(2, "s", "")
+        }
+        if word == "int" || word == "signed" {
+            return gwc_h_res_int(4, "s", "")
         }
         if word == "unsigned" {
-            let found = gwc_h_res("int")
-            found.note = "unsigned:unsigned int"
+            return gwc_h_res_int(4, "u",
+                "unsigned:unsigned int")
+        }
+        if word == "u_char" || word == "uchar" {
+            return gwc_h_res_int(1, "u", "")
+        }
+        if word == "u_short" || word == "ushort" {
+            return gwc_h_res_int(2, "u", "")
+        }
+        if word == "u_int" || word == "uint" {
+            return gwc_h_res_int(4, "u", "")
+        }
+        if word == "u_long" || word == "ulong" {
+            return gwc_h_res_int(8, "u", "narrow:" + word)
+        }
+        if word == "long" {
+            return gwc_h_res_int(8, "s", "narrow:long")
+        }
+        if word == "float" || word == "_Float32" {
+            let found = gwc_h_bad("C float (f32) by value")
+            found.size = 4
+            found.align = 4
             return found
         }
-        if gwc_h_word_in("u_char uchar u_short ushort"
-            + " u_int uint", word) {
-            return gwc_h_res("int")
-        }
-        if word == "long" || word == "u_long"
-            || word == "ulong" {
-            let found = gwc_h_res("int")
-            found.note = "narrow:" + word
-            found.wide = true
+        if word == "_Float16" {
+            let found = gwc_h_bad("C _Float16 by value")
+            found.size = 2
+            found.align = 2
             return found
         }
-        if word == "float" {
-            return gwc_h_bad("C float (f32) by value")
-        }
-        if word == "double" {
+        if word == "double" || word == "_Float64" {
             let found = gwc_h_res("float")
-            found.wide = true
+            found.size = 8
+            found.align = 8
             return found
         }
-        if gwc_h_word_in("int8_t int16_t int32_t uint8_t"
-            + " uint16_t wchar_t char16_t char32_t pid_t"
-            + " mode_t", word) {
-            return gwc_h_res("int")
+        if word == "_Float128" || word == "__float128" {
+            let found = gwc_h_bad("C _Float128 by value")
+            found.size = 16
+            found.align = 16
+            return found
+        }
+        if word == "__int128" {
+            let found = gwc_h_bad("C __int128 by value")
+            found.size = 16
+            found.align = 16
+            found.sign = "s"
+            return found
+        }
+        if word == "int8_t" {
+            return gwc_h_res_int(1, "s", "")
+        }
+        if word == "uint8_t" {
+            return gwc_h_res_int(1, "u", "")
+        }
+        if word == "int16_t" {
+            return gwc_h_res_int(2, "s", "")
+        }
+        if word == "uint16_t" || word == "char16_t" {
+            return gwc_h_res_int(2, "u", "")
+        }
+        if gwc_h_word_in("int32_t wchar_t pid_t mode_t",
+            word) {
+            return gwc_h_res_int(4, "s", "")
+        }
+        if word == "char32_t" {
+            return gwc_h_res_int(4, "u", "")
         }
         if word == "uint32_t" || word == "socklen_t" {
-            let found = gwc_h_res("int")
-            found.note = "unsigned:" + word
-            return found
+            return gwc_h_res_int(4, "u",
+                "unsigned:" + word)
         }
         if gwc_h_word_in("int64_t ssize_t ptrdiff_t"
-            + " intptr_t intmax_t off_t time_t clock_t"
-            + " uint64_t size_t uintptr_t uintmax_t", word) {
-            let found = gwc_h_res("int")
-            found.note = "narrow:" + word
-            found.wide = true
-            return found
+            + " intptr_t intmax_t off_t time_t clock_t",
+            word) {
+            return gwc_h_res_int(8, "s", "narrow:" + word)
         }
-        if word == "va_list" || word == "__builtin_va_list" {
+        if gwc_h_word_in("uint64_t size_t uintptr_t"
+            + " uintmax_t", word) {
+            return gwc_h_res_int(8, "u", "narrow:" + word)
+        }
+        if gwc_h_word_in("va_list __builtin_va_list"
+            + " __gnuc_va_list", word) {
             let found = gwc_h_res("ptr")
-            found.wide = true
+            found.size = 24
+            found.align = 8
             return found
         }
         let alias = gwc_h_alias_get(gen, word)
-        if len(alias) > 0 { return alias[0] }
+        if len(alias) > 0 {
+            let found = gwc_h_clone_res(alias[0])
+            if found.size < 0 {
+                found = gwc_h_fill_record_size(gen, found)
+            }
+            return found
+        }
         let tag = gwc_h_tag_get(gen, word)
-        if len(tag) > 0 { return gwc_h_res(tag[0]) }
+        if len(tag) > 0 {
+            return gwc_h_fill_record_size(gen,
+                gwc_h_res(tag[0]))
+        }
         return gwc_h_res("unknown:" + word)
     }
-    // Multi-word arithmetic types.
+    let unsigned = gwc_h_contains(words, "unsigned")
     let longs = 0
     let rest: [str] = []
     for w in words {
@@ -1483,35 +3140,62 @@ words_in: [str]) -> GwcHRes {
     let joined = join(words, " ")
     if gwc_h_contains(words, "_Complex")
         || gwc_h_contains(words, "complex") {
-        return gwc_h_bad("C complex by value")
+        let size = 8
+        let align = 4
+        if gwc_h_contains(words, "double") {
+            if longs == 1 {
+                size = 32
+                align = 16
+            } else {
+                size = 16
+                align = 8
+            }
+        }
+        let found = gwc_h_bad("C complex by value")
+        found.size = size
+        found.align = align
+        return found
     }
     if len(rest) == 0 {
         if longs == 0 {
-            let found = gwc_h_res("int")
-            found.note = "unsigned:unsigned int"
-            return found
+            return gwc_h_res_int(4, "u",
+                "unsigned:unsigned int")
         }
-        let found = gwc_h_res("int")
-        found.note = "narrow:" + joined
-        found.wide = true
-        return found
+        let sign = "s"
+        if unsigned { sign = "u" }
+        return gwc_h_res_int(8, sign, "narrow:" + joined)
     }
     if len(rest) == 1 && rest[0] == "char" && longs == 0 {
-        let found = gwc_h_res("int")
+        let sign = "s"
+        if unsigned { sign = "u" }
+        let found = gwc_h_res_int(1, sign, "")
         found.is_char = true
         return found
     }
     if len(rest) == 1 && rest[0] == "short" && longs == 0 {
-        return gwc_h_res("int")
+        let sign = "s"
+        if unsigned { sign = "u" }
+        return gwc_h_res_int(2, sign, "")
     }
-    if len(rest) == 1 && rest[0] == "double" && longs == 1 {
-        return gwc_h_bad("C long double by value")
+    if len(rest) == 1 && rest[0] == "double"
+        && longs == 1 {
+        let found = gwc_h_bad("C long double by value")
+        found.size = 16
+        found.align = 16
+        return found
+    }
+    if len(rest) == 1 && rest[0] == "__int128" {
+        let found = gwc_h_bad("C __int128 by value")
+        found.size = 16
+        found.align = 16
+        if unsigned { found.sign = "u" } else {
+            found.sign = "s"
+        }
+        return found
     }
     return gwc_h_bad("unsupported type `" + joined + "`")
 }
 
-// Substitute unknown/opaque/pending codes with the final
-// tables; anything unresolvable becomes `bad:reason`.
 fn gwc_h_finalize_depth(gen: GwcHGen, code: str,
 depth: int) -> str {
     if depth > 16 { return "bad:cyclic typedef" }
@@ -1535,16 +3219,45 @@ depth: int) -> str {
         if len(tag) > 0 && starts_with(tag[0], "record:") {
             return tag[0]
         }
+        let record = gwc_h_record_by_gw(gen, name)
+        if len(record) > 0 {
+            if record[0].state == "sized" {
+                return "bad:struct " + name
+                    + " has no exact gw layout (size "
+                    + str(record[0].size) + ", align "
+                    + str(record[0].align)
+                    + "); use ptr + " + name
+                    + "_* accessors"
+            }
+            if record[0].state == "exact" {
+                return "record:" + name
+            }
+        }
         return "bad:opaque struct " + name + " by value"
     }
     if starts_with(code, "union:") {
-        return "bad:union " + substr(code, 6, len(code))
-            + " by value"
+        let name = substr(code, 6, len(code))
+        let record = gwc_h_record_by_gw(gen, name)
+        if len(record) > 0 && record[0].state == "sized" {
+            return "bad:union " + name + " by value (size "
+                + str(record[0].size) + ", align "
+                + str(record[0].align) + "); use ptr + "
+                + name + "_* accessors"
+        }
+        return "bad:union " + name + " by value"
     }
     if starts_with(code, "pending:") {
         let name = substr(code, 8, len(code))
         if gwc_h_contains(gen.tag_codes, "record:" + name) {
             return "record:" + name
+        }
+        let record = gwc_h_record_by_gw(gen, name)
+        if len(record) > 0 && record[0].state == "sized" {
+            return "bad:struct " + name
+                + " has no exact gw layout (size "
+                + str(record[0].size) + ", align "
+                + str(record[0].align) + "); use ptr + "
+                + name + "_* accessors"
         }
         return "bad:struct " + name
             + " has no exact gw layout"
@@ -1573,10 +3286,10 @@ depth: int) -> str {
                     if starts_with(replacement, "bad:") {
                         return replacement
                     }
-                    out = substr(out, 0, at_pos) + replacement
-                        + substr(out,
-                            at_pos + len(prefix) + name_len,
-                            len(out))
+                    out = substr(out, 0, at_pos)
+                        + replacement
+                        + substr(out, at_pos + len(prefix)
+                            + name_len, len(out))
                 }
             }
         }
@@ -1638,7 +3351,15 @@ params: [GwcHTok]) -> GwcHRes {
     }
     let found = gwc_h_res("fn(" + join(parsed.list, ", ")
         + ")->" + ret_code)
-    found.wide = true
+    found.size = 8
+    found.align = 8
+    return found
+}
+
+fn gwc_h_ptr_res(code: str) -> GwcHRes {
+    let found = gwc_h_res(code)
+    found.size = 8
+    found.align = 8
     return found
 }
 
@@ -1650,64 +3371,178 @@ ctx: str) -> GwcHRes {
         if seg.stars <= 1 && !seg.is_array {
             return seg.func
         }
-        let found = gwc_h_res("ptr")
-        found.wide = true
-        return found
+        return gwc_h_ptr_res("ptr")
+    }
+    if seg.has_vector {
+        return gwc_h_bad("vector type by value")
     }
     if seg.bitfield {
-        return gwc_h_bad("bitfield")
+        let found = gwc_h_bad("bitfield")
+        found.size = seg.base.size
+        found.align = seg.base.align
+        return found
     }
     if seg.is_array {
         if ctx == "param" {
             if seg.base.is_char && seg.is_const
                 && seg.stars == 0 {
-                let found = gwc_h_res("str")
-                found.wide = true
-                return found
+                return gwc_h_ptr_res("str")
             }
-            let found = gwc_h_res("ptr")
-            found.wide = true
-            return found
+            return gwc_h_ptr_res("ptr")
         }
-        if ctx == "typedef" {
-            return gwc_h_res("array")
+        let elem_size = seg.base.size
+        let elem_align = seg.base.align
+        if seg.stars >= 1 {
+            elem_size = 8
+            elem_align = 8
         }
-        return gwc_h_bad("array by value")
-    }
-    if seg.stars >= 1 {
-        if seg.stars == 1 && seg.base.is_char
-            && seg.is_const {
-            let found = gwc_h_res("str")
-            found.wide = true
-            return found
+        let size = elem_size
+        for count in seg.array_counts {
+            if len(count.toks) == 0 {
+                size = 0 - 1
+                break
+            }
+            let evaluated = gwc_h_eval_int_expr(count.toks,
+                gen, true)
+            if len(evaluated) > 0 && size >= 0
+                && evaluated[0] >= 0 {
+                size = size * evaluated[0]
+            } else {
+                size = 0 - 1
+                break
+            }
         }
-        let found = gwc_h_res("ptr")
-        found.wide = true
+        let code = "bad:array by value"
+        if ctx == "typedef" { code = "array" }
+        let found = gwc_h_res(code)
+        found.size = size
+        found.align = elem_align
         return found
     }
-    return seg.base
+    if seg.stars >= 1 {
+        if seg.stars == 1
+            && starts_with(seg.base.code, "fn(") {
+            return gwc_h_clone_res(seg.base)
+        }
+        if seg.stars == 1 && seg.base.is_char
+            && seg.is_const {
+            return gwc_h_ptr_res("str")
+        }
+        return gwc_h_ptr_res("ptr")
+    }
+    return gwc_h_clone_res(seg.base)
 }
 
 fn gwc_h_new_seg() -> GwcHSeg {
+    let counts: [GwcHDecl] = []
+    let width: [GwcHTok] = []
     return GwcHSeg{base: gwc_h_bad("missing type"),
-        stars: 0, is_array: false, is_const: false,
-        name: "", func: gwc_h_res("void"), has_func: false,
-        bitfield: false}
+        stars: 0, is_array: false, array_counts: counts,
+        is_const: false, name: "", func: gwc_h_res("void"),
+        has_func: false, bitfield: false, bit_width: width,
+        attr_packed: 0, attr_aligned: 0, has_vector: false}
+}
+
+fn gwc_h_clone_seg(seg: GwcHSeg) -> GwcHSeg {
+    let copy = gwc_h_new_seg()
+    copy.base = gwc_h_clone_res(seg.base)
+    copy.stars = seg.stars
+    copy.is_array = seg.is_array
+    copy.array_counts = seg.array_counts
+    copy.is_const = seg.is_const
+    copy.name = seg.name
+    copy.func = gwc_h_clone_res(seg.func)
+    copy.has_func = seg.has_func
+    copy.bitfield = seg.bitfield
+    copy.bit_width = seg.bit_width
+    copy.attr_packed = seg.attr_packed
+    copy.attr_aligned = seg.attr_aligned
+    copy.has_vector = seg.has_vector
+    return copy
+}
+
+// LP64 size/alignment of a type written as tokens (for
+// sizeof/alignof); [] when unknown.
+fn gwc_h_type_size(gen: GwcHGen,
+toks: [GwcHTok]) -> [int] {
+    let empty_h: [int] = []
+    if len(toks) == 0 { return empty_h }
+    let seg = gwc_h_parse_segment(gen, toks, false)
+    if seg.bitfield { return empty_h }
+    let resolved = gwc_h_apply_declarator(gen, seg,
+        "typedef")
+    if resolved.size >= 0 && resolved.align > 0 {
+        return [resolved.size, resolved.align]
+    }
+    return empty_h
 }
 
 // Parse one declarator segment such as `const char *name`,
 // `unsigned long`, `int (*cmp)(const void *, const void *)`,
-// `char buf[64]`, or `Foo`. name_required marks a bare
-// declarator in a list (`typedef struct {...} *FooPtr;`).
+// `char buf[64]`, or `Foo`.
 fn gwc_h_parse_segment(gen: GwcHGen, toks: [GwcHTok],
 name_required: bool) -> GwcHSeg {
+    // Layout attributes and _Alignas ride along in the
+    // token stream; lift them out first.
+    let has_attr = false
+    for t in toks {
+        if t.kind == "attr" || t.kind == "asm"
+            || (t.kind == "id"
+                && gwc_h_word_in("_Alignas alignas",
+                    t.text)) {
+            has_attr = true
+        }
+    }
+    if has_attr {
+        let attrs = gwc_h_parse_attrs(toks)
+        let aligned = attrs[1]
+        let kept: [GwcHTok] = []
+        let i = 0
+        while i < len(toks) {
+            let t = toks[i]
+            if t.kind == "attr" || t.kind == "asm" {
+                i += 1
+            } else if t.kind == "id"
+                && gwc_h_word_in("_Alignas alignas", t.text)
+                && i + 1 < len(toks)
+                && gwc_h_pun(toks[i + 1], "(") {
+                let end = gwc_h_skip_balanced(toks, i + 1,
+                    "(", ")")
+                let inner_h = gwc_h_slice_toks(toks, i + 2,
+                    end - 1)
+                if len(inner_h) == 1
+                    && inner_h[0].kind == "num" {
+                    let parsed = gwc_h_parse_int_literal(
+                        inner_h[0].text)
+                    if len(parsed) > 0 {
+                        aligned = parsed[0]
+                    }
+                } else {
+                    let sized = gwc_h_type_size(gen, inner_h)
+                    if len(sized) == 2 {
+                        aligned = sized[1]
+                    }
+                }
+                i = end
+            } else {
+                kept = append(kept, t)
+                i += 1
+            }
+        }
+        let seg = gwc_h_parse_segment(gen, kept,
+            name_required)
+        seg.attr_packed = attrs[0]
+        seg.attr_aligned = aligned
+        seg.has_vector = attrs[2] != 0
+        return seg
+    }
     let seg = gwc_h_new_seg()
     if len(toks) == 0 { return seg }
     // Function pointer: base (*name)(params).
     let i = 0
     while i < len(toks) {
         if gwc_h_pun(toks[i], "(") && i + 1 < len(toks)
-            && gwc_h_pun(toks[i + 1], "*") {
+            && toks[i + 1].text == "*" {
             let close = gwc_h_skip_balanced(toks, i,
                 "(", ")")
             if close < len(toks)
@@ -1738,8 +3573,7 @@ name_required: bool) -> GwcHSeg {
         }
         i += 1
     }
-    // Plain function declarator: base name(params), used by
-    // typedefs and function-typed parameters.
+    // Plain function declarator: base name(params).
     if len(toks) >= 3
         && gwc_h_pun(toks[len(toks) - 1], ")") {
         let depth = 0
@@ -1771,8 +3605,10 @@ name_required: bool) -> GwcHSeg {
             }
         }
     }
-    // Ordinary declarator. Strip an initializer / default.
+    // Ordinary declarator. Strip an initializer and split
+    // off a bitfield width.
     let end = len(toks)
+    let colon = 0 - 1
     let depth = 0
     i = 0
     let scanning = true
@@ -1787,14 +3623,21 @@ name_required: bool) -> GwcHSeg {
         } else if text == "=" && depth == 0 {
             end = i
             scanning = false
-        } else if text == ":" && depth == 0 {
-            seg.bitfield = true
+        } else if text == ":" && depth == 0 && colon < 0 {
+            colon = i
         }
         i += 1
     }
+    if colon >= 0 {
+        seg.bitfield = true
+        seg.bit_width = gwc_h_slice_toks(toks, colon + 1,
+            end)
+        end = colon
+    }
     let core_all = gwc_h_slice_toks(toks, 0, end)
-    // Array suffixes.
+    // Array suffixes, with count expressions.
     let core_end = len(core_all)
+    let counts: [GwcHDecl] = []
     let stripping = true
     while stripping && core_end >= 2
         && gwc_h_pun(core_all[core_end - 1], "]") {
@@ -1815,11 +3658,32 @@ name_required: bool) -> GwcHSeg {
         }
         if open >= 0 {
             seg.is_array = true
+            let count_toks: [GwcHTok] = []
+            let j = open + 1
+            while j < core_end - 1 {
+                let t = core_all[j]
+                if !(t.kind == "id"
+                    && gwc_h_word_in("static const"
+                        + " volatile restrict", t.text)) {
+                    count_toks = append(count_toks, t)
+                }
+                j += 1
+            }
+            counts = append(counts,
+                gwc_h_decl(count_toks, false))
             core_end = open
         } else {
             stripping = false
         }
     }
+    // Counts were collected innermost-last; reverse.
+    let ordered: [GwcHDecl] = []
+    i = len(counts) - 1
+    while i >= 0 {
+        ordered = append(ordered, counts[i])
+        i -= 1
+    }
+    seg.array_counts = ordered
     let core = gwc_h_slice_toks(core_all, 0, core_end)
     seg.stars = 0
     let first_star = len(core)
@@ -1839,8 +3703,6 @@ name_required: bool) -> GwcHSeg {
         }
         i += 1
     }
-    // Candidate declared name: last identifier that is not
-    // a type word, qualifier, storage, or struct tag.
     let name_at = 0 - 1
     i = 0
     while i < len(core) {
@@ -1871,7 +3733,6 @@ name_required: bool) -> GwcHSeg {
     }
     if name_at >= 0 {
         if len(base_words) == 0 && !name_required {
-            // Unnamed parameter/return of a named type.
             words = append(words, core[name_at].text)
         } else {
             seg.name = core[name_at].text
@@ -1906,43 +3767,113 @@ fn gwc_h_body_span(toks: [GwcHTok]) -> [int] {
     return empty_h
 }
 
-fn gwc_h_register_record(gen: GwcHGen, tag: str,
-alias: str, fields: [GwcHDecl]) -> void {
-    let key = alias
-    if key == "" { key = tag }
-    if key == "" { return }
-    // First definition wins; later ones are conditional
-    // branches of the same declaration.
-    let existing = gwc_h_tag_get(gen, key)
-    if len(existing) > 0
-        && (starts_with(existing[0], "pending:")
-            || starts_with(existing[0], "record:")) {
-        return
-    }
+fn gwc_h_register_record(gen: GwcHGen, kind: str,
+tag: str, alias: str, fields: [GwcHDecl], pack: int,
+attr_packed: int, attr_aligned: int) -> str {
+    // First definition wins.
     if tag != "" {
-        let tag_existing = gwc_h_tag_get(gen, tag)
-        if len(tag_existing) > 0
-            && (starts_with(tag_existing[0], "pending:")
-                || starts_with(tag_existing[0],
-                    "record:")) {
-            return
+        let existing = gwc_h_record_by_c(gen, kind, tag)
+        if len(existing) > 0 {
+            return existing[0].gw_name
         }
     }
+    let key = alias
+    if key == "" { key = tag }
+    if key == "" { return "" }
+    let existing = gwc_h_record_by_c(gen, kind, key)
+    if len(existing) > 0 { return existing[0].gw_name }
     let gw_name = gwc_h_gw_ident(key)
     while gwc_h_contains(gen.record_names, gw_name) {
         gw_name = gw_name + "_"
     }
     gen.record_names = append(gen.record_names, gw_name)
     let code = "pending:" + gw_name
+    if kind == "union" { code = "union:" + gw_name }
     if tag != "" { gwc_h_tag_set(gen, tag, code) }
     if alias != "" { gwc_h_tag_set(gen, alias, code) }
+    let infos: [GwcHField] = []
+    let c_name = tag
+    if c_name == "" { c_name = alias }
     gen.records = append(gen.records, GwcHRec{
-        gw_name: gw_name, fields: fields, state: "pending",
-        field_text: "", reason: ""})
+        gw_name: gw_name, c_name: c_name, kind: kind,
+        fields: fields, state: "pending", field_text: "",
+        reason: "", size: 0 - 1, align: 0 - 1,
+        infos: infos, pack: pack,
+        attr_packed: attr_packed,
+        attr_aligned: attr_aligned})
+    return gw_name
 }
 
-// Decide every pending record: exact layout or opaque.
-// Iterates because a record may nest a later record.
+// Register struct/union definitions nested inside a record
+// body so later `struct Inner` uses resolve.
+fn gwc_h_scan_nested_records(gen: GwcHGen,
+fields: [GwcHDecl], pack: int, depth: int) -> void {
+    if depth > 8 { return }
+    for field in fields {
+        let open = 0 - 1
+        let i = 0
+        while i < len(field.toks) && open < 0 {
+            if gwc_h_pun(field.toks[i], "{") { open = i }
+            i += 1
+        }
+        if open >= 0 {
+            let kw = 0 - 1
+            i = 0
+            while i < open && kw < 0 {
+                if gwc_h_word_in("struct union",
+                    field.toks[i].text) {
+                    kw = i
+                }
+                i += 1
+            }
+            if kw >= 0 && kw + 1 < open
+                && field.toks[kw + 1].kind == "id" {
+                let kind = field.toks[kw].text
+                let tag = field.toks[kw + 1].text
+                let end = gwc_h_skip_balanced(field.toks,
+                    open, "{", "}")
+                let body = gwc_h_slice_toks(field.toks,
+                    open + 1, end - 1)
+                let inner_h = gwc_h_split_fields(body)
+                let attrs = gwc_h_parse_attrs(field.toks)
+                gwc_h_scan_nested_records(gen, inner_h,
+                    pack, depth + 1)
+                gwc_h_register_record(gen, kind, tag, "",
+                    inner_h, pack, attrs[0], attrs[1])
+            }
+        }
+    }
+}
+
+fn gwc_h_publish_decided(gen: GwcHGen) -> void {
+    for record in gen.records {
+        if record.state != "pending" {
+            let from = "pending:" + record.gw_name
+            let to = "opaque:" + record.gw_name
+            if record.state == "exact" {
+                to = "record:" + record.gw_name
+            }
+            let i = 0
+            while i < len(gen.tag_codes) {
+                if gen.tag_codes[i] == from {
+                    gen.tag_codes = gwc_h_set_str(
+                        gen.tag_codes, i, to)
+                }
+                i += 1
+            }
+            i = 0
+            while i < len(gen.alias_res) {
+                if gen.alias_res[i].code == from {
+                    gen.alias_res[i].code = to
+                }
+                i += 1
+            }
+        }
+    }
+}
+
+// Decide every pending record: exact layout, sized layout
+// with accessors, or opaque.
 fn gwc_h_decide_records(gen: GwcHGen) -> void {
     let pass = 0
     while pass <= len(gen.records) {
@@ -1959,238 +3890,913 @@ fn gwc_h_decide_records(gen: GwcHGen) -> void {
                 }
                 if all_empty {
                     record.state = "opaque"
-                    record.reason = "empty struct"
+                    record.reason = "empty " + record.kind
                     progressed = true
                 } else {
-                    let parts: [str] = []
-                    let used: [str] = []
-                    let verdict = ""
-                    let waiting = false
-                    for field in record.fields {
-                        if len(field.toks) == 0
-                            || verdict != "" || waiting {
-                            break
-                        }
-                        let nested_h = false
-                        for t in field.toks {
-                            if gwc_h_pun(t, "{") {
-                                nested_h = true
-                            }
-                        }
-                        if nested_h {
-                            verdict = "nested struct/union"
-                                + " member"
-                            break
-                        }
-                        let segments = gwc_h_split_commas(
-                            field.toks)
-                        let first_h = gwc_h_parse_segment(gen,
-                            segments[0].toks, false)
-                        let n = 0
-                        while n < len(segments)
-                            && verdict == "" && !waiting {
-                            let seg = first_h
-                            if n > 0 {
-                                seg = gwc_h_parse_segment(
-                                    gen, segments[n].toks,
-                                    true)
-                                seg.base = first_h.base
-                                seg.is_const = first_h.is_const
-                                if seg.name == "" {
-                                    let j = len(
-                                        segments[n].toks) - 1
-                                    while j >= 0
-                                        && seg.name == "" {
-                                        if segments[n]
-                                            .toks[j].kind
-                                            == "id" {
-                                            seg.name =
-                                                segments[n]
-                                                .toks[j].text
-                                        }
-                                        j -= 1
-                                    }
-                                }
-                            }
-                            if seg.name == "" {
-                                verdict = "unnamed field"
-                            } else {
-                                let resolved =
-                                    gwc_h_apply_declarator(
-                                        gen, seg, "field")
-                                if starts_with(
-                                    resolved.code,
-                                    "pending:") {
-                                    waiting = true
-                                } else {
-                                    let code =
-                                        gwc_h_finalize(gen,
-                                            resolved.code)
-                                    let exact =
-                                        gwc_h_word_in(
-                                            "float ptr str",
-                                            code)
-                                        || starts_with(code,
-                                            "record:")
-                                        || (code == "int"
-                                            && resolved.wide)
-                                    if !exact {
-                                        let why = ""
-                                        if starts_with(code,
-                                            "bad:") {
-                                            why = substr(code,
-                                                4, len(code))
-                                        } else if code
-                                            == "int" {
-                                            why = "field"
-                                                + " narrower"
-                                                + " than 8"
-                                                + " bytes"
-                                        } else {
-                                            why = "field type "
-                                                + code
-                                        }
-                                        verdict = "field "
-                                            + seg.name
-                                            + " (" + why + ")"
-                                    } else {
-                                        let field_name =
-                                            gwc_h_gw_ident(
-                                                seg.name)
-                                        while gwc_h_contains(
-                                            used,
-                                            field_name) {
-                                            field_name =
-                                                field_name
-                                                + "_"
-                                        }
-                                        used = append(used,
-                                            field_name)
-                                        let gw_ty = code
-                                        if starts_with(code,
-                                            "record:") {
-                                            gw_ty = substr(
-                                                code, 7,
-                                                len(code))
-                                        }
-                                        parts = append(parts,
-                                            field_name
-                                            + ": " + gw_ty)
-                                    }
-                                }
-                            }
-                            n += 1
-                        }
-                    }
-                    if !waiting {
-                        if verdict != "" {
-                            record.state = "opaque"
-                            record.reason = verdict
-                        } else {
+                    let cap = gwc_h_effective_cap(
+                        record.pack, record.attr_packed)
+                    let out = gwc_h_layout_fields(gen,
+                        record.kind, record.fields, cap,
+                        record.attr_aligned, 0)
+                    if out.ok {
+                        record.size = out.size
+                        record.align = out.align
+                        record.infos = out.infos
+                        if out.exact
+                            && record.kind == "struct" {
                             record.state = "exact"
                             record.field_text =
-                                join(parts, ", ")
+                                join(out.parts, ", ")
+                        } else {
+                            record.state = "sized"
+                            if record.kind == "union" {
+                                record.reason =
+                                    "union by value"
+                            } else {
+                                record.reason = out.reason
+                            }
                         }
+                        progressed = true
+                    } else if !out.waiting {
+                        record.state = "opaque"
+                        record.reason = out.reason
                         progressed = true
                     }
                 }
             }
             idx += 1
         }
-        // Publish decided states into the tag table.
-        let i = 0
-        while i < len(gen.tag_codes) {
-            for record in gen.records {
-                if record.state != "pending"
-                    && gen.tag_codes[i]
-                        == "pending:" + record.gw_name {
-                    if record.state == "exact" {
-                        gen.tag_codes = gwc_h_set_str(
-                            gen.tag_codes, i,
-                            "record:" + record.gw_name)
-                    } else {
-                        gen.tag_codes = gwc_h_set_str(
-                            gen.tag_codes, i,
-                            "opaque:" + record.gw_name)
-                    }
-                }
-            }
-            i += 1
-        }
+        gwc_h_publish_decided(gen)
         if !progressed { break }
         pass += 1
     }
-    // Anything still pending nests itself by value or a
-    // cycle: opaque.
     for record in gen.records {
         if record.state == "pending" {
             record.state = "opaque"
             record.reason = "recursive by-value nesting"
         }
     }
-    let i = 0
-    while i < len(gen.tag_codes) {
-        for record in gen.records {
-            if gen.tag_codes[i]
-                == "pending:" + record.gw_name {
-                if record.state == "exact" {
-                    gen.tag_codes = gwc_h_set_str(
-                        gen.tag_codes, i,
-                        "record:" + record.gw_name)
-                } else {
-                    gen.tag_codes = gwc_h_set_str(
-                        gen.tag_codes, i,
-                        "opaque:" + record.gw_name)
+    gwc_h_publish_decided(gen)
+}
+
+fn gwc_h_new_layout() -> GwcHLayout {
+    let infos: [GwcHField] = []
+    let parts: [str] = []
+    return GwcHLayout{ok: false, waiting: false,
+        reason: "", size: 0, align: 1, infos: infos,
+        parts: parts, exact: true, members: 0}
+}
+
+fn gwc_h_layout_error(reason: str) -> GwcHLayout {
+    let out = gwc_h_new_layout()
+    out.reason = reason
+    return out
+}
+
+fn gwc_h_layout_waiting() -> GwcHLayout {
+    let out = gwc_h_new_layout()
+    out.waiting = true
+    return out
+}
+
+fn gwc_h_inexact_reason(info: GwcHFieldType,
+name: str) -> str {
+    if info.kind == "int" {
+        return "field " + name
+            + " (field narrower than 8 bytes)"
+    }
+    if info.kind == "array" || info.kind == "flex" {
+        return "field " + name + " (array by value)"
+    }
+    if info.kind == "union" {
+        return "field " + name + " (union " + info.nested
+            + " by value)"
+    }
+    if info.kind == "record" {
+        return "field " + name + " (struct " + info.nested
+            + " has no exact gw layout)"
+    }
+    if info.kind == "float" {
+        return "field " + name
+            + " (C float (f32) by value)"
+    }
+    if info.kind == "other" {
+        let reason = info.code
+        if starts_with(reason, "bad:") {
+            reason = substr(reason, 4, len(reason))
+        }
+        return "field " + name + " (" + reason + ")"
+    }
+    return "field " + name + " (field type " + info.code
+        + ")"
+}
+
+// The gw field type when this field occupies exact 8-byte
+// slots at an 8-aligned offset, else "".
+fn gwc_h_exact_field(info: GwcHFieldType,
+offset: int) -> str {
+    if offset % 8 != 0 { return "" }
+    if info.kind == "int" && info.size == 8 {
+        return "int"
+    }
+    if info.kind == "double" && info.size == 8 {
+        return "float"
+    }
+    if info.kind == "ptr" && info.size == 8 {
+        return "ptr"
+    }
+    if info.kind == "str" && info.size == 8 {
+        return "str"
+    }
+    if info.kind == "record" && info.nested_exact
+        && info.size % 8 == 0 && info.size > 0 {
+        return info.nested
+    }
+    return ""
+}
+
+fn gwc_h_unknown_field(gen: GwcHGen,
+seg: GwcHSeg) -> GwcHFieldType {
+    let info = gwc_h_new_field_type()
+    let code = seg.base.code
+    if starts_with(code, "pending:") {
+        info.waiting = true
+        return info
+    }
+    let name = ""
+    if starts_with(code, "record:") {
+        name = substr(code, 7, len(code))
+    } else if starts_with(code, "union:") {
+        name = substr(code, 6, len(code))
+    }
+    if name != "" {
+        let record = gwc_h_record_by_gw(gen, name)
+        if len(record) > 0
+            && record[0].state == "pending" {
+            info.waiting = true
+            return info
+        }
+    }
+    let reason = ""
+    if starts_with(code, "bad:") {
+        reason = substr(code, 4, len(code))
+    } else if starts_with(code, "unknown:") {
+        reason = "unknown type "
+            + substr(code, 8, len(code)) + " by value"
+    } else if starts_with(code, "opaque:") {
+        reason = "opaque struct "
+            + substr(code, 7, len(code)) + " by value"
+    } else {
+        reason = "field type " + code
+    }
+    info.error = "field " + seg.name + " (" + reason + ")"
+    return info
+}
+
+fn gwc_h_new_field_type() -> GwcHFieldType {
+    return GwcHFieldType{size: 0, align: 1, kind: "",
+        sign: "", nested: "", nested_exact: false,
+        code: "", error: "", waiting: false}
+}
+
+// Size/alignment/kind of one non-bitfield field.
+fn gwc_h_field_type(gen: GwcHGen,
+seg: GwcHSeg) -> GwcHFieldType {
+    let info = gwc_h_new_field_type()
+    if seg.has_func {
+        info.size = 8
+        info.align = 8
+        info.kind = "fn"
+        info.code = seg.func.code
+        return info
+    }
+    if seg.has_vector {
+        info.error = "field " + seg.name
+            + " (vector type by value)"
+        return info
+    }
+    if seg.stars >= 1 && !seg.is_array {
+        info.size = 8
+        info.align = 8
+        info.kind = "ptr"
+        if seg.stars == 1 && seg.base.is_char
+            && seg.is_const {
+            info.kind = "str"
+        }
+        info.code = info.kind
+        return info
+    }
+    let base = seg.base
+    if starts_with(base.code, "pending:") {
+        info.waiting = true
+        return info
+    }
+    if seg.is_array {
+        let elem_size = base.size
+        let elem_align = base.align
+        if seg.stars >= 1 {
+            elem_size = 8
+            elem_align = 8
+        } else if base.size < 0 {
+            return gwc_h_unknown_field(gen, seg)
+        }
+        let flexible = false
+        for count in seg.array_counts {
+            if len(count.toks) == 0 { flexible = true }
+        }
+        let size = elem_size
+        for count in seg.array_counts {
+            if len(count.toks) == 0 {
+                size = 0
+                break
+            }
+            let evaluated = gwc_h_eval_int_expr(
+                count.toks, gen, true)
+            if len(evaluated) > 0 && evaluated[0] >= 0 {
+                size = size * evaluated[0]
+            } else {
+                info.error = "field " + seg.name
+                    + " (array size not a constant"
+                    + " expression)"
+                return info
+            }
+        }
+        info.size = size
+        info.align = elem_align
+        info.kind = "array"
+        if flexible { info.kind = "flex" }
+        info.code = "array"
+        return info
+    }
+    if base.size < 0 {
+        return gwc_h_unknown_field(gen, seg)
+    }
+    info.size = base.size
+    info.align = base.align
+    info.sign = base.sign
+    info.code = base.code
+    if base.code == "int" {
+        info.kind = "int"
+    } else if base.code == "bool" {
+        info.kind = "bool"
+    } else if base.code == "float" {
+        info.kind = "double"
+    } else if base.code == "ptr" || base.code == "str" {
+        info.kind = base.code
+    } else if starts_with(base.code, "record:") {
+        info.kind = "record"
+        info.nested = substr(base.code, 7, len(base.code))
+    } else if starts_with(base.code, "opaque:") {
+        info.kind = "record"
+        info.nested = substr(base.code, 7, len(base.code))
+    } else if starts_with(base.code, "union:") {
+        info.kind = "union"
+        info.nested = substr(base.code, 6, len(base.code))
+    } else if base.code == "array" {
+        info.kind = "array"
+    } else if starts_with(base.code, "fn(") {
+        info.kind = "fn"
+    } else if starts_with(base.code, "bad:") {
+        info.kind = "other"
+        if contains(base.code, "float (f32)") {
+            info.kind = "float"
+        }
+    } else {
+        return gwc_h_unknown_field(gen, seg)
+    }
+    if starts_with(base.code, "record:") {
+        let record = gwc_h_record_by_gw(gen, info.nested)
+        if len(record) > 0
+            && record[0].state == "exact" {
+            info.nested_exact = true
+        }
+    }
+    return info
+}
+
+fn gwc_h_unique_field_name(place: GwcHPlace,
+name: str) -> str {
+    let gw_name = gwc_h_gw_ident(name)
+    while gwc_h_contains(place.used, gw_name) {
+        gw_name = gw_name + "_"
+    }
+    place.used = append(place.used, gw_name)
+    return gw_name
+}
+
+// Bitfield placement; returns "" or an error reason, and
+// sets out.waiting never (widths are constant or error).
+fn gwc_h_layout_bitfield(gen: GwcHGen, seg: GwcHSeg,
+kind: str, cap: int, place: GwcHPlace,
+out: GwcHLayout) -> str {
+    let label = seg.name
+    if label == "" { label = "(unnamed)" }
+    let evaluated = gwc_h_eval_int_expr(seg.bit_width,
+        gen, true)
+    if len(evaluated) == 0 {
+        return "field " + label
+            + " (bitfield width not a constant"
+            + " expression)"
+    }
+    let width = evaluated[0]
+    let container = seg.base.size
+    if container <= 0
+        || !(seg.base.code == "int"
+            || seg.base.code == "bool")
+        || seg.stars > 0 || seg.is_array {
+        return "field " + label
+            + " (bitfield of unsupported type)"
+    }
+    if width < 0 || width > container * 8
+        || (seg.base.code == "bool" && width > 1) {
+        return "field " + label
+            + " (bitfield width out of range)"
+    }
+    if kind == "union" {
+        if container * 8 > place.max_end {
+            place.max_end = container * 8
+        }
+        let align = container
+        if cap > 0 && cap < align { align = cap }
+        if seg.name != "" && align > place.align {
+            place.align = align
+        }
+        if width > 0 && seg.name != "" {
+            let gw_name = gwc_h_unique_field_name(place,
+                seg.name)
+            out.infos = append(out.infos, GwcHField{
+                name: seg.name, gw_name: gw_name,
+                offset: 0, size: container, kind: "int",
+                sign: seg.base.sign, bit_off: 0,
+                bit_width: width, nested: ""})
+        }
+        if out.exact {
+            out.exact = false
+            out.reason = "field " + label + " (bitfield)"
+        }
+        return ""
+    }
+    if width == 0 {
+        let unit = container * 8
+        if cap > 0 && cap * 8 < unit { unit = cap * 8 }
+        place.cursor = gwc_h_align_up(place.cursor, unit)
+        if place.cursor > place.max_end {
+            place.max_end = place.cursor
+        }
+        return ""
+    }
+    let bit_offset = place.cursor
+    if cap <= 0 {
+        let unit = container * 8
+        if place.cursor % unit + width > unit {
+            place.cursor = gwc_h_align_up(place.cursor,
+                unit)
+        }
+        bit_offset = place.cursor
+    }
+    place.cursor = bit_offset + width
+    if place.cursor > place.max_end {
+        place.max_end = place.cursor
+    }
+    if seg.name != "" {
+        let align = container
+        if cap > 0 && cap < align { align = cap }
+        if align > place.align { place.align = align }
+        let gw_name = gwc_h_unique_field_name(place,
+            seg.name)
+        out.infos = append(out.infos, GwcHField{
+            name: seg.name, gw_name: gw_name,
+            offset: bit_offset / 8, size: container,
+            kind: "int", sign: seg.base.sign,
+            bit_off: bit_offset % 8, bit_width: width,
+            nested: ""})
+    }
+    if out.exact {
+        out.exact = false
+        out.reason = "field " + label + " (bitfield)"
+    }
+    return ""
+}
+
+// Compute the LP64 layout of a struct/union body. cap is
+// the packed/#pragma pack alignment cap (0 = none).
+fn gwc_h_layout_fields(gen: GwcHGen, kind: str,
+fields: [GwcHDecl], cap: int, record_aligned: int,
+depth: int) -> GwcHLayout {
+    if depth > 16 {
+        return gwc_h_layout_error("nested record too deep")
+    }
+    let out = gwc_h_new_layout()
+    let used: [str] = []
+    let place = GwcHPlace{cursor: 0, max_end: 0,
+        align: 1, used: used}
+    let member_count = 0
+    for field in fields {
+        if len(field.toks) == 0 { continue }
+        let has_body = false
+        for t in field.toks {
+            if gwc_h_pun(t, "{") { has_body = true }
+        }
+        if has_body {
+            let placed = gwc_h_layout_nested_member(gen,
+                field.toks, kind, cap, place, depth)
+            if !placed.ok { return placed }
+            member_count += placed.members
+            for info in placed.infos {
+                out.infos = append(out.infos, info)
+            }
+            for part in placed.parts {
+                out.parts = append(out.parts, part)
+            }
+            if !placed.exact && out.exact {
+                out.exact = false
+                out.reason = placed.reason
+            }
+            continue
+        }
+        let segments = gwc_h_split_commas(field.toks)
+        let first_h = gwc_h_parse_segment(gen,
+            segments[0].toks, false)
+        let n = 0
+        while n < len(segments) {
+            let seg = gwc_h_clone_seg(first_h)
+            if n > 0 {
+                seg = gwc_h_parse_segment(gen,
+                    segments[n].toks, true)
+                seg.base = gwc_h_clone_res(first_h.base)
+                seg.is_const = first_h.is_const
+                if seg.name == "" && !seg.bitfield {
+                    let j = len(segments[n].toks) - 1
+                    while j >= 0 && seg.name == "" {
+                        if segments[n].toks[j].kind
+                            == "id" {
+                            seg.name =
+                                segments[n].toks[j].text
+                        }
+                        j -= 1
+                    }
                 }
             }
+            if seg.name == "" && !seg.bitfield {
+                return gwc_h_layout_error("unnamed field")
+            }
+            member_count += 1
+            if seg.bitfield {
+                let error = gwc_h_layout_bitfield(gen, seg,
+                    kind, cap, place, out)
+                if error != "" {
+                    return gwc_h_layout_error(error)
+                }
+                n += 1
+                continue
+            }
+            let info = gwc_h_field_type(gen, seg)
+            if info.waiting {
+                return gwc_h_layout_waiting()
+            }
+            if info.error != "" {
+                return gwc_h_layout_error(info.error)
+            }
+            let field_align = info.align
+            if cap > 0 && cap < field_align {
+                field_align = cap
+            }
+            if seg.attr_packed > 0
+                && seg.attr_packed < field_align {
+                field_align = seg.attr_packed
+            }
+            let align_contrib = field_align
+            if seg.attr_aligned > 0 {
+                if seg.attr_aligned > field_align {
+                    field_align = seg.attr_aligned
+                }
+                if seg.attr_aligned > align_contrib {
+                    align_contrib = seg.attr_aligned
+                }
+            }
+            if align_contrib > place.align {
+                place.align = align_contrib
+            }
+            let offset = 0
+            if kind != "union" {
+                offset = gwc_h_align_up(
+                    gwc_h_ceil_div(place.cursor, 8),
+                    field_align)
+            }
+            if kind == "union" {
+                if info.size * 8 > place.max_end {
+                    place.max_end = info.size * 8
+                }
+            } else {
+                place.cursor = (offset + info.size) * 8
+                if place.cursor > place.max_end {
+                    place.max_end = place.cursor
+                }
+            }
+            let gw_name = gwc_h_unique_field_name(place,
+                seg.name)
+            if out.exact {
+                let gw_ty = gwc_h_exact_field(info, offset)
+                if gw_ty != "" {
+                    out.parts = append(out.parts,
+                        gw_name + ": " + gw_ty)
+                } else {
+                    out.exact = false
+                    out.reason = gwc_h_inexact_reason(info,
+                        seg.name)
+                }
+            }
+            out.infos = append(out.infos, GwcHField{
+                name: seg.name, gw_name: gw_name,
+                offset: offset, size: info.size,
+                kind: info.kind, sign: info.sign,
+                bit_off: 0 - 1, bit_width: 0,
+                nested: info.nested})
+            n += 1
+        }
+    }
+    if member_count == 0 {
+        return gwc_h_layout_error("empty " + kind)
+    }
+    if record_aligned > place.align {
+        place.align = record_aligned
+    }
+    out.align = place.align
+    out.size = gwc_h_align_up(
+        gwc_h_ceil_div(place.max_end, 8), place.align)
+    if kind == "union" { out.exact = false }
+    out.ok = true
+    out.members = member_count
+    return out
+}
+
+// Layout one nested-definition member, advancing place.
+fn gwc_h_layout_nested_member(gen: GwcHGen,
+field: [GwcHTok], kind: str, cap: int, place: GwcHPlace,
+depth: int) -> GwcHLayout {
+    let open = 0 - 1
+    let i = 0
+    while i < len(field) && open < 0 {
+        if gwc_h_pun(field[i], "{") { open = i }
+        i += 1
+    }
+    if open < 0 {
+        return gwc_h_layout_error("nested member")
+    }
+    let kw = 0 - 1
+    i = 0
+    while i < open && kw < 0 {
+        if gwc_h_word_in("struct union enum",
+            field[i].text) {
+            kw = i
         }
         i += 1
     }
-}
-
-fn gwc_h_handle_enum_body(gen: GwcHGen,
-body: [GwcHTok]) -> void {
-    let next = 0
-    let known_h = true
-    for part in gwc_h_split_commas(body) {
-        if len(part.toks) > 0 {
-            if part.toks[0].kind != "id" {
-                known_h = false
+    if kw < 0 {
+        return gwc_h_layout_error(
+            "nested struct/union member")
+    }
+    let inner_kind = field[kw].text
+    let tag = ""
+    if kw + 1 < open && field[kw + 1].kind == "id" {
+        tag = field[kw + 1].text
+    }
+    let end = gwc_h_skip_balanced(field, open, "{", "}")
+    let body = gwc_h_slice_toks(field, open + 1, end - 1)
+    let after = gwc_h_slice_toks(field, end, len(field))
+    let attrs = gwc_h_parse_attrs(field)
+    let placed = gwc_h_new_layout()
+    placed.ok = true
+    if inner_kind == "enum" {
+        let size = 4
+        let sign = "s"
+        let info = gwc_h_enum_get(gen, tag)
+        if len(info) > 0 {
+            size = info[0].size
+            sign = info[0].sign
+        }
+        for segment in gwc_h_split_commas(after) {
+            if len(segment.toks) == 0 { continue }
+            let seg = gwc_h_parse_segment(gen,
+                segment.toks, true)
+            if seg.name == "" { continue }
+            placed.members += 1
+            let capped = size
+            if cap > 0 && cap < capped { capped = cap }
+            let offset = 0
+            if kind != "union" {
+                offset = gwc_h_align_up(
+                    gwc_h_ceil_div(place.cursor, 8),
+                    capped)
+            }
+            if capped > place.align {
+                place.align = capped
+            }
+            if kind == "union" {
+                if size * 8 > place.max_end {
+                    place.max_end = size * 8
+                }
             } else {
-                let name = part.toks[0].text
-                if len(part.toks) >= 2
-                    && gwc_h_pun(part.toks[1], "=") {
-                    let value = gwc_h_eval_int_expr(
-                        gwc_h_slice_toks(part.toks, 2,
-                            len(part.toks)),
-                        gen.const_vals)
-                    if len(value) > 0 {
-                        gwc_h_add_const(gen, name,
-                            gwc_h_int_literal(value[0]),
-                            true, value[0])
-                        next = gwc_h_wrap_add(value[0], 1)
-                        known_h = true
-                    } else {
-                        gen.items = append(gen.items,
-                            "// skipped: enum value not a"
-                            + " constant expression: "
-                            + gwc_h_snippet(part.toks))
-                        known_h = false
-                    }
-                } else if len(part.toks) == 1 && known_h {
-                    gwc_h_add_const(gen, name,
-                        gwc_h_int_literal(next), true, next)
-                    next = gwc_h_wrap_add(next, 1)
+                place.cursor = (offset + size) * 8
+                if place.cursor > place.max_end {
+                    place.max_end = place.cursor
+                }
+            }
+            let gw_name = gwc_h_unique_field_name(place,
+                seg.name)
+            if placed.exact && size == 8
+                && offset % 8 == 0 {
+                placed.parts = append(placed.parts,
+                    gw_name + ": int")
+            } else if placed.exact {
+                placed.exact = false
+                placed.reason = "field " + seg.name
+                    + " (field narrower than 8 bytes)"
+            }
+            placed.infos = append(placed.infos, GwcHField{
+                name: seg.name, gw_name: gw_name,
+                offset: offset, size: size, kind: "int",
+                sign: sign, bit_off: 0 - 1, bit_width: 0,
+                nested: ""})
+        }
+        return placed
+    }
+    let inner_fields = gwc_h_split_fields(body)
+    let declarators: [GwcHDecl] = []
+    for segment in gwc_h_split_commas(after) {
+        if len(segment.toks) > 0 {
+            declarators = append(declarators, segment)
+        }
+    }
+    let anonymous = len(declarators) == 0
+    if len(declarators) == 1 {
+        let only = gwc_h_parse_segment(gen,
+            declarators[0].toks, true)
+        let has_ptr = false
+        for t in declarators[0].toks {
+            if gwc_h_pun(t, "*") || gwc_h_pun(t, "[") {
+                has_ptr = true
+            }
+        }
+        if only.name == "" && !has_ptr {
+            anonymous = true
+        }
+    }
+    let inner_cap = attrs[0]
+    if anonymous {
+        inner_cap = gwc_h_effective_cap(cap, attrs[0])
+    }
+    let inner_h = gwc_h_layout_fields(gen, inner_kind,
+        inner_fields, inner_cap, attrs[1], depth + 1)
+    if !inner_h.ok { return inner_h }
+    if anonymous {
+        let field_align = inner_h.align
+        if cap > 0 && cap < field_align {
+            field_align = cap
+        }
+        if field_align > place.align {
+            place.align = field_align
+        }
+        let offset = 0
+        if kind != "union" {
+            offset = gwc_h_align_up(
+                gwc_h_ceil_div(place.cursor, 8),
+                field_align)
+        }
+        if kind == "union" {
+            if inner_h.size * 8 > place.max_end {
+                place.max_end = inner_h.size * 8
+            }
+        } else {
+            place.cursor = (offset + inner_h.size) * 8
+            if place.cursor > place.max_end {
+                place.max_end = place.cursor
+            }
+        }
+        placed.members = 1
+        for info in inner_h.infos {
+            info.offset = info.offset + offset
+            let gw_name = info.gw_name
+            while gwc_h_contains(place.used, gw_name) {
+                gw_name = gw_name + "_"
+            }
+            place.used = append(place.used, gw_name)
+            info.gw_name = gw_name
+            placed.infos = append(placed.infos, info)
+        }
+        if inner_h.exact && inner_kind == "struct"
+            && offset % 8 == 0 {
+            let renamed = false
+            for info in placed.infos {
+                if info.gw_name
+                    != gwc_h_gw_ident(info.name) {
+                    renamed = true
+                }
+            }
+            if renamed {
+                placed.exact = false
+                placed.reason = "anonymous member field"
+                    + " name collision"
+            } else {
+                placed.parts = inner_h.parts
+            }
+        } else {
+            placed.exact = false
+            if inner_kind == "union" {
+                placed.reason = "anonymous union member"
+            } else if inner_h.reason != "" {
+                placed.reason = inner_h.reason
+            } else {
+                placed.reason = "nested struct/union member"
+            }
+        }
+        return placed
+    }
+    // Named nested field(s): struct Inner { ... } inner;
+    for segment in declarators {
+        let seg = gwc_h_parse_segment(gen, segment.toks,
+            true)
+        if seg.name == "" { continue }
+        placed.members += 1
+        let nested_name = ""
+        if tag != "" {
+            let record = gwc_h_record_by_c(gen, inner_kind,
+                tag)
+            if len(record) > 0 {
+                nested_name = record[0].gw_name
+            } else {
+                nested_name = gwc_h_gw_ident(tag)
+            }
+        }
+        let size = inner_h.size
+        let align = inner_h.align
+        let field_kind = inner_kind
+        if seg.stars >= 1 {
+            size = 8
+            align = 8
+            field_kind = "ptr"
+        } else if seg.is_array {
+            size = inner_h.size
+            for count in seg.array_counts {
+                if len(count.toks) == 0 {
+                    size = 0 - 1
+                    break
+                }
+                let evaluated = gwc_h_eval_int_expr(
+                    count.toks, gen, true)
+                if len(evaluated) > 0 && size >= 0
+                    && evaluated[0] >= 0 {
+                    size = size * evaluated[0]
                 } else {
-                    gen.items = append(gen.items,
-                        "// skipped: enum value not a"
-                        + " constant expression: "
-                        + gwc_h_snippet(part.toks))
-                    known_h = false
+                    size = 0 - 1
+                    break
+                }
+            }
+            if size < 0 {
+                return gwc_h_layout_error("field "
+                    + seg.name
+                    + " (array size not a constant"
+                    + " expression)")
+            }
+            field_kind = "array"
+        }
+        let field_align = align
+        if cap > 0 && cap < field_align {
+            field_align = cap
+        }
+        if field_align > place.align {
+            place.align = field_align
+        }
+        let offset = 0
+        if kind != "union" {
+            offset = gwc_h_align_up(
+                gwc_h_ceil_div(place.cursor, 8),
+                field_align)
+        }
+        if kind == "union" {
+            if size * 8 > place.max_end {
+                place.max_end = size * 8
+            }
+        } else {
+            place.cursor = (offset + size) * 8
+            if place.cursor > place.max_end {
+                place.max_end = place.cursor
+            }
+        }
+        let gw_name = gwc_h_unique_field_name(place,
+            seg.name)
+        if placed.exact {
+            if field_kind == "ptr" && offset % 8 == 0 {
+                placed.parts = append(placed.parts,
+                    gw_name + ": ptr")
+            } else if field_kind == "struct"
+                && inner_h.exact && offset % 8 == 0
+                && nested_name != "" {
+                placed.parts = append(placed.parts,
+                    gw_name + ": " + nested_name)
+            } else {
+                placed.exact = false
+                if field_kind == "union" {
+                    placed.reason = "field " + seg.name
+                        + " (union " + nested_name
+                        + " by value)"
+                } else if field_kind == "array" {
+                    placed.reason = "field " + seg.name
+                        + " (array by value)"
+                } else {
+                    placed.reason = "field " + seg.name
+                        + " (struct " + nested_name
+                        + " has no exact gw layout)"
                 }
             }
         }
+        placed.infos = append(placed.infos, GwcHField{
+            name: seg.name, gw_name: gw_name,
+            offset: offset, size: size, kind: field_kind,
+            sign: "", bit_off: 0 - 1, bit_width: 0,
+            nested: nested_name})
     }
+    return placed
+}
+
+// Enum body: constants become consts; the returned Res
+// carries the LP64 (size, sign), size -1 when a value is
+// not a constant expression.
+fn gwc_h_handle_enum_body(gen: GwcHGen,
+body: [GwcHTok]) -> GwcHRes {
+    let next = 0
+    let known_h = true
+    let min_value = 0
+    let max_value = 0
+    let seen = false
+    for part_in in gwc_h_split_commas(body) {
+        let part: [GwcHTok] = []
+        for t in part_in.toks {
+            if t.kind != "attr" && t.kind != "asm" {
+                part = append(part, t)
+            }
+        }
+        if len(part) == 0 { continue }
+        if part[0].kind != "id" {
+            known_h = false
+            continue
+        }
+        let name = part[0].text
+        let value: [int] = []
+        if len(part) >= 2 && gwc_h_pun(part[1], "=") {
+            value = gwc_h_eval_int_expr(
+                gwc_h_slice_toks(part, 2, len(part)),
+                gen, true)
+        } else if len(part) == 1 && known_h {
+            value = [next]
+        }
+        if len(value) > 0 {
+            gwc_h_add_const(gen, name,
+                gwc_h_int_literal(value[0]), true,
+                value[0])
+            next = gwc_h_wrap_add(value[0], 1)
+            known_h = true
+            if seen {
+                if value[0] < min_value {
+                    min_value = value[0]
+                }
+                if value[0] > max_value {
+                    max_value = value[0]
+                }
+            } else {
+                min_value = value[0]
+                max_value = value[0]
+                seen = true
+            }
+        } else {
+            gwc_h_add_item(gen,
+                "// skipped: enum value not a constant"
+                + " expression: " + gwc_h_snippet(part),
+                gen.cur_origin)
+            known_h = false
+        }
+    }
+    let found = gwc_h_res("int")
+    if !seen || !known_h {
+        found.size = 0 - 1
+        return found
+    }
+    if min_value >= 0 - 2147483648
+        && max_value <= 2147483647 {
+        found.size = 4
+        found.sign = "s"
+    } else if min_value >= 0 && max_value <= 4294967295 {
+        found.size = 4
+        found.sign = "u"
+    } else if min_value >= 0 {
+        found.size = 8
+        found.sign = "u"
+    } else {
+        found.size = 8
+        found.sign = "s"
+    }
+    found.align = found.size
+    return found
 }
 
 // Register `typedef <base> A, *B, C[N];` aliases.
@@ -2198,38 +4804,36 @@ fn gwc_h_register_typedef_aliases(gen: GwcHGen,
 after: [GwcHTok], base_h: GwcHRes) -> void {
     if len(after) == 0 { return }
     for segment in gwc_h_split_commas(after) {
-        if len(segment.toks) > 0 {
-            let seg = gwc_h_parse_segment(gen, segment.toks,
-                true)
-            if !seg.has_func {
-                if seg.name == "" {
-                    let j = len(segment.toks) - 1
-                    while j >= 0 && seg.name == "" {
-                        if segment.toks[j].kind == "id" {
-                            seg.name = segment.toks[j].text
-                        }
-                        j -= 1
+        if len(segment.toks) == 0 { continue }
+        let seg = gwc_h_parse_segment(gen, segment.toks,
+            true)
+        if !seg.has_func {
+            if seg.name == "" {
+                let j = len(segment.toks) - 1
+                while j >= 0 && seg.name == "" {
+                    if segment.toks[j].kind == "id" {
+                        seg.name = segment.toks[j].text
                     }
+                    j -= 1
                 }
-                seg.base = base_h
-                let resolved = gwc_h_apply_declarator(gen,
-                    seg, "typedef")
-                if seg.name != "" {
-                    gwc_h_alias_set_first(gen, seg.name,
-                        resolved)
-                    if seg.stars == 0 && !seg.is_array
-                        && (starts_with(base_h.code,
-                                "pending:")
-                            || starts_with(base_h.code,
-                                "record:")
-                            || starts_with(base_h.code,
-                                "opaque:")
-                            || starts_with(base_h.code,
-                                "union:")
-                            || base_h.code == "int") {
-                        gwc_h_tag_set_first(gen, seg.name,
-                            base_h.code)
-                    }
+            }
+            seg.base = gwc_h_clone_res(base_h)
+            let resolved = gwc_h_apply_declarator(gen, seg,
+                "typedef")
+            if seg.name != "" {
+                gwc_h_alias_set_first(gen, seg.name,
+                    resolved)
+                if seg.stars == 0 && !seg.is_array
+                    && (starts_with(base_h.code, "pending:")
+                        || starts_with(base_h.code,
+                            "record:")
+                        || starts_with(base_h.code,
+                            "opaque:")
+                        || starts_with(base_h.code,
+                            "union:")
+                        || base_h.code == "int") {
+                    gwc_h_tag_set_first(gen, seg.name,
+                        base_h.code)
                 }
             }
         }
@@ -2237,92 +4841,140 @@ after: [GwcHTok], base_h: GwcHRes) -> void {
 }
 
 // Register a struct/enum/union definition or forward
-// declaration. toks starts at the keyword; typedef says an
-// alias follows the body. Returns declarator tokens after
-// the body for the caller to report.
+// declaration. Returns declarator tokens after the body.
 fn gwc_h_handle_tag_decl(gen: GwcHGen, toks: [GwcHTok],
-typedef: bool) -> [GwcHTok] {
+typedef: bool, decl_packed: int, decl_aligned: int,
+decl_vector: bool) -> [GwcHTok] {
     let empty_h: [GwcHTok] = []
     let kind = toks[0].text
     let i = 1
+    let head_packed = decl_packed
+    let head_aligned = decl_aligned
+    while i < len(toks) && toks[i].kind == "attr" {
+        let attrs = gwc_h_parse_attrs(
+            gwc_h_slice_toks(toks, i, i + 1))
+        head_packed = gwc_h_effective_cap(head_packed,
+            attrs[0])
+        if attrs[1] > head_aligned {
+            head_aligned = attrs[1]
+        }
+        i += 1
+    }
     let tag = ""
     if i < len(toks) && toks[i].kind == "id" {
         tag = toks[i].text
         i += 1
+    }
+    while i < len(toks) && toks[i].kind == "attr" {
+        let attrs = gwc_h_parse_attrs(
+            gwc_h_slice_toks(toks, i, i + 1))
+        head_packed = gwc_h_effective_cap(head_packed,
+            attrs[0])
+        if attrs[1] > head_aligned {
+            head_aligned = attrs[1]
+        }
+        i += 1
+    }
+    // Fixed underlying type: enum E : unsigned long { }
+    let underlying = gwc_h_res("int")
+    let has_underlying = false
+    if kind == "enum" && i < len(toks)
+        && gwc_h_pun(toks[i], ":") {
+        let words: [str] = []
+        i += 1
+        while i < len(toks) && toks[i].kind == "id" {
+            words = append(words, toks[i].text)
+            i += 1
+        }
+        let base_h = gwc_h_resolve_base(gen, words)
+        if base_h.size > 0 {
+            underlying = base_h
+            has_underlying = true
+        }
     }
     if i < len(toks) && gwc_h_pun(toks[i], "{") {
         let end = gwc_h_skip_balanced(toks, i, "{", "}")
         let body = gwc_h_slice_toks(toks, i + 1, end - 1)
         let after = gwc_h_slice_toks(toks, end, len(toks))
         if kind == "enum" {
+            let info = gwc_h_handle_enum_body(gen, body)
+            if has_underlying {
+                info.size = underlying.size
+                info.align = underlying.size
+                info.sign = underlying.sign
+            }
             if tag != "" {
                 gwc_h_tag_set_first(gen, tag, "int")
-            }
-            gwc_h_handle_enum_body(gen, body)
-            if typedef {
-                gwc_h_register_typedef_aliases(gen, after,
-                    gwc_h_res("int"))
-            }
-        } else if kind == "struct" {
-            let fields: [GwcHDecl] = []
-            let cur: [GwcHTok] = []
-            for t in body {
-                if gwc_h_pun(t, ";") {
-                    fields = append(fields, GwcHDecl{
-                        toks: cur, definition: false})
-                    cur = []
-                } else {
-                    cur = append(cur, t)
+                if info.size > 0 {
+                    gwc_h_enum_set(gen, tag, info.size,
+                        info.sign)
                 }
             }
-            fields = append(fields, GwcHDecl{toks: cur,
-                definition: false})
+            if typedef {
+                let base_h = gwc_h_res("int")
+                if info.size > 0 {
+                    base_h.size = info.size
+                    base_h.align = info.size
+                    base_h.sign = info.sign
+                    if info.size == 8 {
+                        base_h.note = "narrow:enum " + tag
+                    }
+                }
+                gwc_h_register_typedef_aliases(gen, after,
+                    base_h)
+                if info.size > 0 {
+                    for segment in gwc_h_split_commas(
+                        after) {
+                        let seg = gwc_h_parse_segment(gen,
+                            segment.toks, true)
+                        if seg.stars == 0
+                            && !seg.is_array
+                            && seg.name != "" {
+                            gwc_h_enum_set(gen, seg.name,
+                                info.size, info.sign)
+                        }
+                    }
+                }
+            }
+        } else {
+            let fields = gwc_h_split_fields(body)
+            let after_attrs = gwc_h_parse_attrs(after)
+            let packed = gwc_h_effective_cap(head_packed,
+                after_attrs[0])
+            let aligned = head_aligned
+            if after_attrs[1] > aligned {
+                aligned = after_attrs[1]
+            }
+            gwc_h_scan_nested_records(gen, fields,
+                gen.cur_pack, 0)
             if typedef {
                 let first_alias = ""
                 for segment in gwc_h_split_commas(after) {
                     if first_alias == "" {
                         let seg = gwc_h_parse_segment(gen,
                             segment.toks, true)
-                        if seg.stars == 0 && !seg.is_array
+                        if seg.stars == 0
+                            && !seg.is_array
                             && seg.name != "" {
                             first_alias = seg.name
                         }
                     }
                 }
-                gwc_h_register_record(gen, tag,
-                    first_alias, fields)
+                let gw_name = gwc_h_register_record(gen,
+                    kind, tag, first_alias, fields,
+                    gen.cur_pack, packed, aligned)
                 let base_h = gwc_h_res("ptr")
-                if first_alias != "" {
-                    let found = gwc_h_tag_get(gen,
-                        first_alias)
-                    if len(found) > 0 {
-                        base_h = gwc_h_res(found[0])
-                    }
-                } else if tag != "" {
-                    let found = gwc_h_tag_get(gen, tag)
-                    if len(found) > 0 {
-                        base_h = gwc_h_res(found[0])
-                    }
+                if gw_name != "" && kind == "union" {
+                    base_h = gwc_h_res("union:" + gw_name)
+                } else if gw_name != "" {
+                    base_h = gwc_h_res("pending:"
+                        + gw_name)
                 }
                 gwc_h_register_typedef_aliases(gen, after,
                     base_h)
             } else {
-                gwc_h_register_record(gen, tag, "", fields)
-            }
-        } else {
-            // Union: opaque by value, pointer is ptr.
-            if tag != "" {
-                gwc_h_tag_set_first(gen, tag,
-                    "union:" + tag)
-            }
-            if typedef {
-                let base_h = gwc_h_bad(
-                    "anonymous union by value")
-                if tag != "" {
-                    base_h = gwc_h_res("union:" + tag)
-                }
-                gwc_h_register_typedef_aliases(gen, after,
-                    base_h)
+                gwc_h_register_record(gen, kind, tag, "",
+                    fields, gen.cur_pack, packed, aligned)
             }
         }
         if typedef { return empty_h }
@@ -2332,8 +4984,13 @@ typedef: bool) -> [GwcHTok] {
     if tag != "" {
         if kind == "enum" {
             gwc_h_tag_set_first(gen, tag, "int")
+            if has_underlying {
+                gwc_h_enum_set(gen, tag, underlying.size,
+                    underlying.sign)
+            }
         } else if kind == "union" {
-            gwc_h_tag_set_first(gen, tag, "union:" + tag)
+            gwc_h_tag_set_first(gen, tag,
+                "union:" + gwc_h_gw_ident(tag))
         } else {
             gwc_h_tag_set_first(gen, tag, "opaque:" + tag)
         }
@@ -2342,9 +4999,20 @@ typedef: bool) -> [GwcHTok] {
     if typedef {
         let base_h = gwc_h_bad("anonymous type by value")
         if tag != "" && kind == "enum" {
-            base_h = gwc_h_res("int")
+            let info = gwc_h_enum_get(gen, tag)
+            if len(info) > 0 {
+                base_h = info[0]
+            } else {
+                base_h = gwc_h_res("int")
+            }
         } else if tag != "" && kind == "union" {
-            base_h = gwc_h_res("union:" + tag)
+            let found = gwc_h_tag_get(gen, tag)
+            if len(found) > 0 {
+                base_h = gwc_h_res(found[0])
+            } else {
+                base_h = gwc_h_res("union:"
+                    + gwc_h_gw_ident(tag))
+            }
         } else if tag != "" {
             let found = gwc_h_tag_get(gen, tag)
             if len(found) > 0 {
@@ -2364,10 +5032,20 @@ toks_in: [GwcHTok]) -> void {
     let toks = gwc_h_strip_linkage(toks_in)
     let rest = gwc_h_slice_toks(toks, 1, len(toks))
     if len(rest) == 0 { return }
+    let at = 0
+    while at < len(rest) && rest[at].kind == "attr" {
+        at += 1
+    }
+    let decl_attrs = gwc_h_parse_attrs(
+        gwc_h_slice_toks(rest, 0, at))
+    rest = gwc_h_slice_toks(rest, at, len(rest))
+    if len(rest) == 0 { return }
     if gwc_h_word_in("struct enum union", rest[0].text) {
         if len(gwc_h_body_span(rest)) > 0
             || (len(rest) >= 3 && rest[1].kind == "id") {
-            gwc_h_handle_tag_decl(gen, rest, true)
+            gwc_h_handle_tag_decl(gen, rest, true,
+                decl_attrs[0], decl_attrs[1],
+                decl_attrs[2] != 0)
             return
         }
     }
@@ -2386,7 +5064,7 @@ toks_in: [GwcHTok]) -> void {
             let seg = gwc_h_parse_segment(gen,
                 segments[n].toks, true)
             if !seg.has_func {
-                seg.base = first_h.base
+                seg.base = gwc_h_clone_res(first_h.base)
                 seg.is_const = first_h.is_const
                 if seg.name == "" {
                     let j = len(segments[n].toks) - 1
@@ -2423,7 +5101,6 @@ decl: GwcHDecl) -> void {
             is_inline = true
         }
     }
-    // Declarator: first_h identifier directly before '('.
     let name_at = 0 - 1
     let i = 0
     while i + 1 < len(toks) && name_at < 0 {
@@ -2446,6 +5123,15 @@ decl: GwcHDecl) -> void {
     }
     let name = toks[name_at].text
     let head_h = gwc_h_slice_toks(toks, 0, name_at + 1)
+    // An __asm__ label renames the symbol.
+    for t in toks {
+        if t.kind == "asm" && t.text != name {
+            gwc_h_skipped(gen,
+                "asm label renames symbol to " + t.text,
+                head_h)
+            return
+        }
+    }
     if decl.definition {
         gwc_h_skipped(gen,
             "function definition not wrapped", head_h)
@@ -2457,14 +5143,11 @@ decl: GwcHDecl) -> void {
             head_h)
         return
     }
-    // `type (*name(...))(...)`: returns a function pointer.
     if name_at >= 2 && gwc_h_pun(toks[name_at - 1], "*")
         && gwc_h_pun(toks[name_at - 2], "(") {
         gwc_h_skipped(gen, "complex declarator", toks)
         return
     }
-    // Drop export/calling macros from the return type when
-    // a real type remains beside them.
     let raw_ret = gwc_h_slice_toks(toks, 0, name_at)
     let kept: [GwcHTok] = []
     for t in raw_ret {
@@ -2510,7 +5193,6 @@ decl: GwcHDecl) -> void {
             head_h)
         return
     }
-    // Name rules: the extern symbol cannot be renamed.
     if gwc_h_contains(gen.extern_names, name) {
         return
     }
@@ -2531,9 +5213,14 @@ decl: GwcHDecl) -> void {
             + substr(ret_code, 4, len(ret_code)), head_h)
         return
     }
-    if starts_with(ret_code, "fn(") || ret_code == "array" {
-        gwc_h_skipped(gen,
-            "return type: function/array by value", head_h)
+    if starts_with(ret_code, "fn(") {
+        gwc_h_skipped(gen, "return type: function pointer"
+            + " (FFI has no fn return)", head_h)
+        return
+    }
+    if ret_code == "array" {
+        gwc_h_skipped(gen, "return type: array by value",
+            head_h)
         return
     }
     let param_texts: [str] = []
@@ -2610,17 +5297,18 @@ decl: GwcHDecl) -> void {
         let c_type_h = substr(ret.note, colon + 1,
             len(ret.note))
         if kind == "narrow" {
-            gen.items = append(gen.items,
+            gwc_h_add_item(gen,
                 "// note: C return type " + c_type_h
-                + " narrowed to gw int")
+                + " narrowed to gw int", gen.cur_origin)
         } else {
-            gen.items = append(gen.items,
+            gwc_h_add_item(gen,
                 "// note: C return type " + c_type_h
-                + " read as signed gw int")
+                + " read as signed gw int",
+                gen.cur_origin)
         }
     }
     let lib = ""
-    if gen.lib != "" {
+    if gen.lib != "" && decl.lib_ok {
         lib = "\"" + gen.lib + "\" "
     }
     let ret_text = ""
@@ -2632,17 +5320,40 @@ decl: GwcHDecl) -> void {
         ret_text = " -> " + gw_ty
     }
     gen.extern_names = append(gen.extern_names, name)
-    gen.items = append(gen.items, "extern " + lib + "fn "
-        + name + "(" + join(param_texts, ", ") + ")"
-        + ret_text)
+    gwc_h_add_item(gen, "extern " + lib + "fn " + name
+        + "(" + join(param_texts, ", ") + ")" + ret_text,
+        gen.cur_origin)
+}
+
+fn gwc_h_all_attr(toks: [GwcHTok]) -> bool {
+    for t in toks {
+        if t.kind != "attr" { return false }
+    }
+    return len(toks) > 0
 }
 
 fn gwc_h_handle_decl(gen: GwcHGen, decl: GwcHDecl,
 phase_types: bool) -> void {
+    gen.cur_origin = decl.origin
+    gen.cur_lib_ok = decl.lib_ok
+    gen.cur_pack = decl.pack
+    if decl.marker != "" {
+        if !phase_types {
+            gwc_h_add_item(gen, decl.marker, decl.origin)
+        }
+        return
+    }
     let toks = gwc_h_strip_linkage(decl.toks)
     if len(toks) == 0 { return }
+    let at = 0
+    while at < len(toks) && toks[at].kind == "attr" {
+        at += 1
+    }
+    let decl_attrs = gwc_h_parse_attrs(
+        gwc_h_slice_toks(toks, 0, at))
+    toks = gwc_h_slice_toks(toks, at, len(toks))
+    if len(toks) == 0 { return }
     let first_h = toks[0].text
-    // Single macro token (e.g. __BEGIN_DECLS): silent.
     if len(toks) == 1 && toks[0].kind == "id" { return }
     if first_h == "_Static_assert"
         || first_h == "static_assert" {
@@ -2654,26 +5365,43 @@ phase_types: bool) -> void {
         }
         return
     }
+    // `struct S f(void);` / `union U *f(void);` are
+    // function declarations, not tag declarations.
+    let tag_at = 2
+    while tag_at < len(toks) && gwc_h_pun(toks[tag_at],
+        "*") {
+        tag_at += 1
+    }
+    let tag_function = len(toks) > 2
+        && toks[1].kind == "id" && tag_at + 1 < len(toks)
+        && toks[tag_at].kind == "id"
+        && gwc_h_pun(toks[tag_at + 1], "(")
     if gwc_h_word_in("struct enum union", first_h)
+        && !tag_function
         && (len(gwc_h_body_span(toks)) > 0
             || len(toks) == 2
             || (len(toks) > 2 && toks[1].kind == "id"
                 && !gwc_h_pun(toks[2], "("))) {
         if phase_types {
             let after = gwc_h_handle_tag_decl(gen, toks,
-                false)
-            for segment in gwc_h_split_commas(after) {
-                if len(segment.toks) > 0 {
+                false, decl_attrs[0], decl_attrs[1],
+                decl_attrs[2] != 0)
+            if len(after) > 0 {
+                for segment in gwc_h_split_commas(after) {
+                    if len(segment.toks) == 0
+                        || gwc_h_all_attr(segment.toks) {
+                        continue
+                    }
                     let seg = gwc_h_parse_segment(gen,
                         segment.toks, true)
                     let name = seg.name
                     if name == "" {
                         name = gwc_h_snippet(segment.toks)
                     }
-                    gen.items = append(gen.items,
+                    gwc_h_add_item(gen,
                         "// skipped: variable not wrapped"
                         + " (no extern variable form): "
-                        + name)
+                        + name, gen.cur_origin)
                 }
             }
         }
@@ -2694,12 +5422,11 @@ phase_types: bool) -> void {
         gwc_h_handle_function(gen, decl)
         return
     }
-    // Variable declaration(s).
     let segments = gwc_h_split_commas(toks)
     let n = 0
     while n < len(segments) {
         let segment = segments[n].toks
-        if len(segment) > 0 {
+        if len(segment) > 0 && !gwc_h_all_attr(segment) {
             let seg = gwc_h_parse_segment(gen, segment,
                 n > 0)
             let name = seg.name
@@ -2715,9 +5442,10 @@ phase_types: bool) -> void {
                     name = gwc_h_snippet(segment)
                 }
             }
-            gen.items = append(gen.items,
+            gwc_h_add_item(gen,
                 "// skipped: variable not wrapped"
-                + " (no extern variable form): " + name)
+                + " (no extern variable form): " + name,
+                gen.cur_origin)
         }
         n += 1
     }
@@ -2725,9 +5453,10 @@ phase_types: bool) -> void {
 
 // One #define value: register a constant when it is a
 // literal / constant expression. Returns false when the
-// value may become evaluable later (enum constants).
+// value may become evaluable later.
 fn gwc_h_handle_define(gen: GwcHGen, name: str,
-value: [GwcHTok], last_pass: bool) -> bool {
+value: [GwcHTok], last_pass: bool,
+origin: str) -> bool {
     if len(value) == 0 { return true }
     if gwc_h_contains(gen.const_names, name) {
         return true
@@ -2743,9 +5472,9 @@ value: [GwcHTok], last_pass: bool) -> bool {
         if literal != "" {
             gwc_h_add_const(gen, name, literal, false, 0)
         } else {
-            gen.items = append(gen.items,
+            gwc_h_add_item(gen,
                 "// skipped: string constant uses escapes"
-                + " gw strings lack: " + name)
+                + " gw strings lack: " + name, origin)
         }
         return true
     }
@@ -2764,14 +5493,13 @@ value: [GwcHTok], last_pass: bool) -> bool {
             if neg { literal = "-" + literal }
             gwc_h_add_const(gen, name, literal, false, 0)
         } else {
-            gen.items = append(gen.items,
+            gwc_h_add_item(gen,
                 "// skipped: float constant outside the"
-                + " subset: " + name)
+                + " subset: " + name, origin)
         }
         return true
     }
-    let evaluated = gwc_h_eval_int_expr(value,
-        gen.const_vals)
+    let evaluated = gwc_h_eval_int_expr(value, gen, true)
     if len(evaluated) > 0 {
         gwc_h_add_const(gen, name,
             gwc_h_int_literal(evaluated[0]), true,
@@ -2779,123 +5507,121 @@ value: [GwcHTok], last_pass: bool) -> bool {
         return true
     }
     if !last_pass { return false }
-    // Only report values that look like attempted
-    // constants; type/API macros stay silent.
     let first_h = value[0]
     let looks_const = first_h.kind == "num"
         || first_h.kind == "chr"
         || (first_h.kind == "pun"
             && gwc_h_word_in("( - ~ +", first_h.text))
         || (first_h.kind == "id"
-            && map_has(gen.const_vals, first_h.text))
+            && (map_has(gen.const_vals, first_h.text)
+                || gwc_h_word_in("sizeof _Alignof alignof"
+                    + " __alignof__", first_h.text)))
     if looks_const {
-        gen.items = append(gen.items,
+        gwc_h_add_item(gen,
             "// skipped: constant expression outside the"
-            + " subset: " + name)
+            + " subset: " + name, origin)
     }
     return true
 }
 
+fn gwc_h_remove_const(gen: GwcHGen, name: str) -> void {
+    if !gwc_h_contains(gen.const_names, name) { return }
+    let kept_names: [str] = []
+    let kept_lits: [str] = []
+    let i = 0
+    while i < len(gen.const_names) {
+        if gen.const_names[i] != name {
+            kept_names = append(kept_names,
+                gen.const_names[i])
+            kept_lits = append(kept_lits,
+                gen.const_lits[i])
+        }
+        i += 1
+    }
+    gen.const_names = kept_names
+    gen.const_lits = kept_lits
+    if map_has(gen.const_vals, name) {
+        map_del(gen.const_vals, name)
+    }
+}
+
 // Generate the `.gw` wrapper text for a C header source.
 fn gwc_h_generate(source: str, source_name: str,
-lib: str) -> str {
-    let pre = gwc_h_preprocess(source)
-    let toks = gwc_h_clean_tokens(gwc_h_tokenize(pre.body))
-    let decls = gwc_h_split_decls(toks)
-    let alias_names: [str] = []
-    let alias_res: [GwcHRes] = []
-    let tag_names: [str] = []
-    let tag_codes: [str] = []
-    let records: [GwcHRec] = []
-    let record_names: [str] = []
-    let const_names: [str] = []
-    let const_lits: [str] = []
-    let const_vals: {str: int} = {}
-    let items: [str] = []
-    let extern_names: [str] = []
-    let gen = GwcHGen{alias_names: alias_names,
-        alias_res: alias_res, tag_names: tag_names,
-        tag_codes: tag_codes, records: records,
-        record_names: record_names,
-        const_names: const_names, const_lits: const_lits,
-        const_vals: const_vals, items: items,
-        extern_names: extern_names, lib: lib}
-    // Pass 1: #define constants that evaluate on their
-    // own, in order, honouring #undef.
+source_path: str, lib: str, include_dirs: [str],
+def_names: [str], def_values: [str], def_undef: [bool],
+system_includes: bool, no_includes: bool) -> str {
+    let flat = gwc_h_flatten(source, source_path,
+        include_dirs, def_names, def_values, def_undef,
+        system_includes, no_includes)
+    let gen = gwc_h_new_gen(lib)
+    // Pass 1: #define constants, latest definition wins.
     let pending_names: [str] = []
     let pending_values: [GwcHDecl] = []
+    let pending_origins: [str] = []
     let d = 0
-    while d < len(pre.kinds) {
-        if pre.kinds[d] == "define" {
-            if !gwc_h_handle_define(gen, pre.names[d],
-                pre.values[d].toks, false) {
-                pending_names = append(pending_names,
-                    pre.names[d])
-                pending_values = append(pending_values,
-                    pre.values[d])
-            }
-        } else {
-            let kept_names: [str] = []
-            let kept_values: [GwcHDecl] = []
-            let i = 0
-            while i < len(pending_names) {
-                if pending_names[i] != pre.names[d] {
-                    kept_names = append(kept_names,
-                        pending_names[i])
-                    kept_values = append(kept_values,
-                        pending_values[i])
-                }
-                i += 1
-            }
-            pending_names = kept_names
-            pending_values = kept_values
-            if gwc_h_contains(gen.const_names,
-                pre.names[d]) {
-                let kept_c: [str] = []
-                let kept_l: [str] = []
-                i = 0
-                while i < len(gen.const_names) {
-                    if gen.const_names[i] != pre.names[d] {
-                        kept_c = append(kept_c,
-                            gen.const_names[i])
-                        kept_l = append(kept_l,
-                            gen.const_lits[i])
-                    }
-                    i += 1
-                }
-                gen.const_names = kept_c
-                gen.const_lits = kept_l
-                if map_has(gen.const_vals, pre.names[d]) {
-                    map_del(gen.const_vals, pre.names[d])
-                }
-            }
-        }
-        d += 1
-    }
-    // Pass 2: typedefs, structs, enums.
-    for decl in decls {
-        gwc_h_handle_decl(gen, decl, true)
-    }
-    gwc_h_decide_records(gen)
-    // Pass 3: #defines that needed enum constants.
-    let scanning = true
-    while scanning {
-        let before = len(pending_names)
+    while d < len(flat.dir_kinds) {
         let kept_names: [str] = []
         let kept_values: [GwcHDecl] = []
+        let kept_origins: [str] = []
         let i = 0
         while i < len(pending_names) {
-            if !gwc_h_handle_define(gen, pending_names[i],
-                pending_values[i].toks, false) {
+            if pending_names[i] != flat.dir_names[d] {
                 kept_names = append(kept_names,
                     pending_names[i])
                 kept_values = append(kept_values,
                     pending_values[i])
+                kept_origins = append(kept_origins,
+                    pending_origins[i])
             }
             i += 1
         }
         pending_names = kept_names
         pending_values = kept_values
+        pending_origins = kept_origins
+        gwc_h_remove_const(gen, flat.dir_names[d])
+        if flat.dir_kinds[d] == "define" {
+            if !gwc_h_handle_define(gen, flat.dir_names[d],
+                flat.dir_values[d].toks, false,
+                flat.dir_origins[d]) {
+                pending_names = append(pending_names,
+                    flat.dir_names[d])
+                pending_values = append(pending_values,
+                    flat.dir_values[d])
+                pending_origins = append(pending_origins,
+                    flat.dir_origins[d])
+            }
+        }
+        d += 1
+    }
+    // Pass 2: typedefs, structs, unions, enums.
+    for decl in flat.decls {
+        gwc_h_handle_decl(gen, decl, true)
+    }
+    gwc_h_decide_records(gen)
+    // Pass 3: #defines that needed enum constants/sizes.
+    let scanning = true
+    while scanning {
+        let before = len(pending_names)
+        let kept_names: [str] = []
+        let kept_values: [GwcHDecl] = []
+        let kept_origins: [str] = []
+        let i = 0
+        while i < len(pending_names) {
+            if !gwc_h_handle_define(gen, pending_names[i],
+                pending_values[i].toks, false,
+                pending_origins[i]) {
+                kept_names = append(kept_names,
+                    pending_names[i])
+                kept_values = append(kept_values,
+                    pending_values[i])
+                kept_origins = append(kept_origins,
+                    pending_origins[i])
+            }
+            i += 1
+        }
+        pending_names = kept_names
+        pending_values = kept_values
+        pending_origins = kept_origins
         if len(pending_names) == before {
             scanning = false
         }
@@ -2903,23 +5629,32 @@ lib: str) -> str {
     let i = 0
     while i < len(pending_names) {
         gwc_h_handle_define(gen, pending_names[i],
-            pending_values[i].toks, true)
+            pending_values[i].toks, true,
+            pending_origins[i])
         i += 1
     }
     // Pass 4: prototypes, variables, and the rest.
-    for decl in decls {
+    for decl in flat.decls {
         gwc_h_handle_decl(gen, decl, false)
     }
     let out = "// Generated by `gw bindgen` from "
         + source_name + " -- do not edit by hand.\n"
-        + "// C header subset: prototypes, typedefs, enums,"
-        + " #define\n"
-        + "// constants, and exact-layout records become"
-        + " extern decls.\n"
-        + "// Anything outside the subset is a"
-        + " `// skipped:` comment.\n"
-        + "// #include is not followed: run this on a leaf"
-        + " header.\n"
+        + "// C header subset (LP64): prototypes, typedefs,"
+        + " enums,\n"
+        + "// #define constants, and exact-layout records"
+        + " become\n"
+        + "// extern decls; sized structs/unions get layout"
+        + " consts\n"
+        + "// and ptr accessors. Anything outside the subset"
+        + " is a\n"
+        + "// `// skipped:` comment. #include is followed"
+        + " (quoted:\n"
+        + "// including file dir then -I; angle: -I, plus"
+        + " system\n"
+        + "// dirs with --include-system); conditionals and"
+        + " macros\n"
+        + "// expand with LP64 Linux predefined macros"
+        + " (-D/-U adjust).\n"
         + "// ABI: gw int parameter = C long long, int"
         + " return = C int,\n"
         + "// float = C double, bool = C int, str = const"
@@ -2939,7 +5674,6 @@ lib: str) -> str {
         used = append(used, gw_name)
         if gen.const_lits[i]
             == "0 - 9223372036854775807 - 1" {
-            // i64 minimum has no gw const literal form.
             out = out + "// skipped: constant"
                 + " -9223372036854775808 has no gw const"
                 + " literal form: " + gw_name + "\n"
@@ -2949,29 +5683,357 @@ lib: str) -> str {
         }
         i += 1
     }
+    let taken_names: [str] = []
+    for name in used {
+        taken_names = append(taken_names, name)
+    }
+    for name in gen.extern_names {
+        taken_names = append(taken_names, name)
+    }
+    let taken = GwcHTaken{names: taken_names}
     for record in gen.records {
-        if record.state == "exact" {
-            out = out + "record " + record.gw_name
-                + " { " + record.field_text + " }\n"
-        } else {
-            out = out + "// skipped: record "
-                + record.gw_name + " (" + record.reason
-                + "); use ptr\n"
-        }
+        out = out + gwc_h_print_record(record, taken)
     }
     let seen_items: [str] = []
-    for item in gen.items {
-        // Conditional branches repeat declarations;
-        // identical skipped/note comments print once.
-        if starts_with(item, "//")
-            && gwc_h_contains(seen_items, item) {
-            seen_items = seen_items
-        } else {
-            if starts_with(item, "//") {
+    let current_origin = ""
+    i = 0
+    while i < len(gen.items) {
+        let item = gen.items[i]
+        let origin = gen.item_origins[i]
+        if origin != current_origin {
+            if origin == "" {
+                out = out + "// ---- back in " + source_name
+                    + " ----\n"
+            } else {
+                out = out + "// ---- from include \""
+                    + origin + "\" ----\n"
+            }
+            current_origin = origin
+        }
+        let dup = (starts_with(item, "// skipped:")
+            || starts_with(item, "// note:"))
+            && gwc_h_contains(seen_items, item)
+        if !dup {
+            if starts_with(item, "// skipped:")
+                || starts_with(item, "// note:") {
                 seen_items = append(seen_items, item)
             }
             out = out + item + "\n"
         }
+        i += 1
     }
     return out
+}
+
+// Print one record: exact declaration, or layout text +
+// consts + ptr accessors, or the opaque skipped comment.
+fn gwc_h_print_record(record: GwcHRec,
+taken: GwcHTaken) -> str {
+    if record.state == "opaque" {
+        return "// skipped: record " + record.gw_name
+            + " (" + record.reason + "); use ptr\n"
+    }
+    let layout = "// layout: " + record.gw_name
+        + " size=" + str(record.size) + " align="
+        + str(record.align) + " (LP64)"
+    if len(record.infos) > 0 {
+        let fields: [str] = []
+        for info in record.infos {
+            if info.bit_width > 0 {
+                fields = append(fields, info.gw_name + "@"
+                    + str(info.offset) + "+"
+                    + str(info.size) + "#"
+                    + str(info.bit_off) + ":"
+                    + str(info.bit_width))
+            } else {
+                fields = append(fields, info.gw_name + "@"
+                    + str(info.offset) + "+"
+                    + str(info.size))
+            }
+        }
+        layout = layout + "; " + join(fields, ", ")
+    }
+    let out = layout + "\n"
+    if record.state == "exact" {
+        out = out + "record " + record.gw_name + " { "
+            + record.field_text + " }\n"
+    }
+    let const_names: [str] = [record.gw_name + "_SIZE",
+        record.gw_name + "_ALIGN"]
+    let const_values: [int] = [record.size, record.align]
+    for info in record.infos {
+        const_names = append(const_names, record.gw_name
+            + "_" + info.gw_name + "_OFFSET")
+        const_values = append(const_values, info.offset)
+    }
+    let i = 0
+    while i < len(const_names) {
+        let name = const_names[i]
+        if gwc_h_contains(taken.names, name)
+            || gwc_h_is_builtin(name)
+            || gwc_h_is_keyword(name) {
+            out = out + "// skipped: layout const " + name
+                + " (name already used)\n"
+        } else {
+            taken.names = append(taken.names, name)
+            out = out + "const " + name + " = "
+                + str(const_values[i]) + "\n"
+        }
+        i += 1
+    }
+    if record.state == "exact" { return out }
+    for info in record.infos {
+        out = out + gwc_h_print_accessors(record, info,
+            taken)
+    }
+    out = out + "// skipped: record " + record.gw_name
+        + " (" + record.reason + "); use ptr + "
+        + record.gw_name + "_* accessors\n"
+    return out
+}
+
+fn gwc_h_emit_accessor(taken: GwcHTaken, name: str,
+text: str) -> str {
+    if gwc_h_contains(taken.names, name)
+        || gwc_h_is_builtin(name)
+        || gwc_h_is_keyword(name) {
+        return "// skipped: accessor " + name
+            + " (name already used)\n"
+    }
+    taken.names = append(taken.names, name)
+    return text + "\n"
+}
+
+fn gwc_h_print_accessors(record: GwcHRec,
+info: GwcHField, taken: GwcHTaken) -> str {
+    let base = record.gw_name + "_" + info.gw_name
+    let getter = base
+    let setter = record.gw_name + "_set_" + info.gw_name
+    let out = ""
+    if info.bit_width > 0 {
+        let pair = gwc_h_bitfield_accessors(record, info)
+        if len(pair) == 2 {
+            out = out + gwc_h_emit_accessor(taken, getter,
+                pair[0])
+            out = out + gwc_h_emit_accessor(taken, setter,
+                pair[1])
+        } else {
+            out = out + "// skipped: accessor " + getter
+                + " (bitfield wider than 63 bits"
+                + " unaligned)\n"
+        }
+        return out
+    }
+    if info.kind == "int" {
+        out = out + gwc_h_emit_accessor(taken, getter,
+            gwc_h_int_getter(getter, info))
+        out = out + gwc_h_emit_accessor(taken, setter,
+            gwc_h_int_setter(setter, info))
+    } else if info.kind == "bool" {
+        out = out + gwc_h_emit_accessor(taken, getter,
+            "fn " + getter + "(p: ptr) -> bool { return"
+            + " ptr_read_byte(p, " + str(info.offset)
+            + ") != 0 }")
+        out = out + gwc_h_emit_accessor(taken, setter,
+            "fn " + setter + "(p: ptr, v: bool) { let n"
+            + " = 0; if v { n = 1 }; ptr_write_byte(p, "
+            + str(info.offset) + ", n) }")
+    } else if info.kind == "double" {
+        out = out + gwc_h_emit_accessor(taken, getter,
+            "fn " + getter + "(p: ptr) -> float { return"
+            + " ptr_read_float(p, " + str(info.offset)
+            + ") }")
+        out = out + gwc_h_emit_accessor(taken, setter,
+            "fn " + setter + "(p: ptr, v: float) {"
+            + " ptr_write_float(p, " + str(info.offset)
+            + ", v) }")
+    } else if gwc_h_word_in("ptr str fn", info.kind) {
+        out = out + gwc_h_emit_accessor(taken, getter,
+            "fn " + getter + "(p: ptr) -> ptr { return"
+            + " ptr_read_ptr(p, " + str(info.offset)
+            + ") }")
+        out = out + gwc_h_emit_accessor(taken, setter,
+            "fn " + setter + "(p: ptr, v: ptr) {"
+            + " ptr_write_ptr(p, " + str(info.offset)
+            + ", v) }")
+    } else if gwc_h_word_in("record union array flex",
+        info.kind) {
+        if info.nested != "" {
+            out = out + "// " + base + "_ptr: nested "
+                + info.kind + " " + info.nested
+                + " at offset " + str(info.offset) + "\n"
+        }
+        let name = base + "_ptr"
+        out = out + gwc_h_emit_accessor(taken, name,
+            "fn " + name + "(p: ptr) -> ptr { return"
+            + " ptr_from_int(ptr_to_int(p) + "
+            + str(info.offset) + ") }")
+    } else if info.kind == "float" {
+        out = out + "// skipped: accessor " + getter
+            + " (C float (f32) field; no f32 ptr load)\n"
+    } else {
+        out = out + "// skipped: accessor " + getter
+            + " (field type has no ptr accessor)\n"
+    }
+    return out
+}
+
+// Little-endian unsigned composition of size bytes.
+fn gwc_h_byte_compose(offset: int, size: int) -> str {
+    let parts: [str] = []
+    let i = 0
+    while i < size {
+        if i == 0 {
+            parts = append(parts, "ptr_read_byte(p, "
+                + str(offset + i) + ")")
+        } else {
+            parts = append(parts, "ptr_read_byte(p, "
+                + str(offset + i) + ") * "
+                + str(gwc_h_wrap_shl(1, 8 * i)))
+        }
+        i += 1
+    }
+    return join(parts, " + ")
+}
+
+fn gwc_h_int_getter(name: str, info: GwcHField) -> str {
+    if info.size == 8 {
+        return "fn " + name + "(p: ptr) -> int { return"
+            + " ptr_read_int(p, " + str(info.offset)
+            + ") }"
+    }
+    let raw = gwc_h_byte_compose(info.offset, info.size)
+    if info.sign == "s" {
+        let threshold = gwc_h_wrap_shl(1,
+            info.size * 8 - 1)
+        let modulus = gwc_h_wrap_shl(1, info.size * 8)
+        return "fn " + name + "(p: ptr) -> int { let v = "
+            + raw + "; if v >= " + str(threshold)
+            + " { return v - " + str(modulus)
+            + " }; return v }"
+    }
+    return "fn " + name + "(p: ptr) -> int { return "
+        + raw + " }"
+}
+
+fn gwc_h_int_setter(name: str, info: GwcHField) -> str {
+    if info.size == 8 {
+        return "fn " + name + "(p: ptr, v: int) {"
+            + " ptr_write_int(p, " + str(info.offset)
+            + ", v) }"
+    }
+    let writes: [str] = []
+    let i = 0
+    while i < info.size {
+        if i == 0 {
+            writes = append(writes, "ptr_write_byte(p, "
+                + str(info.offset) + ", v & 255)")
+        } else {
+            writes = append(writes, "ptr_write_byte(p, "
+                + str(info.offset + i) + ", (v >> "
+                + str(8 * i) + ") & 255)")
+        }
+        i += 1
+    }
+    return "fn " + name + "(p: ptr, v: int) { "
+        + join(writes, "; ") + " }"
+}
+
+// Bitfield getter/setter, or [] when the span cannot be
+// composed in one int.
+fn gwc_h_bitfield_accessors(record: GwcHRec,
+info: GwcHField) -> [str] {
+    let empty_h: [str] = []
+    let getter = record.gw_name + "_" + info.gw_name
+    let setter = record.gw_name + "_set_" + info.gw_name
+    let width = info.bit_width
+    let shift = info.bit_off
+    let nbytes = (shift + width + 7) / 8
+    if nbytes > 8 || (width == 64 && shift != 0) {
+        return empty_h
+    }
+    let mask = 0 - 1
+    if width != 64 {
+        mask = gwc_h_wrap_shl(1, width) - 1
+    }
+    let raw_get = ""
+    if nbytes == 8 && shift == 0 {
+        raw_get = "ptr_read_int(p, " + str(info.offset)
+            + ")"
+    } else if nbytes == 8 {
+        raw_get = "(ptr_read_int(p, " + str(info.offset)
+            + ") >> " + str(shift) + ") & " + str(mask)
+    } else if shift == 0 {
+        raw_get = "("
+            + gwc_h_byte_compose(info.offset, nbytes)
+            + ") & " + str(mask)
+    } else {
+        raw_get = "(("
+            + gwc_h_byte_compose(info.offset, nbytes)
+            + ") >> " + str(shift) + ") & " + str(mask)
+    }
+    let get = ""
+    if info.sign == "s" && width < 64 {
+        let threshold = gwc_h_wrap_shl(1, width - 1)
+        let modulus = gwc_h_wrap_shl(1, width)
+        get = "fn " + getter + "(p: ptr) -> int { let v"
+            + " = " + raw_get + "; if v >= "
+            + str(threshold) + " { return v - "
+            + str(modulus) + " }; return v }"
+    } else {
+        get = "fn " + getter + "(p: ptr) -> int { return "
+            + raw_get + " }"
+    }
+    let set = ""
+    if nbytes == 8 {
+        let clear = "0"
+        if width != 64 {
+            clear = "ptr_read_int(p, " + str(info.offset)
+                + ") & ~(" + str(mask) + " << "
+                + str(shift) + ")"
+        }
+        let insert = "v & " + str(mask)
+        if shift != 0 {
+            insert = "(v & " + str(mask) + ") << "
+                + str(shift)
+        }
+        set = "fn " + setter + "(p: ptr, v: int) {"
+            + " ptr_write_int(p, " + str(info.offset)
+            + ", (" + clear + ") | (" + insert + ")) }"
+    } else {
+        let writes: [str] = []
+        let i = 0
+        while i < nbytes {
+            let byte_bit_start = i * 8
+            let lo = shift - byte_bit_start
+            if lo < 0 { lo = 0 }
+            let hi = shift + width - byte_bit_start
+            if hi > 8 { hi = 8 }
+            if hi > lo {
+                let byte_mask = (gwc_h_wrap_shl(1,
+                    hi - lo) - 1) << lo
+                let value_shift = byte_bit_start + lo
+                    - shift
+                let insert = "v & " + str(byte_mask)
+                if lo > 0 {
+                    insert = "(v << " + str(lo) + ") & "
+                        + str(byte_mask)
+                } else if value_shift > 0 {
+                    insert = "(v >> " + str(value_shift)
+                        + ") & " + str(byte_mask)
+                }
+                let keep = (0 - byte_mask - 1) & 255
+                writes = append(writes,
+                    "ptr_write_byte(p, "
+                    + str(info.offset + i)
+                    + ", (ptr_read_byte(p, "
+                    + str(info.offset + i) + ") & "
+                    + str(keep) + ") | (" + insert + "))")
+            }
+            i += 1
+        }
+        set = "fn " + setter + "(p: ptr, v: int) { "
+            + join(writes, "; ") + " }"
+    }
+    return [get, set]
 }
