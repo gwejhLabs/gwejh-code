@@ -445,6 +445,10 @@ fn gwc_cmd_check(argv: [str]) -> void {
     }
     let report = result[1]
     if trim(report) == "" { report = result[2] }
+    if trim(report) == "" {
+        report = "checker subprocess failed (exit "
+            + str(result[0]) + ")"
+    }
     if json {
         gwc_write_err(gwc_check_json_error(label, source,
             temp_path, report) + "\n")
