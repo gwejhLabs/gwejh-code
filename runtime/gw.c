@@ -1146,14 +1146,17 @@ typedef gc_arena_obj GcObject;
 gc_arena_obj *gc_objects;
 unsigned long gc_objects_len, gc_objects_cap;
 gc_int gc_bytes_since_collect;
-gc_int gc_threshold = 4 * 1024 * 1024;
+gc_int gc_threshold = 1 * 1024 * 1024;
 /* Auto pacing: after a collection the next one waits until the
  * program allocates as much again as the live heap holds (floor
- * 4 MiB), so a growing live set is not rescanned every 4 MiB.
- * The floor was 32 MiB, which let short-lived large results
- * (regex find_all rows, append growth buffers) pile up tens of
- * MiB of dead arena before the first collection; 4 MiB collects
- * those while they are still small. Collection cost is
+ * 1 MiB), so a growing live set is not rescanned every MiB.
+ * The floor was 32 MiB, then 4 MiB, which let short-lived large
+ * results (regex find_all rows, append growth buffers) pile up
+ * dead arena before the first collection and refault fresh
+ * pages instead of reusing the cached dead blocks; 1 MiB
+ * collects those while they are still small (regex find_all
+ * loop: minor faults 1642 -> 1115, peak RSS 7.4 -> 5.1 MiB,
+ * append/concat/map fault counts unchanged). Collection cost is
  * O(objects), though, so allocate() defers a byte-triggered
  * collection while the registry is huge (see there) instead of
  * rescanning 100k+ live small objects for a few MiB of garbage.
@@ -2012,7 +2015,28 @@ static void gc_scan_range(uintptr_t from, uintptr_t to, size_t **work,
         gc_mark_word(word, work, work_len, work_cap);
     }
 }
+static int gc_stack_base_ready;
+static void gc_resolve_stack_base(void) {
+    if (gc_stack_base_ready) return;
+    gc_stack_base_ready = 1;
+#if defined(__APPLE__)
+    /* Returns the top (highest address) of this thread's stack. */
+    void *stack_top = pthread_get_stackaddr_np(pthread_self());
+    if (stack_top) gc_stack_base = (uintptr_t)stack_top;
+#else
+    pthread_attr_t attr;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+        void *addr = NULL;
+        size_t size = 0;
+        if (pthread_attr_getstack(&attr, &addr, &size) == 0 && addr && size)
+            gc_stack_base = (uintptr_t)addr + size;
+        pthread_attr_destroy(&attr);
+    }
+#endif
+}
+
 GW_HOT static gc_int gc_collect_locked(void) {
+    gc_resolve_stack_base();
     gc_arena_sync();
     gc_bytes_since_collect = 0;
     if (gc_objects_len == 0) return 0;
@@ -2147,9 +2171,9 @@ GW_HOT static gc_int gc_collect_locked(void) {
     }
     gc_arena_publish();
     if (!gc_threshold_explicit)
-        gc_threshold = live_bytes > 4 * 1024 * 1024
+        gc_threshold = live_bytes > 1 * 1024 * 1024
                            ? live_bytes
-                           : 4 * 1024 * 1024;
+                           : 1 * 1024 * 1024;
     return freed;
 }
 gc_int gc_collect(void) {
@@ -4127,10 +4151,17 @@ void gc_init(int argc, char **argv) {
     gc_workers_publish();
     gc_main_tid = gw_plat_thread_id();
     gc_main_ready = 1;
-    /* Real stack top from the platform layer: scanning past
-     * the mapped stack (a guessed base above argc) faults
-     * depending on ASLR and environment size. */
-    gc_stack_base = gw_plat_stack_top((uintptr_t)&argc);
+    /* Real stack top from the platform layer: scanning past the mapped stack
+     * (a guessed base above argc) segfaults depending on ASLR and
+     * environment size. */
+    gc_stack_base = (uintptr_t)&argc;
+    /* The real stack top is resolved lazily on the first
+     * collection (gc_resolve_stack_base): the collector is its
+     * only reader, and musl pthread_getattr_np probes the stack
+     * extent page by page with failing mremap calls -- 33
+     * syscalls of startup tax every program paid even when
+     * nothing is ever collected. The &argc fallback above stays
+     * until then, exactly as on a platform with no extent API. */
     gc_argc = argc;
     gc_argv = argv;
     {
