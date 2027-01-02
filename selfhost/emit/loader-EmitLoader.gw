@@ -85,6 +85,33 @@ fn str_literal_has_nul(text: str) -> bool {
     return false
 }
 
+// A quoted literal ready for C source. The drivers compile
+// with -std=c99, where trigraphs are replaced before string
+// literals are read: "??/" in a program string would reach
+// the binary as a backslash (and "??=" as #). Escaping every
+// literal question mark as \? keeps the bytes exact; the
+// node text itself stays unescaped, so the AST text still
+// matches the Rust compiler.
+fn c_quoted(text: str) -> str {
+    if index_of(text, "?") < 0 { return text }
+    let data = bytes(text)
+    let out = ""
+    let chunk = 0
+    let i = 0
+    while i < len(data) {
+        if data[i] == 92 {
+            i += 2
+        } else if data[i] == 63 {
+            out += str(data[chunk:i]) + "\\?"
+            i += 1
+            chunk = i
+        } else {
+            i += 1
+        }
+    }
+    return out + str(data[chunk:len(data)])
+}
+
 // Link flags for emitted C: the emitter marks each non-libc/libm
 // extern library with a /* gw-link: NAME */ comment, and build
 // drivers turn those into -lNAME flags (always after -lm).

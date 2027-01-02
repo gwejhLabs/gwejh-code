@@ -1067,7 +1067,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
     // (out of memory, thread start, FFI callbacks,
     // equality depth).
     out = out + "static const char gw_file[] = " +
-        escape_str(ctx.entry_file) + ";\n" +
+        c_quoted(escape_str(ctx.entry_file)) + ";\n" +
         "static __attribute__((unused)) long long " +
         "gw_str_byte_len(const char *s);\n" +
         "static __attribute__((unused)) void " +

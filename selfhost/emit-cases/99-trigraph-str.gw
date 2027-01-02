@@ -1,0 +1,11 @@
+// C99 trigraph sequences inside string literals must reach
+// the binary byte-exact: the drivers compile with -std=c99,
+// where "??/" would otherwise become a backslash and "??="
+// a hash before string literals are read.
+fn main() {
+    print("a??/b ??= c??(d??) e??!f")
+    print(bytes("x??/y"))
+    let s = "none/??/?."
+    print(s)
+    print(format("fmt ??/ {}", 7))
+}

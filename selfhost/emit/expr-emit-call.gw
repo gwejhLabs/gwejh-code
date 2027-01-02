@@ -14,7 +14,7 @@ import "../parselib.gw"
 // leftmost-first and lazy semantics match native.
 
 fn format_seg_code(seg: str) -> str {
-    let quoted = "\"" + seg + "\""
+    let quoted = c_quoted("\"" + seg + "\"")
     if str_literal_has_nul(quoted) {
         return "gw_str_lit(" + quoted + ", " +
             str(literal_byte_len(quoted)) + "LL)"
@@ -252,7 +252,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
                 node_type(node.kids[0], ctx))
         }
         if node.kids[0].kind == "str" {
-            return "gw_bytes_lit(" + node_rest(node.kids[0]) + ", " +
+            return "gw_bytes_lit(" + c_quoted(node_rest(node.kids[0])) + ", " +
                 str(literal_byte_len(node_rest(node.kids[0]))) + "LL)"
         }
         // bytes(chr(n)): a C string cannot hold chr(0), so the
@@ -756,7 +756,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
                 node_type(node.kids[0], ctx))
         }
         if node.kids[0].kind == "str" {
-            return "gw_bytes_lit(" + node_rest(node.kids[0]) + ", " +
+            return "gw_bytes_lit(" + c_quoted(node_rest(node.kids[0])) + ", " +
                 str(literal_byte_len(node_rest(node.kids[0]))) + "LL)"
         }
         return "gw_bytes_from_str(" +
@@ -1020,7 +1020,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             emit_expr_want(node.kids[0], ctx, "bool") +
             "; const char *" + msg_tmp + " = " + msg +
             "; if (!" + tmp + ") { fputs(" +
-            escape_str(prefix + "assertion failed") +
+            c_quoted(escape_str(prefix + "assertion failed")) +
             ", stderr); if (gw_str_len(" + msg_tmp +
             ") > 0) { fputs(\": \", stderr); fwrite(" +
             msg_tmp + ", 1, (size_t)gw_str_len(" + msg_tmp +
@@ -1064,7 +1064,7 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
             "; const char *_gw_rs_" + right + " = " +
             str_expr_code_in(ty, right, true, ctx) +
             "; fputs(" +
-            escape_str(prefix + "assertion failed: ") +
+            c_quoted(escape_str(prefix + "assertion failed: ")) +
             ", stderr); fwrite(_gw_ls_" + left +
             ", 1, (size_t)gw_str_len(_gw_ls_" + left +
             "), stderr); fputs(\" != \", stderr); fwrite(" +

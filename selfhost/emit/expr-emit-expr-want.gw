@@ -290,10 +290,11 @@ fn emit_expr_want_inner(node: Node, ctx: EmitCtx,
             // Length-prefixed literal: the byte length is
             // registered beside the allocation, and the string
             // helpers consult it (see gw_str_lit).
-            return "gw_str_lit(" + node_rest(node) + ", " +
-                str(literal_byte_len(node_rest(node))) + "LL)"
+            return "gw_str_lit(" + c_quoted(node_rest(node)) +
+                ", " + str(literal_byte_len(node_rest(node))) +
+                "LL)"
         }
-        return node_rest(node)
+        return c_quoted(node_rest(node))
     }
     if node.kind == "template" {
         // Parts evaluate left to right into temporaries, then
