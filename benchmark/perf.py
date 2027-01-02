@@ -14,14 +14,22 @@ PATH plus Clang 16+; BLOOD_CC may point at it). PHP runs the CLI
 interpreter, its normal deployment shape.
 
 Usage: python3 benchmark/perf.py [--runs 7] [--only fib,map] [--timeout 20]
+       [--compile-runs 5]
 Needs: ./gw, ./gwc, or target/release/gw (or GW_BIN=/path/to/gw[c]),
 plus go, python3, node, rustc, php, blood on PATH for their columns.
 Missing tools are reported and skipped, never faked.
 
-Besides median whole-process time, the harness prints two more tables
-for the same built programs: executable size in KiB (a dash for the
-interpreted columns, whose script alone is not the runnable artifact)
-and peak RSS in MiB (median of 3 extra runs via GNU time).
+Besides median whole-process time, the harness prints three more
+tables for the same built programs: executable size in KiB (a dash
+for the interpreted columns, whose script alone is not the runnable
+artifact), peak RSS in MiB (median of 3 extra runs via GNU time), and
+compile time in ms (median of --compile-runs rebuilds of the same
+workload; the source gains a varying trailing comment per rebuild so
+content-keyed build caches miss, and the Gwejh builds also run with
+GW_NO_CACHE=1, so the number is a full check+emit+cc/link, while
+Go's standard-library build cache stays warm as in normal use.
+Interpreted columns get a dash: they have no compile step, and their
+startup is already inside the runtime table).
 The "startup" workload prints 1 and does nothing else, so its time is
 process startup plus one line of output. A program that exceeds
 --timeout seconds on a run is reported as DNF for that workload and
@@ -242,10 +250,36 @@ WORKLOADS['startup']["blood"] = 'namespace bench\npub fn main() needs { std.sys.
 LANGS = ["gw", "gw-release", "go", "py", "js", "rs", "php", "blood"]
 
 
-def build_all(workload, sources, tmp):
-    """Return ({lang: argv}, {lang: exe_size}) compiling where needed."""
-    cmds, sizes = {}, {}
+def build_all(workload, sources, tmp, compile_runs=5):
+    """Return ({lang: argv}, {lang: exe_size}, {lang: compile_ms}).
+
+    Compiled languages are rebuilt compile_runs times (varying trailing
+    comment, Gwejh cache disabled) and the median rebuild time is the
+    compile column; the last rebuild is the program that gets timed.
+    """
+    cmds, sizes, compile_ms = {}, {}, {}
     env = dict(os.environ, GOTOOLCHAIN="local", GOPROXY="off", GO111MODULE="off")
+    gw_env = dict(os.environ, GW_NO_CACHE="1")
+
+    def timed_build(name, src, ext, argv_for, build_env=None):
+        times, exe = [], None
+        for i in range(max(1, compile_runs)):
+            variant = tmp / f"{workload}-{name}-c{i}.{ext}"
+            variant.write_text(src + f"\n// bench compile {i}\n",
+                               encoding="utf-8")
+            exe = tmp / f"{workload}-{name}-c{i}"
+            t0 = time.perf_counter()
+            r = subprocess.run(argv_for(variant, exe), capture_output=True,
+                               text=True, env=build_env)
+            times.append((time.perf_counter() - t0) * 1000)
+            if r.returncode != 0:
+                print(f"skip {name}/{workload}: build failed\n{r.stderr}")
+                return None
+        cmds[name] = [str(exe)]
+        sizes[name] = exe.stat().st_size
+        compile_ms[name] = statistics.median(times)
+        return exe
+
     for lang, src in sources.items():
         ext = {"gw": "gw", "go": "go", "py": "py", "js": "js", "rs": "rs", "php": "php", "blood": "blood"}[lang]
         path = tmp / f"{workload}.{ext}"
@@ -255,32 +289,16 @@ def build_all(workload, sources, tmp):
                 print("skip gw: compiler not found (./gw, ./gwc, target/release/gw, or GW_BIN)")
                 continue
             for name, extra in (("gw", []), ("gw-release", ["--release"])):
-                exe = tmp / f"{workload}-{name}"
-                r = subprocess.run([str(GW), "build", str(path), "-o", str(exe), *extra],
-                                   capture_output=True, text=True)
-                if r.returncode == 0:
-                    cmds[name] = [str(exe)]
-                    sizes[name] = exe.stat().st_size
-                else:
-                    print(f"skip {name}/{workload}: build failed\n{r.stderr}")
+                timed_build(name, src, ext,
+                            lambda v, e, extra=extra: [str(GW), "build", str(v),
+                                                       "-o", str(e), *extra],
+                            gw_env)
         elif lang == "go" and shutil.which("go"):
-            exe = tmp / f"{workload}-go"
-            r = subprocess.run(["go", "build", "-o", str(exe), str(path)],
-                               capture_output=True, text=True, env=env)
-            if r.returncode == 0:
-                cmds["go"] = [str(exe)]
-                sizes["go"] = exe.stat().st_size
-            else:
-                print(f"skip go/{workload}: build failed\n{r.stderr}")
+            timed_build("go", src, ext,
+                        lambda v, e: ["go", "build", "-o", str(e), str(v)], env)
         elif lang == "rs" and shutil.which("rustc"):
-            exe = tmp / f"{workload}-rs"
-            r = subprocess.run(["rustc", "-O", "-o", str(exe), str(path)],
-                               capture_output=True, text=True)
-            if r.returncode == 0:
-                cmds["rs"] = [str(exe)]
-                sizes["rs"] = exe.stat().st_size
-            else:
-                print(f"skip rs/{workload}: build failed\n{r.stderr}")
+            timed_build("rs", src, ext,
+                        lambda v, e: ["rustc", "-O", "-o", str(e), str(v)])
         elif lang == "py":
             cmds["py"] = [sys.executable, "-I", str(path)]
         elif lang == "js" and shutil.which("node"):
@@ -302,7 +320,7 @@ def build_all(workload, sources, tmp):
                 sizes["blood"] = exe.stat().st_size
             else:
                 print(f"skip blood/{workload}: build failed\n{r.stdout}{r.stderr}")
-    return cmds, sizes
+    return cmds, sizes, compile_ms
 
 
 def time_cmd(argv, runs, timeout=20):
@@ -367,6 +385,9 @@ def main():
     ap.add_argument("--only", default="", help="comma list, e.g. fib,map")
     ap.add_argument("--timeout", type=float, default=20,
                     help="per-run timeout in seconds; slower is DNF")
+    ap.add_argument("--compile-runs", type=int, default=5,
+                    help="rebuilds per compiled workload for the "
+                         "compile-time median")
     args = ap.parse_args()
     only = [w for w in args.only.split(",") if w] or list(WORKLOADS)
     for tool in ("go", "node", "rustc", "php", "blood"):
@@ -375,9 +396,10 @@ def main():
     print(f"{'workload':9}" + "".join(f"{lang:>12}" for lang in LANGS) + "   checksum")
     with tempfile.TemporaryDirectory(prefix="gw-perf-") as td:
         tmp = Path(td)
-        all_sizes, all_rss = {}, {}
+        all_sizes, all_rss, all_compile = {}, {}, {}
         for name in only:
-            cmds, sizes = build_all(name, WORKLOADS[name], tmp)
+            cmds, sizes, compile_ms = build_all(
+                name, WORKLOADS[name], tmp, args.compile_runs)
             row, checks = {}, set()
             for lang in LANGS:
                 if lang not in cmds:
@@ -395,6 +417,7 @@ def main():
                 for lang in LANGS)
                 + f"   {checks.pop() if checks else 'no finisher'}")
             all_sizes[name] = sizes
+            all_compile[name] = compile_ms
             all_rss[name] = {lang: peak_rss_kb(cmds[lang])
                              for lang in LANGS
                              if lang in cmds and row.get(lang) is not None}
@@ -404,6 +427,15 @@ def main():
             print(f"{name:9}" + "".join(
                 f"{all_sizes[name][lang] / 1024:12.1f}"
                 if lang in all_sizes[name] else f"{'-':>12}"
+                for lang in LANGS))
+        print(f"\ncompile time, ms (median of {args.compile_runs} rebuilds, "
+              "source varied per rebuild, gw cache disabled; "
+              "dash = interpreted, no compile step)")
+        print(f"{'workload':9}" + "".join(f"{lang:>12}" for lang in LANGS))
+        for name in only:
+            print(f"{name:9}" + "".join(
+                f"{all_compile[name][lang]:12.1f}"
+                if lang in all_compile[name] else f"{'-':>12}"
                 for lang in LANGS))
         print("\npeak RSS, MiB (median of 3 runs, GNU time %M)")
         print(f"{'workload':9}" + "".join(f"{lang:>12}" for lang in LANGS))

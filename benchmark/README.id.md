@@ -133,84 +133,122 @@ startup, sesudah satu kali pemanasan; program yang lebih lambat dari
 `--timeout` detik pada satu jalan dilaporkan DNF, tidak diulang.
 Harness mengukur compiler Gwejh yang ditemukannya
 (`target/release/gw`, `./gw`, `./gwc`, atau `$GW_BIN`) dalam build
-bawaan dan `--release`, dan juga mencetak ukuran executable serta
-peak RSS program yang sama.
+bawaan dan `--release`, dan juga mencetak ukuran executable, waktu
+compile, serta peak RSS program yang sama.
 
 ```sh
 python3 benchmark/perf.py            # median 7 kali jalan
-python3 benchmark/perf.py --runs 15 --timeout 20
-GW_BIN=./gwc python3 benchmark/perf.py --runs 15 --timeout 20
+python3 benchmark/perf.py --runs 15 --timeout 20 --compile-runs 5
+GW_BIN=./gwc python3 benchmark/perf.py --runs 15 --timeout 20 --compile-runs 5
 ```
 
-Terakhir diukur: 2.0.4 pada 2027-01-01, median 15 kali jalan proses
-utuh termasuk startup, milidetik, di VPS lab bersama yang sedang
-berbeban (load average sekitar 3-4, benchmark nice 19 di core 0-6),
-checksum keluaran diverifikasi sama. Lebih kecil lebih baik; tanda -
-berarti tidak diukur pada beban itu, dan DNF berarti program tidak
-selesai dalam timeout 20 detik per jalan. Toolchain: Go 1.22.2,
-Python 3.12.3, Node 18.19.1, rustc 1.97.1 `-O`, PHP 8.3.6 CLI.
-Blood tidak terpasang di mesin lab, jadi dilewati. Dua compiler
-Gwejh Code ditampilkan: `gw --release` adalah build release
-compiler Rust, dan `gwc --release` adalah compiler self-hosted dari
-seed, diukur pada jalan harness kedua beberapa menit sesudahnya di
-mesin yang sama; kolom lain dari jalan pertama.
+Terakhir diukur: 2.0.8 pada 2027-01-02, median 15 kali jalan
+proses utuh termasuk startup, milidetik, di VPS lab bersama yang
+sedang berbeban (load average sekitar 1,7-3,6 selama dua jalan
+harness, benchmark nice 19 di core 0-6), checksum keluaran
+diverifikasi sama. Lebih kecil lebih baik; tanda - berarti tidak
+diukur pada beban itu, dan DNF berarti program tidak selesai dalam
+timeout 20 detik per jalan. Toolchain: Go 1.22.2, Python 3.12.3,
+Node 18.19.1, rustc 1.97.1 `-O`, PHP 8.3.6 CLI. Blood tidak
+terpasang di mesin lab, jadi dilewati. Dua compiler Gwejh Code
+ditampilkan: `gw --release` adalah build release compiler Rust,
+dan `gwc --release` adalah compiler self-hosted dari seed, diukur
+pada jalan harness kedua beberapa menit sesudahnya di mesin yang
+sama dengan beban agak berbeda; kolom lain dari jalan pertama, jadi
+selisih kecil antarjalan (terutama concat) bukan bukti menang.
 
 | Beban | gw --release | gwc --release | Go | Python | Node | Rust | PHP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| fib(32) rekursif | 15,8 | 159,3 | 36,5 | 762,0 | 358,8 | 16,8 | 272,4 |
-| append 500rb int + sum | 14,0 | DNF | 68,6 | 163,4 | 458,0 | 11,3 | 47,7 |
-| concat 100rb x 10 char | 7,7 | DNF | 18,1 | 58,4 | 330,4 | 5,4 | 33,4 |
-| regex find-all 63 KB x 30 | 59,2 | DNF | 412,0 | 284,0 | 359,9 | - | 69,2 |
-| map 100rb insert + lookup | 65,4 | 276,9 | 140,1 | 220,3 | 486,1 | 119,4 | 72,9 |
-| startup (print 1) | 0,8 | 2,0 | 6,3 | 61,7 | 290,1 | 2,2 | 25,8 |
+| fib(32) rekursif | 12,0 | 46,0 | 24,1 | 733,3 | 293,1 | 14,2 | 235,0 |
+| append 500rb int + sum | 8,6 | 15,3 | 32,2 | 141,3 | 336,3 | 9,8 | 47,3 |
+| concat 100rb x 10 char | 3,7 | 2,4 | 10,1 | 49,2 | 256,0 | 3,3 | 22,8 |
+| regex find-all 63 KB x 30 | 47,9 | 45,8 | 315,6 | 233,0 | 355,3 | - | 59,7 |
+| map 100rb insert + lookup | 49,6 | 88,2 | 106,7 | 217,2 | 449,7 | 117,5 | 70,3 |
+| startup (print 1) | 0,6 | 0,8 | 2,2 | 44,9 | 243,6 | 2,9 | 25,3 |
 
-Membaca pengukuran 2.0.4 apa adanya:
+Membaca pengukuran 2.0.8 apa adanya:
 
-- `gw --release` tercepat pada fib, regex, map, dan startup. Rust
-  lebih cepat pada append (11,3 vs 14,0) dan concat (5,4 vs 7,7),
-  jadi tidak ada klaim tercepat di semua beban.
-- PHP 8.3 CLI menempel dekat pada regex (69,2) dan map (72,9) dan
-  mengalahkan Go pada append, concat, regex, dan map; ia kalah dari
-  Go pada fib dan startup.
-- Keluaran `gwc` self-hosted belum setara performanya: fib sekitar
-  10x lebih lambat dari `gw`, map sekitar 4x, dan append, concat,
-  serta regex DNF lewat 20 detik. Append saja pada 50rb int memakan
-  18,2 detik pada satu cek, konsisten dengan perilaku kuadratik
-  salin-saat-append/concat di runtime hasil emit. Startup (2,0)
-  baik. Menutup celah ini pekerjaan emitter, bukan hasil bahasa:
-  sumber yang sama lewat `gw` menjalankan beban append dalam
-  14,0 ms.
+- `gw --release` tercepat pada fib (12,0; Rust 14,2), append
+  (8,6; Rust 9,8), regex (47,9; PHP 59,7), map (49,6; PHP 70,3),
+  dan startup (0,6). Rust lebih cepat pada concat (3,3 vs 3,7),
+  jadi tidak ada klaim tercepat di semua beban untuk `gw`.
+- `gwc --release` self-hosted tidak DNF lagi: append, concat, dan
+  regex, yang lewat timeout 20 detik pada pengukuran 2.0.4, kini
+  selesai dalam 15,3, 2,4, dan 45,8. Angka concat dan regex-nya
+  secara nominal terkecil di tabel, tetapi berasal dari jalan
+  kedua dengan beban berbeda, jadi anggap kurang lebih seri dengan
+  `gw`/Rust, bukan kemenangan terbukti. Ia masih tertinggal di fib
+  (46,0, sekitar 4x `gw --release`, lebih lambat dari Go dan Rust)
+  dan map (88,2, lebih lambat dari `gw` dan PHP, lebih cepat dari
+  Go dan Rust). Startup (0,8) baik.
+- PHP 8.3 CLI kedua pada regex (59,7) dan map (70,3) dan
+  mengalahkan Go di keduanya; ia kalah dari Go pada fib, append,
+  concat, dan startup.
+- Node dan Python paling lambat di kebanyakan baris di sini,
+  didominasi startup dan overhead interpreter; regex Python
+  (233,0) tetap mengalahkan Go (315,6) dan Node (355,3). Rust
+  tidak punya regex di std, jadi sel itu tetap tanda - daripada
+  mengarang matcher tangan.
+
+Waktu compile program yang sama, milidetik, median 5 kali rebuild
+(sumber divariasikan tiap rebuild agar cache berbasis konten
+meleset, build Gwejh dengan `GW_NO_CACHE=1`; cache build pustaka
+standar Go tetap hangat seperti pemakaian normal; bahasa
+interpreter tidak punya langkah compile, jadi tanpa kolom):
+
+| Beban | gw | gw --release | gwc | gwc --release | Go | Rust |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib | 22,3 | 211,2 | 4472,9 | 3851,0 | 417,6 | 182,8 |
+| append | 17,0 | 92,5 | 4297,8 | 3844,6 | 449,8 | 240,0 |
+| concat | 13,7 | 100,6 | 4421,9 | 3943,0 | 394,8 | 226,3 |
+| regex | 21,5 | 126,3 | 4350,4 | 3943,7 | 412,1 | - |
+| map | 13,2 | 453,5 | 4260,7 | 3596,1 | 357,9 | 520,5 |
+| startup | 16,1 | 58,4 | 4223,0 | 3628,5 | 396,7 | 145,6 |
+
+Waktu compile adalah tempat kolom paling terpisah: build bawaan
+`gw` (payload TinyCC) meng-compile program ini dalam 13-22 ms,
+jauh tercepat di sini. `gw --release` membayar cc sistem di `-O3`
+(58-454 ms): lebih cepat dari Go di lima baris dan Rust di tiga
+baris, tetapi lebih lambat dari Go pada map (453,5 vs 357,9) dan
+lebih lambat dari Rust pada fib dan startup. `gwc` self-hosted
+jauh compiler paling lambat di sini, sekitar 3,6-4,5 detik per
+program kecil, kira-kira 200x build bawaan `gw`; itu celah
+kecepatan compiler yang diketahui, diukur dengan sumber berubah
+tiap rebuild (sumber tak berubah bisa kena cache build).
 
 Ukuran executable program yang sama, KiB (Go dan Rust sebagaimana
-dihasilkan `go build` dan `rustc -O`, tanpa strip; kolom interpreter
-tidak punya binary mandiri):
+dihasilkan `go build` dan `rustc -O`, tanpa strip; kolom
+interpreter tidak punya binary mandiri):
 
 | Beban | gw --release | gwc --release | Go | Rust |
 | --- | ---: | ---: | ---: | ---: |
-| fib | 53,8 | 39,0 | 1849,4 | 4252,2 |
-| append | 49,8 | 39,2 | 1849,5 | 4253,3 |
-| concat | 49,8 | 40,3 | 1853,9 | 4252,6 |
-| regex | 69,8 | 89,4 | 2217,5 | - |
-| map | 57,8 | 43,0 | 1853,8 | 4277,6 |
-| startup | 49,8 | 38,5 | 1849,5 | 4251,7 |
+| fib | 57,8 | 41,6 | 1849,4 | 4252,3 |
+| append | 57,8 | 41,6 | 1849,5 | 4253,3 |
+| concat | 57,8 | 45,6 | 1853,9 | 4252,7 |
+| regex | 77,8 | 89,6 | 2217,5 | - |
+| map | 61,8 | 45,6 | 1853,8 | 4277,7 |
+| startup | 53,8 | 37,6 | 1849,5 | 4251,7 |
 
-Peak RSS program yang sama, MiB, median 3 kali jalan (GNU time):
+Peak RSS program yang sama, MiB, median 3 kali jalan (GNU time;
+kolom `gwc --release` dari jalan harness kedua):
 
 | Beban | gw --release | gwc --release | Go | Python | Node | Rust | PHP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| fib | 0,2 | 0,2 | 1,5 | 10,0 | 50,6 | 2,0 | 15,7 |
-| append | 5,1 | - | 16,0 | 29,2 | 69,0 | 5,9 | 24,3 |
-| concat | 2,2 | - | 6,0 | 11,9 | 54,3 | 3,0 | 16,6 |
-| regex | 21,1 | - | 7,0 | 11,1 | 52,7 | - | 16,6 |
-| map | 18,1 | 36,4 | 9,9 | 22,4 | 63,5 | 9,9 | 22,9 |
-| startup | 0,2 | 0,2 | 1,6 | 10,0 | 47,3 | 2,0 | 15,7 |
+| fib | 0,2 | 0,2 | 1,6 | 10,0 | 50,2 | 2,0 | 15,8 |
+| append | 5,1 | 7,9 | 15,1 | 29,2 | 68,8 | 5,9 | 24,3 |
+| concat | 2,2 | 0,9 | 5,8 | 11,8 | 53,8 | 3,0 | 16,6 |
+| regex | 21,1 | 8,5 | 7,1 | 11,1 | 52,1 | - | 16,6 |
+| map | 18,1 | 20,5 | 9,9 | 22,3 | 63,0 | 9,9 | 22,8 |
+| startup | 0,2 | 0,2 | 1,5 | 10,0 | 46,8 | 2,0 | 15,7 |
 
-Jadi binary `gw` jauh terkecil di sini dan RSS-nya terendah pada
-fib, append, concat, dan startup, tetapi regex (21,1 MiB) dan map
-(18,1 MiB) memakai memori lebih banyak dari Go atau Rust pada beban
-yang sama.
+Jadi binary Gwejh jauh terkecil di sini (`gwc` terkecil kecuali
+regex, di mana 89,6 KiB-nya melebihi 77,8 KiB `gw`), dan RSS `gw`
+terendah atau seri pada fib, append, concat, dan startup, tetapi
+regex (21,1 MiB) dan map (18,1 MiB) memakai memori lebih banyak
+dari Go atau Rust pada beban yang sama; RSS regex `gwc` lebih
+rendah (8,5 MiB) dan RSS map-nya lebih tinggi (20,5 MiB).
 
-Historis, digantikan pengukuran 2.0.4 di atas dan disimpan hanya
+Historis, digantikan pengukuran 2.0.8 di atas dan disimpan hanya
 sebagai riwayat; jangan dikutip sebagai keadaan saat ini: 1.7.2,
 build `--release`, median 15 kali jalan proses utuh termasuk
 startup, milidetik, di VPS lab bersama yang sedang berbeban. PHP dan

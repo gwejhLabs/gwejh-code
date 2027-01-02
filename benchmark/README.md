@@ -144,52 +144,86 @@ startup, after one warm-up; a program slower than `--timeout`
 seconds on a run is reported DNF, not retried. The harness measures
 the Gwejh compiler it finds (`target/release/gw`, `./gw`, `./gwc`, or
 `$GW_BIN`) in its default and `--release` builds, and also prints
-executable sizes and peak RSS for the same programs.
+executable sizes, compile times, and peak RSS for the same
+programs.
 
 ```sh
 python3 benchmark/perf.py            # median of 7 runs
-python3 benchmark/perf.py --runs 15 --timeout 20
-GW_BIN=./gwc python3 benchmark/perf.py --runs 15 --timeout 20
+python3 benchmark/perf.py --runs 15 --timeout 20 --compile-runs 5
+GW_BIN=./gwc python3 benchmark/perf.py --runs 15 --timeout 20 --compile-runs 5
 ```
 
-Last measured: 2.0.4 on 2027-01-01, median of 15 whole-process runs
+Last measured: 2.0.8 on 2027-01-02, median of 15 whole-process runs
 including startup, milliseconds, on a shared lab VPS under load
-(load average about 3-4, benchmark at nice 19 on cores 0-6), output
-checksums verified identical. Lower is better; a dash means not
-measured on that workload, and DNF means the program did not finish
-within the 20 second per-run timeout. Toolchains: Go 1.22.2,
-Python 3.12.3, Node 18.19.1, rustc 1.97.1 `-O`, PHP 8.3.6 CLI.
-Blood was not installed on the lab machine and was skipped. Two
-Gwejh Code compilers are shown: `gw --release` is the Rust compiler's
-release build, and `gwc --release` is the seed-built self-hosted
-compiler, measured in a second harness run minutes later on the same
-machine; the other columns are from the first run.
+(load average about 1.7-3.6 across the two harness runs, benchmark
+at nice 19 on cores 0-6), output checksums verified identical.
+Lower is better; a dash means not measured on that workload, and DNF
+means the program did not finish within the 20 second per-run
+timeout. Toolchains: Go 1.22.2, Python 3.12.3, Node 18.19.1,
+rustc 1.97.1 `-O`, PHP 8.3.6 CLI. Blood was not installed on the lab
+machine and was skipped. Two Gwejh Code compilers are shown:
+`gw --release` is the Rust compiler's release build, and
+`gwc --release` is the seed-built self-hosted compiler, measured in
+a second harness run minutes later on the same machine under
+somewhat different load; the other columns are from the first run,
+so small cross-run gaps (notably concat) are not proof of a win.
 
 | Workload | gw --release | gwc --release | Go | Python | Node | Rust | PHP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| recursive fib(32) | 15.8 | 159.3 | 36.5 | 762.0 | 358.8 | 16.8 | 272.4 |
-| append 500k integers + sum | 14.0 | DNF | 68.6 | 163.4 | 458.0 | 11.3 | 47.7 |
-| concatenate 100k x 10 characters | 7.7 | DNF | 18.1 | 58.4 | 330.4 | 5.4 | 33.4 |
-| regex find-all 63 KB x 30 | 59.2 | DNF | 412.0 | 284.0 | 359.9 | - | 69.2 |
-| map: 100k inserts + lookups | 65.4 | 276.9 | 140.1 | 220.3 | 486.1 | 119.4 | 72.9 |
-| startup (print 1) | 0.8 | 2.0 | 6.3 | 61.7 | 290.1 | 2.2 | 25.8 |
+| recursive fib(32) | 12.0 | 46.0 | 24.1 | 733.3 | 293.1 | 14.2 | 235.0 |
+| append 500k integers + sum | 8.6 | 15.3 | 32.2 | 141.3 | 336.3 | 9.8 | 47.3 |
+| concatenate 100k x 10 characters | 3.7 | 2.4 | 10.1 | 49.2 | 256.0 | 3.3 | 22.8 |
+| regex find-all 63 KB x 30 | 47.9 | 45.8 | 315.6 | 233.0 | 355.3 | - | 59.7 |
+| map: 100k inserts + lookups | 49.6 | 88.2 | 106.7 | 217.2 | 449.7 | 117.5 | 70.3 |
+| startup (print 1) | 0.6 | 0.8 | 2.2 | 44.9 | 243.6 | 2.9 | 25.3 |
 
-Reading the 2.0.4 run as it is:
+Reading the 2.0.8 run as it is:
 
-- `gw --release` was fastest on fib, regex, map, and startup. Rust
-  was faster on append (11.3 vs 14.0) and concatenation (5.4 vs
-  7.7), so there is no fastest-on-everything claim.
-- PHP 8.3 CLI was close behind on regex (69.2) and map (72.9) and
-  beat Go on append, concatenation, regex, and map; it lost to Go
-  on fib and startup.
-- The self-hosted `gwc` output is not at performance parity yet:
-  fib about 10x slower than `gw`, map about 4x, and append,
-  concatenation, and regex DNF past 20 seconds. Append alone at
-  50k integers took 18.2 seconds in a single check, consistent with
-  copy-on-append/concatenate quadratic behaviour in the emitted
-  runtime. Startup (2.0) is fine. Closing this gap is emitter work,
-  not a language result: the same source through `gw` runs the
-  append workload in 14.0 ms.
+- `gw --release` was fastest on fib (12.0, Rust 14.2), append
+  (8.6, Rust 9.8), regex (47.9, PHP 59.7), map (49.6, PHP 70.3),
+  and startup (0.6). Rust was faster on concatenation (3.3 vs 3.7),
+  so there is no fastest-on-everything claim for `gw`.
+- The self-hosted `gwc --release` no longer DNFs: append,
+  concatenation, and regex, which timed out past 20 seconds in the
+  2.0.4 run, now finish in 15.3, 2.4, and 45.8. Its concat and
+  regex numbers are nominally the smallest in the table, but they
+  come from the second run under different load, so treat them as
+  roughly tied with `gw`/Rust rather than proven wins. It is still
+  behind on fib (46.0, about 4x `gw --release`, slower than Go and
+  Rust) and map (88.2, slower than `gw` and PHP, faster than Go and
+  Rust). Startup (0.8) is fine.
+- PHP 8.3 CLI was second on regex (59.7) and map (70.3) and beat Go
+  on both; it lost to Go on fib, append, concatenation, and startup.
+- Node and Python were slowest on most rows here, dominated by
+  startup and interpreter overhead; Python's regex (233.0) still
+  beat Go (315.6) and Node (355.3). Rust has no regex in std, so
+  that cell stays a dash rather than a hand-written matcher.
+
+Compile time of the same programs, milliseconds, median of 5
+rebuilds (source varied per rebuild so content-keyed caches miss,
+Gwejh builds with `GW_NO_CACHE=1`; Go's standard-library build cache
+stays warm as in normal use; interpreted languages have no compile
+step, so no column):
+
+| Workload | gw | gw --release | gwc | gwc --release | Go | Rust |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib | 22.3 | 211.2 | 4472.9 | 3851.0 | 417.6 | 182.8 |
+| append | 17.0 | 92.5 | 4297.8 | 3844.6 | 449.8 | 240.0 |
+| concatenate | 13.7 | 100.6 | 4421.9 | 3943.0 | 394.8 | 226.3 |
+| regex | 21.5 | 126.3 | 4350.4 | 3943.7 | 412.1 | - |
+| map | 13.2 | 453.5 | 4260.7 | 3596.1 | 357.9 | 520.5 |
+| startup | 16.1 | 58.4 | 4223.0 | 3628.5 | 396.7 | 145.6 |
+
+Compile time is where the columns split hardest: the default `gw`
+build (TinyCC payload) compiles these programs in 13-22 ms, by far
+the fastest here. `gw --release` pays the system cc at `-O3`
+(58-454 ms): faster than Go on five rows and Rust on three, but
+slower than Go on map (453.5 vs 357.9) and slower than Rust on fib
+and startup. The self-hosted `gwc` is by far the slowest compiler
+here at about 3.6-4.5 seconds per small program, roughly 200x the
+default `gw` build; that is a known compiler-speed gap, measured
+with a changed source each rebuild (an unchanged source can hit
+the build cache instead).
 
 Executable size of the same programs, KiB (Go and Rust as produced
 by `go build` and `rustc -O`, unstripped; interpreted columns have
@@ -197,30 +231,33 @@ no standalone binary):
 
 | Workload | gw --release | gwc --release | Go | Rust |
 | --- | ---: | ---: | ---: | ---: |
-| fib | 53.8 | 39.0 | 1849.4 | 4252.2 |
-| append | 49.8 | 39.2 | 1849.5 | 4253.3 |
-| concatenate | 49.8 | 40.3 | 1853.9 | 4252.6 |
-| regex | 69.8 | 89.4 | 2217.5 | - |
-| map | 57.8 | 43.0 | 1853.8 | 4277.6 |
-| startup | 49.8 | 38.5 | 1849.5 | 4251.7 |
+| fib | 57.8 | 41.6 | 1849.4 | 4252.3 |
+| append | 57.8 | 41.6 | 1849.5 | 4253.3 |
+| concatenate | 57.8 | 45.6 | 1853.9 | 4252.7 |
+| regex | 77.8 | 89.6 | 2217.5 | - |
+| map | 61.8 | 45.6 | 1853.8 | 4277.7 |
+| startup | 53.8 | 37.6 | 1849.5 | 4251.7 |
 
-Peak RSS of the same programs, MiB, median of 3 runs (GNU time):
+Peak RSS of the same programs, MiB, median of 3 runs (GNU time;
+the `gwc --release` column is from the second harness run):
 
 | Workload | gw --release | gwc --release | Go | Python | Node | Rust | PHP |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| fib | 0.2 | 0.2 | 1.5 | 10.0 | 50.6 | 2.0 | 15.7 |
-| append | 5.1 | - | 16.0 | 29.2 | 69.0 | 5.9 | 24.3 |
-| concatenate | 2.2 | - | 6.0 | 11.9 | 54.3 | 3.0 | 16.6 |
-| regex | 21.1 | - | 7.0 | 11.1 | 52.7 | - | 16.6 |
-| map | 18.1 | 36.4 | 9.9 | 22.4 | 63.5 | 9.9 | 22.9 |
-| startup | 0.2 | 0.2 | 1.6 | 10.0 | 47.3 | 2.0 | 15.7 |
+| fib | 0.2 | 0.2 | 1.6 | 10.0 | 50.2 | 2.0 | 15.8 |
+| append | 5.1 | 7.9 | 15.1 | 29.2 | 68.8 | 5.9 | 24.3 |
+| concatenate | 2.2 | 0.9 | 5.8 | 11.8 | 53.8 | 3.0 | 16.6 |
+| regex | 21.1 | 8.5 | 7.1 | 11.1 | 52.1 | - | 16.6 |
+| map | 18.1 | 20.5 | 9.9 | 22.3 | 63.0 | 9.9 | 22.8 |
+| startup | 0.2 | 0.2 | 1.5 | 10.0 | 46.8 | 2.0 | 15.7 |
 
-So `gw` binaries are by far the smallest here and its RSS is lowest
-on fib, append, concatenation, and startup, but regex (21.1 MiB)
-and map (18.1 MiB) use more memory than Go or Rust on the same
-workloads.
+So the Gwejh binaries are by far the smallest here (`gwc` smallest
+except regex, where its 89.6 KiB exceeds `gw`'s 77.8 KiB), and `gw`
+RSS is lowest or tied on fib, append, concatenation, and startup,
+but regex (21.1 MiB) and map (18.1 MiB) use more memory than Go or
+Rust on the same workloads; `gwc` regex RSS is lower (8.5 MiB) and
+its map RSS higher (20.5 MiB).
 
-Historical, superseded by the 2.0.4 measurement above and kept for
+Historical, superseded by the 2.0.8 measurement above and kept for
 history only; do not quote as current: 1.7.2, `--release` build,
 median of 15 whole-process runs including startup, milliseconds, on
 a shared lab VPS under load. PHP and Blood were not installed then.
