@@ -507,6 +507,7 @@ jobs:
           if [ "$status" -ne 0 ]; then
             echo "::error title=seed-windows build failed::sh selfhost/seed-build.sh ./gwc.exe --no-payload exited $status on windows-latest; last 100 log lines follow and seed-windows.log is uploaded as an artifact"
             tail -n 100 seed-windows.log || true
+            tail -n 30 seed-windows.log | while IFS= read -r line; do echo "::error title=seed-windows log::$line"; done || true
             exit "$status"
           fi
           echo "::notice title=seed-windows::seed-build.sh passed on windows-latest; fixture and example steps follow"

@@ -228,14 +228,6 @@ static void gw_fail(long long loc, const char *error) {
 }
 EOF
     echo 'static char *gw_probe_root;'
-    # The GC block reports out-of-memory through gw_fail,
-    # which the full runtime defines before it; the probe
-    # prologue stands in with the same shape.
-    echo 'static void gw_fail(long long loc, const char *error) {'
-    echo '    (void)loc;'
-    echo '    puts(error);'
-    echo '    exit(1);'
-    echo '}'
     cat "$work/gc-block.c"
     cat <<'EOF'
 static void gw_probe_scrub(int depth) {
