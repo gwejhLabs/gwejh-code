@@ -381,7 +381,11 @@ static char *gw_argv_storage[2];
 int main(int argc, char **argv) {
     char want[4096];
     const char *got;
+#ifdef _WIN32
+    if (!gw_realpath(argv[0], want)) return 2;
+#else
     if (!realpath(argv[0], want)) return 2;
+#endif
     gw_fake_exe = want;
     if (getenv("GW_PROBE_ARGV0")) {
         /* Bare argv[0], found only through PATH, with the
@@ -400,8 +404,13 @@ int main(int argc, char **argv) {
         }
         if (!slash) return 2;
         *slash = 0;
+#ifdef _WIN32
+        _putenv_s("PATH", dir);
+        _putenv_s("GW_PROBE_FAIL_PRIMARY", "1");
+#else
         setenv("PATH", dir, 1);
         setenv("GW_PROBE_FAIL_PRIMARY", "1", 1);
+#endif
         gw_argv_storage[0] = slash + 1;
         gw_argv_storage[1] = NULL;
         gw_argc = 1;
