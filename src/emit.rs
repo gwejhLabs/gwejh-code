@@ -2317,7 +2317,7 @@ impl<'a> Emitter<'a> {
                         "static {ty} {array}_data[] = {{{}}};",
                         constants.join(", ")
                     ));
-                    self.line(format!("gc_arr {array} = {{{array}_data, {n}, 0, {tag}, 0, 0}};"));
+                    self.line(format!("gc_arr {array} = {{{array}_data, {n}, 0, 0, {tag}, 0}};"));
                 } else {
                     self.line(format!("gc_arr {array} = gc_array({n}, {tag});"));
                     if matches!(element, Type::Record(_)) {

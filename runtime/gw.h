@@ -13,7 +13,9 @@ typedef int gc_bool;
 typedef struct { const char *data; gc_int len; gc_int cap; gc_int cp; } gc_str;
 enum { GC_INT, GC_BOOL, GC_STR, GC_RANGE };
 /* aux describes record elements/values (a gc_rec_desc *), else NULL. */
-typedef struct { void *data; gc_int len; gc_int first; int tag; void *aux; gc_int cap; } gc_arr;
+/* len/cap stay adjacent: append loops keep both in registers
+ * instead of shuffling len through an xmm pair with first. */
+typedef struct { void *data; gc_int len; gc_int cap; gc_int first; int tag; void *aux; } gc_arr;
 /* A record is an arena array of field slots; a map is a shared,
  * insertion-ordered string-keyed table. Both are reference values:
  * assignment and argument passing share them, mutation is visible
@@ -32,21 +34,30 @@ typedef gc_slot *gc_rec;
 /* Map layout is shared so generated code can inline hash/probe for
  * set/get; growth, delete, and iteration stay in the runtime.
  * keys/vals keep insertion order; table is an open-addressing
- * index of packed entries (hash tag in the high 32 bits, entry
- * position +1 in the low 32; 0 = empty). No stored hash array:
- * reindex recomputes hashes from the keys (growth is rare, the
- * array cost 8 bytes per entry forever). vals is packed at the
- * value tag's width (8 bytes for int/float/rec/map, 4 for bool,
- * 32 for str, 48 for arr) instead of a full 48-byte gc_slot per
- * entry; gc_map_val_get/set below are the only accessors. */
+ * index of 32-bit packed entries (hash tag in the high bits,
+ * entry position +1 in the low tbits bits, tcap = 2^tbits;
+ * 0 = empty), grown at 7/8 load instead of 3/4 so 100k entries
+ * index through a 512 KiB table instead of 2 MiB. No stored hash
+ * array: reindex recomputes hashes from the keys (growth is
+ * rare, the array cost 8 bytes per entry forever). Keys are
+ * packed to data+len (16 bytes, not a 32-byte gc_str): the sign
+ * bit of len records cap >= 8 (a growable buffer safe for the
+ * masked-word hash/eq loads), and cp is recomputed when keys
+ * are materialized by gc_map_keys. vals is packed at the value
+ * tag width (8 bytes for int/float/rec/map, 4 for bool, 32
+ * for str, 48 for arr) instead of a full 48-byte gc_slot per
+ * entry; the key/val helpers below are the
+ * only accessors. */
+typedef struct { const char *data; gc_int len; } gc_map_key;
 struct gc_map {
-    gc_str *keys;
+    gc_map_key *keys;
     void *vals;
     gc_int len;
     gc_int cap;
     int tag;
+    int tbits;
     void *aux;
-    unsigned long long *table;
+    unsigned int *table;
     gc_int tcap;
 };
 typedef struct gc_map gc_map;
@@ -677,12 +688,49 @@ static inline void gc_map_val_set(gc_map *map, gc_int i, gc_slot value) {
         (char *)map->vals + i * (gc_int)gc_map_val_width(map->tag),
         &value, gc_map_val_width(map->tag));
 }
+/* Packed key accessors (see the layout note above). The sign bit
+ * of the stored len is the cap >= 8 flag; a key length can never
+ * reach it. gc_map_key_str is for internal hash/eq/print use:
+ * cp is left as len, so only gc_map_keys may hand the result to
+ * a program, after recomputing cp. cap comes back as 8 when the
+ * flag is set: the buffer really has at least that much room,
+ * and the tip check still guards in-place extension. */
+static inline gc_int gc_map_key_len(gc_map *map, gc_int i) {
+    return map->keys[i].len & 0x7fffffffffffffffLL;
+}
+static inline gc_str gc_map_key_str(gc_map *map, gc_int i) {
+    gc_str key;
+    key.data = map->keys[i].data;
+    key.len = gc_map_key_len(map, i);
+    key.cap = map->keys[i].len < 0 ? 8 : 0;
+    key.cp = key.len;
+    return key;
+}
+static inline void gc_map_key_set(gc_map *map, gc_int i, gc_str key) {
+    map->keys[i].data = key.data;
+    map->keys[i].len = key.cap >= 8
+        ? key.len | (gc_int)(1ULL << 63) : key.len;
+}
+/* 32-bit table entry: hash tag above the low tbits index bits. */
+static inline unsigned int gc_map_entry(gc_map *map,
+                                        unsigned long long hash,
+                                        gc_int index) {
+    unsigned int tag =
+        (unsigned int)(hash >> (32 + map->tbits));
+    return (tag << map->tbits) | (unsigned int)(index + 1);
+}
+static inline unsigned int gc_map_entry_tag(gc_map *map,
+                                            unsigned long long hash) {
+    return (unsigned int)(hash >> (32 + map->tbits));
+}
 /* Word-at-a-time hash with a murmur finalizer: short keys hash in
  * one multiply instead of a dependent per-byte chain, and the
  * finalizer gives the low bits (table mask) full avalanche. */
-static inline unsigned long long gc_map_hash(gc_str key) {
-    const unsigned char *p = (const unsigned char *)key.data;
-    gc_int len = key.len, i = 0;
+static inline unsigned long long gc_map_hash_data(const char *data,
+                                                  gc_int len,
+                                                  gc_int cap) {
+    const unsigned char *p = (const unsigned char *)data;
+    gc_int i = 0;
     unsigned long long hash = 1469598103934665603ULL ^
         ((unsigned long long)len * 0x9e3779b97f4a7c15ULL);
     while (i + 8 <= len) {
@@ -691,7 +739,7 @@ static inline unsigned long long gc_map_hash(gc_str key) {
         hash = (hash ^ w) * 1099511628211ULL;
         i += 8;
     }
-    if (len > 0 && len < 8 && key.cap >= 8) {
+    if (len > 0 && len < 8 && cap >= 8) {
         /* Growable key buffer: one masked word instead of the
          * per-byte assembly below. Same hash value as the switch
          * path, so stored hashes stay consistent either way. */
@@ -722,6 +770,9 @@ static inline unsigned long long gc_map_hash(gc_str key) {
     hash ^= hash >> 29;
     return hash;
 }
+static inline unsigned long long gc_map_hash(gc_str key) {
+    return gc_map_hash_data(key.data, key.len, key.cap);
+}
 void gc_map_set_slow(gc_map *, gc_str, gc_slot, unsigned long long);
 gc_slot gc_map_get_fail(gc_map *, gc_str, gc_int);
 #ifdef GW_RUNTIME_IMPL
@@ -735,12 +786,12 @@ static inline gc_int gc_map_probe(gc_map *map, gc_str key,
                                   gc_int *empty_at) {
     gc_int mask = map->tcap - 1;
     gc_int at = (gc_int)hash & mask;
-    unsigned int tag = (unsigned int)(hash >> 32);
-    unsigned long long entry;
+    unsigned int tag = gc_map_entry_tag(map, hash);
+    unsigned int entry;
     while ((entry = map->table[at]) != 0) {
-        if ((unsigned int)(entry >> 32) == tag) {
-            gc_int index = (gc_int)(unsigned int)entry - 1;
-            if (gc_eq(map->keys[index], key)) return index;
+        if ((entry >> map->tbits) == tag) {
+            gc_int index = (gc_int)(entry & (unsigned int)mask) - 1;
+            if (gc_eq(gc_map_key_str(map, index), key)) return index;
         }
         at = (at + 1) & mask;
     }
@@ -753,13 +804,12 @@ static inline void gc_map_set(gc_map *map, gc_str key, gc_slot value) {
         gc_int empty_at = -1;
         gc_int found = gc_map_probe(map, key, hash, &empty_at);
         if (found >= 0) { gc_map_val_set(map, found, value); return; }
-        if (map->len < map->cap && map->len + 1 <= map->tcap * 3 / 4 &&
-            map->len < 4294967294LL) {
-            map->keys[map->len] = key;
+        if (map->len < map->cap &&
+            map->len + 1 <= map->tcap - map->tcap / 8) {
+            gc_map_key_set(map, map->len, key);
             gc_map_val_set(map, map->len, value);
             map->table[empty_at] =
-                (hash & 0xffffffff00000000ULL) |
-                (unsigned long long)(map->len + 1);
+                gc_map_entry(map, hash, map->len);
             map->len++;
             return;
         }

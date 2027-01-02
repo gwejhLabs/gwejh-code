@@ -2760,7 +2760,7 @@ static void grow_set_tip(void *data, gc_int tip) {
     ((gc_int *)data)[-GC_GROW_HEADER / (int)sizeof(gc_int)] = tip;
 }
 static gc_int grow_cap(gc_int len, gc_int need) {
-    /* Strings grow x8, arrays x4 (gc_append): a replaced buffer
+    /* Strings grow x8, arrays x16 (gc_append): a replaced buffer
      * stays in the arena under its aliases, so every growth
      * copy also faults in the old buffer's pages a second time
      * as retained garbage. Fewer, larger jumps cut the total
@@ -2854,12 +2854,12 @@ static size_t width(int tag) {
 gc_arr gc_array(gc_int len, int tag) {
     if (len < 0 || (size_t)len > SIZE_MAX / width(tag))
         fail(0, "R004 array too large");
-    return (gc_arr){allocate(len * width(tag)), len, 0, tag, 0, 0};
+    return (gc_arr){allocate(len * width(tag)), len, 0, 0, tag, 0};
 }
 
 gc_arr gc_range(gc_int first, gc_int end, gc_int loc) {
     gc_int len = end > first ? gc_sub(end, first, loc) : 0;
-    return (gc_arr){NULL, len, first, GC_RANGE, 0, 0};
+    return (gc_arr){NULL, len, 0, first, GC_RANGE, 0};
 }
 
 void gc_index_fail(gc_int loc) { fail(loc, "R003 index out of bounds"); }
@@ -3077,17 +3077,20 @@ GW_HOT gc_arr gc_append(gc_arr a, const void *elem, int tag) {
         a.len = n;
         return a;
     }
-    /* Arrays grow x4, strings x2 (grow_cap): an append loop pays
-     * a fresh buffer, a copy, and page faults at every growth, and
-     * immutable buffers cannot be realloc-moved under aliases.
-     * Fewer, larger buffers cut that cost; the spare capacity is
-     * the trade. */
+    /* Arrays grow x16, strings x8 (grow_cap): an append loop pays
+     * a fresh buffer, a copy, and page faults for every element
+     * of every replaced buffer, and immutable buffers cannot be
+     * realloc-moved under aliases the way a Vec can. Fewer,
+     * larger jumps cut the total copied/faulted elements to
+     * about len/15 on top of the final buffer; the spare
+     * capacity is virtual until written, so it costs address
+     * space, not RSS. */
     gc_int cap = a.len > 8 ? a.len : 8;
     while (cap < n) {
-        if (cap > LLONG_MAX / 4) fail(0, "R004 allocation too large");
-        cap *= 4;
+        if (cap > LLONG_MAX / 16) fail(0, "R004 allocation too large");
+        cap *= 16;
     }
-    gc_arr out = {grow_alloc(cap, w, n), n, 0, tag, a.aux, cap};
+    gc_arr out = {grow_alloc(cap, w, n), n, cap, 0, tag, a.aux};
     if (a.tag == GC_RANGE) {
         for (gc_int i = 0; i < a.len; ++i) ((gc_int *)out.data)[i] = a.first + i;
     } else if (a.len) {
@@ -3976,6 +3979,7 @@ static void map_free_internals(struct gc_map *map) {
     map->vals = NULL;
     map->table = NULL;
     map->len = map->cap = map->tcap = 0;
+    map->tbits = 0;
 }
 
 static gc_int map_find_hash(gc_map *map, gc_str key,
@@ -3983,12 +3987,12 @@ static gc_int map_find_hash(gc_map *map, gc_str key,
     if (!map->tcap) return -1;
     gc_int mask = map->tcap - 1;
     gc_int at = (gc_int)hash & mask;
-    unsigned int tag = (unsigned int)(hash >> 32);
-    unsigned long long entry;
+    unsigned int tag = gc_map_entry_tag(map, hash);
+    unsigned int entry;
     while ((entry = map->table[at]) != 0) {
-        if ((unsigned int)(entry >> 32) == tag) {
-            gc_int index = (gc_int)(unsigned int)entry - 1;
-            if (gc_eq(map->keys[index], key)) return index;
+        if ((entry >> map->tbits) == tag) {
+            gc_int index = (gc_int)(entry & (unsigned int)mask) - 1;
+            if (gc_eq(gc_map_key_str(map, index), key)) return index;
         }
         at = (at + 1) & mask;
     }
@@ -4001,20 +4005,22 @@ static gc_int map_find(gc_map *map, gc_str key) {
 
 GW_HOT static void map_reindex(gc_map *map, gc_int tcap) {
     if (tcap != map->tcap || !map->table) {
-        unsigned long long *table =
-            scratch_alloc_array(tcap, sizeof(unsigned long long));
+        unsigned int *table =
+            scratch_alloc_array(tcap, sizeof(unsigned int));
         free(map->table);
         map->table = table;
         map->tcap = tcap;
+        map->tbits = 0;
+        while ((1LL << map->tbits) < tcap) map->tbits++;
     }
-    memset(map->table, 0, sizeof(unsigned long long) * (size_t)tcap);
+    memset(map->table, 0, sizeof(unsigned int) * (size_t)tcap);
     gc_int mask = tcap - 1;
     for (gc_int i = 0; i < map->len; ++i) {
-        unsigned long long hash = gc_map_hash(map->keys[i]);
+        gc_str key = gc_map_key_str(map, i);
+        unsigned long long hash = gc_map_hash(key);
         gc_int at = (gc_int)hash & mask;
         while (map->table[at]) at = (at + 1) & mask;
-        map->table[at] = (hash & 0xffffffff00000000ULL) |
-                         (unsigned long long)(i + 1);
+        map->table[at] = gc_map_entry(map, hash, i);
     }
 }
 
@@ -4034,26 +4040,25 @@ GW_HOT void gc_map_set_slow(gc_map *map, gc_str key, gc_slot value,
         gc_map_val_set(map, found, value);
         return;
     }
-    if (map->len >= 4294967294LL) fail(0, "R004 map too large");
+    if (map->len >= (1LL << 30) * 7 / 8) fail(0, "R004 map too large");
     if (map->len == map->cap) {
         if (map->cap > LLONG_MAX / 2) fail(0, "R004 allocation too large");
         gc_int cap = map->cap ? map->cap * 2 : 8;
-        map->keys = scratch_realloc_array(map->keys, cap, sizeof(gc_str));
+        map->keys = scratch_realloc_array(map->keys, cap, sizeof(gc_map_key));
         map->vals = scratch_realloc_array(map->vals, cap,
             gc_map_val_width(map->tag));
         map->cap = cap;
     }
-    map->keys[map->len] = key;
+    gc_map_key_set(map, map->len, key);
     gc_map_val_set(map, map->len, value);
     map->len++;
-    if (map->len > map->tcap * 3 / 4)
+    if (map->len > map->tcap - map->tcap / 8)
         map_reindex(map, map->tcap ? map->tcap * 2 : 16);
     else {
         gc_int mask = map->tcap - 1;
         gc_int at = (gc_int)hash & mask;
         while (map->table[at]) at = (at + 1) & mask;
-        map->table[at] = (hash & 0xffffffff00000000ULL) |
-                         (unsigned long long)map->len;
+        map->table[at] = gc_map_entry(map, hash, map->len - 1);
     }
 }
 
@@ -4101,7 +4106,11 @@ gc_int gc_map_len(gc_map *map) { return map->len; }
 
 gc_arr gc_map_keys(gc_map *map) {
     gc_arr out = gc_array(map->len, GC_STR);
-    if (map->len) memcpy(out.data, map->keys, sizeof(gc_str) * (size_t)map->len);
+    for (gc_int i = 0; i < map->len; ++i) {
+        gc_str key = gc_map_key_str(map, i);
+        key.cp = count_cp(key.data, key.len);
+        ((gc_str *)out.data)[i] = key;
+    }
     return out;
 }
 
@@ -4181,7 +4190,7 @@ static void map_str_append(gc_map *map, gc_sb *sb) {
     gc_sb_append(sb, "{", 1);
     for (gc_int i = 0; i < map->len; ++i) {
         if (i) gc_sb_append(sb, ", ", 2);
-        gc_sb_append_str(sb, map->keys[i]);
+        gc_sb_append_str(sb, gc_map_key_str(map, i));
         gc_sb_append(sb, ": ", 2);
         gc_slot_str_append(gc_map_val_get(map, i), map->tag, map->aux, sb);
     }
@@ -4251,7 +4260,7 @@ gc_bool gc_map_eq(gc_map *a, gc_map *b) {
     eq_enter();
     gc_bool same = 1;
     for (gc_int i = 0; same && i < a->len; ++i) {
-        gc_int found = map_find(b, a->keys[i]);
+        gc_int found = map_find(b, gc_map_key_str(a, i));
         same = found >= 0 && gc_slot_eq(gc_map_val_get(a, i),
                                         gc_map_val_get(b, found),
                                         a->tag, a->aux);
@@ -9738,7 +9747,7 @@ gc_arr gc_regex_find_all(gc_str pattern, gc_str text, gc_str flags) {
         gc_str *row = (gc_str *)storage.data + i * stride;
         for (int g = 0; g < stride; g++)
             row[g] = gc_regex_span_str(text, matches.spans[i * stride + g]);
-        ((gc_arr *)out.data)[i] = (gc_arr){row, stride, 0, GC_STR, 0, 0};
+        ((gc_arr *)out.data)[i] = (gc_arr){row, stride, 0, 0, GC_STR, 0};
     }
     gwre_matches_free(&matches);
     gc_regex_release(entry);

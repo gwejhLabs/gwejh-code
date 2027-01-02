@@ -530,6 +530,9 @@ fn cache_path(source: &str, release: bool, libs: &[String], ffi: bool) -> Option
     // Checker revision: a stricter checker must not reuse an
     // executable cached before it existed.
     h = fnv(b"checker-e234-1", h);
+    // Emitter revision: generated-code layout changes (gc_arr
+    // field order) are not covered by the runtime hashes below.
+    h = fnv(b"emit-arr-layout-1", h);
     h = fnv(env::consts::OS.as_bytes(), h);
     h = fnv(env::consts::ARCH.as_bytes(), h);
     h = fnv(source.as_bytes(), h);
