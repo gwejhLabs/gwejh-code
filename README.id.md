@@ -68,7 +68,7 @@ library yang hilang. Pasang OpenSSL (`brew install openssl@3`
 di macOS) / SQLite, atau arahkan `GW_LIBSSL` / `GW_LIBSQLITE3`
 ke salinan yang dibundel. Build Linux
 arm64 dan macOS lebih baru dari platform acuan Linux x86-64.
-Release v2.1.6 menerbitkan Android arm64, Linux x86-64, Linux
+Release v2.1.7 menerbitkan Android arm64, Linux x86-64, Linux
 arm64, dan macOS arm64; arsip platform hanya diterbitkan bila
 job runner CI-nya lolos, jadi keberadaannya adalah buktinya.
 Build Windows dan 32-bit belum diterbitkan: leg CI-nya belum
@@ -80,7 +80,7 @@ tar -xzf <arsip>.tar.gz
 ./gw --version
 
 # Android arm64 (Termux): satu berkas polos
-mv gwejh-code-2.1.6-android-arm64 gw && chmod +x gw
+mv gwejh-code-2.1.7-android-arm64 gw && chmod +x gw
 ./gw --version
 ```
 

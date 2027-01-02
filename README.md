@@ -66,7 +66,7 @@ a clear `err` naming the missing library. Install OpenSSL
 (`brew install openssl@3` on macOS) / SQLite, or point
 `GW_LIBSSL` / `GW_LIBSQLITE3` at a bundled copy. The Linux
 arm64 and macOS builds are newer than the Linux x86-64 reference
-platform. Release v2.1.6 publishes Android arm64, Linux x86-64,
+platform. Release v2.1.7 publishes Android arm64, Linux x86-64,
 Linux arm64, and macOS arm64; a platform archive is published only
 when its CI runner job passed, so its presence is the evidence.
 Windows and 32-bit builds are not published yet: their CI legs are
@@ -78,7 +78,7 @@ tar -xzf <archive>.tar.gz
 ./gw --version
 
 # Android arm64 (Termux): one bare file
-mv gwejh-code-2.1.6-android-arm64 gw && chmod +x gw
+mv gwejh-code-2.1.7-android-arm64 gw && chmod +x gw
 ./gw --version
 ```
 
