@@ -1,4 +1,4 @@
-// M:N cooperative scheduler: spawn/async queue coroutine tasks
+// M:N cooperative scheduler (stage 2): spawn/async queue coroutine tasks
 // on a pool of worker threads (online CPUs clamped to 2..8, or
 // GW_WORKERS=1..64), not one thread per future. Inside a task,
 // await/recv/recv_timeout/select_recv/wait/sleep/yield suspend
@@ -11,6 +11,11 @@
 // like recv; try_recv stays none. select_recv(a, b, timeout_ms)
 // waits on several same-element channels at once and returns
 // (index, value?), (-1, none) on timeout.
+// A task whose slice (GW_TASK_SLICE_MS, default 5) expires
+// while another task is queued yields at loop back-edges and
+// function entry, blocking builtins in a task run on a
+// helper thread while it suspends, and a main thread blocked
+// with nothing able to wake it fails R013 deadlock.
 async fn work(n: int, ms: int) -> int {
     sleep_ms(ms)
     return n * n

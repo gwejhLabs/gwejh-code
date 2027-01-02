@@ -1,0 +1,8 @@
+// M:N deadlock detection: the consumer task waits on an
+// empty channel nobody can send to, and main blocks
+// awaiting it, so the runtime fails R013 instead of
+// hanging (both native and emitted, byte-identical).
+let ch = channel[int]()
+let consumer = spawn(fn() -> int { return ch.recv() })
+print("awaiting")
+print(await consumer)

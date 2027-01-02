@@ -1,0 +1,123 @@
+// M:N stage 2: safe-point preemption, blocking-call
+// offload, and many-task stress with checksum asserts.
+// Output is deterministic on any pool size; with
+// GW_WORKERS=1 (checked by hand) the hog case proves
+// preemption (stage 1 delivered the hog result first),
+// the accept case proves blocking offload (stage 1 hung:
+// the accept held the only worker), and the nested chain
+// proves suspending await at depth. Deadlock detection
+// (R013) is covered by runtime-fail/mn-deadlock.gw.
+async fn chain(n: int) -> int {
+    if n == 0 {
+        return 0
+    }
+    let inner = chain(n - 1)
+    return await inner + 1
+}
+print("chain:", await chain(64))
+// Preemption: the hog loops without awaiting, sleeping,
+// or yielding; the quick task must still deliver first.
+let done = channel[int]()
+let hog = spawn(fn() -> int {
+    let s = 0
+    let i = 0
+    while i < 20000000 {
+        s += i % 7
+        i += 1
+    }
+    done.send(s)
+    return s
+})
+let quick = spawn(fn() -> int {
+    done.send(42)
+    return 42
+})
+let first = done.recv()
+let second = done.recv()
+assert_eq(first, 42)
+assert_eq(second, 59999997)
+print("preempt:", first, second, await hog, await quick)
+// Many spawn: 512 tasks, checksum over the channel.
+let results = channel[int]()
+for i in range(512) {
+    let n = i
+    spawn(fn() -> int {
+        results.send(n * n)
+        return n
+    })
+}
+let spawn_sum = 0
+for i in range(512) {
+    spawn_sum += results.recv()
+}
+assert_eq(spawn_sum, 44608256)
+print("spawn512:", spawn_sum)
+// Producers: 32 tasks x 250 messages each.
+let inbox = channel[int]()
+for p in range(32) {
+    let producer = p
+    spawn(fn() -> int {
+        for j in range(250) {
+            inbox.send(producer * 1000 + j)
+        }
+        return producer
+    })
+}
+let prod_sum = 0
+for i in range(8000) {
+    prod_sum += inbox.recv()
+}
+assert_eq(prod_sum, 124996000)
+print("producers:", prod_sum)
+// Consumers first: 16 tasks suspend on recv, main feeds.
+let feed = channel[int]()
+let consumer_sum = channel[int]()
+for c in range(16) {
+    spawn(fn() -> int {
+        let s = 0
+        for k in range(100) {
+            s += feed.recv()
+        }
+        consumer_sum.send(s)
+        return s
+    })
+}
+for i in range(1600) {
+    feed.send(i)
+}
+let cons_sum = 0
+for c in range(16) {
+    cons_sum += consumer_sum.recv()
+}
+assert_eq(cons_sum, 1279200)
+print("consumers:", cons_sum)
+// Blocking offload: accept/recv/send/connect inside tasks.
+let listener = tcp_listen(0)
+let port = tcp_port(listener)
+let server = spawn(fn() -> str {
+    let c = tcp_accept(listener)
+    let data = str(tcp_recv(c, 64))
+    tcp_send(c, bytes("pong:" + data))
+    tcp_close(c)
+    return data
+})
+let client = spawn(fn() -> str {
+    sleep_ms(20)
+    let c = tcp_connect("127.0.0.1", port)
+    tcp_send(c, bytes("ping"))
+    let reply = str(tcp_recv(c, 64))
+    tcp_close(c)
+    return reply
+})
+print("blocking:", await server, await client)
+tcp_close(listener)
+// File IO inside tasks.
+let writer = spawn(fn() -> bool {
+    return write_file("gw212-mn2-emit-test.txt", "hello-file")
+})
+print("write:", await writer)
+let reader = spawn(fn() -> str {
+    return read_file("gw212-mn2-emit-test.txt")
+})
+print("read:", await reader)
+print("delete:", delete_file("gw212-mn2-emit-test.txt"))

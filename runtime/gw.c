@@ -1538,6 +1538,8 @@ typedef struct GcTask {
     gc_exc_frame *exc;
     int str_depth;
     int eq_depth;
+    gc_int slice_deadline_ms; /* safe-point preemption slice */
+    int safepoint_count; /* throttle for the clock check */
 } GcTask;
 typedef struct GcWaiter {
     GcTask *task;
@@ -2193,6 +2195,12 @@ void gc_enter(gc_int loc) {
     gc_int limit = state->depth_limit ? state->depth_limit
                                       : gc_depth_limit;
     if (++state->depth > limit) gc_too_deep(loc);
+    /* Safe point: only a queued task sets the flag, and
+     * gc_safepoint itself checks this thread runs a task
+     * whose slice expired, so foreign/main callers pay one
+     * relaxed load. Yielding here is safe: no runtime lock
+     * is held across a user-function entry. */
+    if (gc_preempt_pending) gc_safepoint();
 }
 void gc_leave(void) {
     if (gc_is_main()) {
@@ -2711,7 +2719,12 @@ void *gc_dl_open(const char *name) {
 void *gc_dl_sym(void *lib, const char *name) {
     return gw_plat_dl_sym(lib, name);
 }
-gc_arr gc_https_request(gc_str method, gc_str url, gc_str headers,
+/* Blocking-call offload (defined with the scheduler
+ * below): inside a task, run fn(arg) on a helper thread
+ * while the task suspends and return 1; elsewhere return
+ * 0 and the caller runs the operation inline. */
+static int gc_blocking_run(void (*fn)(void *), void *arg);
+static gc_arr gc_https_request_impl(gc_str method, gc_str url, gc_str headers,
                         gc_str body, gc_int timeout_ms, gc_int max_bytes) {
     gc_sandbox_require_net();
     char *url_c = gc_cstr_alloc(url);
@@ -2879,6 +2892,24 @@ done:
     return result;
 }
 
+struct GcHttpsJob { gc_str method, url, headers, body;
+                    gc_int timeout_ms, max_bytes; gc_arr result; };
+static void gc_https_job(void *p) {
+    struct GcHttpsJob *job = p;
+    job->result = gc_https_request_impl(job->method, job->url,
+        job->headers, job->body, job->timeout_ms,
+        job->max_bytes);
+}
+gc_arr gc_https_request(gc_str method, gc_str url,
+                        gc_str headers, gc_str body,
+                        gc_int timeout_ms, gc_int max_bytes) {
+    struct GcHttpsJob job = {method, url, headers, body,
+                             timeout_ms, max_bytes, {0}};
+    if (gc_blocking_run(gc_https_job, &job)) return job.result;
+    return gc_https_request_impl(method, url, headers, body,
+                                 timeout_ms, max_bytes);
+}
+
 /* ---- M:N scheduler, futures, channels ----
  * Stage 1 cooperative coroutines: spawn/async create a task
  * (a Future plus its own stack) queued on a pool of N worker
@@ -2893,9 +2924,28 @@ done:
  * spawn/await and producer/consumer pairs. The main thread
  * and foreign FFI threads are not tasks: their await/recv
  * keep blocking on the future/channel condvar while the pool
- * runs the producers. A task that blocks in a syscall or a
- * long computation still holds its worker (no preemption);
- * the pool size bounds that. Coroutine stacks are 8 MiB
+ * runs the producers.
+ * Stage 2: safe-point preemption yields a task whose time
+ * slice (GW_TASK_SLICE_MS, default 5, 0 disables) expired
+ * while another task is queued, checked at generated loop
+ * back-edges and at gc_enter (function entry, threaded
+ * programs only); it is cooperative, not async-signal
+ * preemption, so a long native/extern call still holds its
+ * worker until it returns. Blocking builtins (tcp
+ * accept/recv/send/connect/poll/recv_timeout/
+ * connect_timeout/reactor_wait, fd_poll, read/write/copy/
+ * list file, input, read_key, run_cmd, https_request) run
+ * on a detached helper thread while the task suspends, so
+ * they do not hold a worker; one helper per in-flight call,
+ * and a failed thread creation falls back to running the
+ * call inline on the worker. Deadlock detection: when the
+ * main thread blocks in an indefinite await/recv/
+ * recv_timeout/select_recv/future wait and no runnable or
+ * running task, timer, completing task, or blocking call
+ * can wake anything, the program fails R013 instead of
+ * hanging; it is disabled once an extern call or foreign
+ * thread exists, because C code could still send/close.
+ * Coroutine stacks are 8 MiB
  * mmap with a guard page, cached for reuse; the per-task
  * call-depth limit is 8192 (1 KiB per activation) so deep
  * recursion fails R006 instead of hitting the guard page.
@@ -2936,13 +2986,95 @@ static gw_plat_cond gc_sched_cond = GW_PLAT_COND_INIT;
 static GcTask *gc_run_head, *gc_run_tail;
 static GcTask *gc_timer_head;
 static int gc_sched_started;
+/* Stage-2 accounting, all under gc_sched_mutex except the
+ * pending flag (relaxed atomic, read at safe points). */
+volatile int gc_preempt_pending;
+static gc_int gc_slice_ms = 5;
+static int gc_sched_running; /* tasks on a worker now */
+static int gc_sched_waiting; /* tasks suspended (state 2) */
+static int gc_sched_completing; /* done, wake not yet sent */
+static int gc_blocking_inflight; /* helper-thread calls */
+static volatile int gc_ext_blocked; /* non-task waiters */
+static volatile void *gc_ext_wait_obj; /* its future/channel,
+                                          NULL = select */
+static int gc_ext_wake_pending; /* wake delivered to it,
+                                   not yet observed */
 static void *gc_worker_main(void *arg);
+/* Caller holds gc_sched_mutex. Deadlock check (stage 2):
+ * a non-task thread (in practice main; foreign/extern
+ * disables the check) is blocked indefinitely and nothing
+ * can wake it or any waiting task: no runnable or running
+ * task, no timer, no completing task whose wake is still
+ * in flight, and no blocking helper call. Failing R013
+ * beats hanging forever; the counts name the shape. */
+static void gc_deadlock_check_locked(void) {
+    if (!gc_ext_blocked || gc_ext_wake_pending ||
+        gc_run_head || gc_timer_head || gc_sched_running ||
+        gc_sched_completing || gc_blocking_inflight)
+        return;
+    if (gc_foreign_active || gc_locked_alloc_only) return;
+    fprintf(stderr,
+            "R013 deadlock: %d task(s) waiting and the main "
+            "thread blocked, with no runnable task, timer, "
+            "or blocking call able to wake them\n",
+            gc_sched_waiting);
+    fflush(stderr);
+    exit(1);
+}
+/* Non-task indefinite wait registration for the deadlock
+ * check. Begin is called with the future/channel/select
+ * mutex held (after the ready check, before cond_wait),
+ * matching the task waiter lock order object -> sched. */
+static void gc_ext_block_begin(void *obj) {
+#if GC_CORO
+    gw_plat_mutex_lock(&gc_sched_mutex);
+    gc_ext_blocked++;
+    gc_ext_wait_obj = obj;
+    /* Any earlier wake was observed by the ready check
+     * the caller just made under the object mutex. */
+    gc_ext_wake_pending = 0;
+    gc_deadlock_check_locked();
+    gw_plat_mutex_unlock(&gc_sched_mutex);
+#else
+    (void)obj;
+#endif
+}
+static void gc_ext_block_end(void) {
+#if GC_CORO
+    gw_plat_mutex_lock(&gc_sched_mutex);
+    if (gc_ext_blocked > 0) gc_ext_blocked--;
+    if (!gc_ext_blocked) {
+        gc_ext_wait_obj = NULL;
+        gc_ext_wake_pending = 0;
+    }
+    gw_plat_mutex_unlock(&gc_sched_mutex);
+#endif
+}
+/* A wake is being delivered to non-task waiters (channel
+ * send/close, future done): if it targets the object the
+ * blocked main thread waits on (or any channel, for
+ * select), the deadlock check must stay quiet until main
+ * observes it, even if every task then finishes. Caller
+ * holds the object mutex, before signalling, matching the
+ * object -> sched lock order of gc_ext_block_begin. */
+static void gc_ext_wake_note(void *obj) {
+#if GC_CORO
+    if (!gc_ext_blocked) return;
+    if (gc_ext_wait_obj && gc_ext_wait_obj != obj) return;
+    gw_plat_mutex_lock(&gc_sched_mutex);
+    gc_ext_wake_pending++;
+    gw_plat_mutex_unlock(&gc_sched_mutex);
+#else
+    (void)obj;
+#endif
+}
 /* Caller holds gc_sched_mutex. */
 static void gc_run_enqueue_locked(GcTask *task) {
     task->next_run = NULL;
     if (gc_run_tail) gc_run_tail->next_run = task;
     else gc_run_head = task;
     gc_run_tail = task;
+    if (gc_slice_ms > 0) gc_preempt_pending = 1;
     gw_plat_cond_signal(&gc_sched_cond);
 }
 /* Caller holds gc_sched_mutex. */
@@ -2970,6 +3102,7 @@ static int gc_task_wake(GcTask *task, unsigned long long gen) {
     if (task->state == 2 && task->gen == gen) {
         if (task->deadline_ms) gc_timer_remove_locked(task);
         task->state = 0;
+        gc_sched_waiting--;
         gc_run_enqueue_locked(task);
         woke = 1;
     }
@@ -3062,6 +3195,86 @@ static void gc_task_yield(GcTask *task) {
     gc_ctx_switch(task->regs, gc_state()->sched_regs);
     gw_plat_mutex_unlock(&gc_sched_mutex);
 }
+/* Safe-point preemption: yield the current task when its
+ * slice expired and another task is queued. The counter
+ * throttles the clock check to one per 1024 safe points;
+ * the pending flag (queue non-empty) gates entry, so an
+ * uncontended task pays nothing here. On resume the worker
+ * dispatch has already granted a fresh slice. */
+void gc_safepoint(void) {
+    GcTask *task = gc_state()->task;
+    if (!task || gc_slice_ms <= 0) return;
+    if (++task->safepoint_count < 1024) return;
+    task->safepoint_count = 0;
+    if (gc_sched_now_ms() < task->slice_deadline_ms) return;
+    gw_plat_mutex_lock(&gc_sched_mutex);
+    if (!gc_run_head) {
+        task->slice_deadline_ms =
+            gc_sched_now_ms() + gc_slice_ms;
+        gw_plat_mutex_unlock(&gc_sched_mutex);
+        return;
+    }
+    task->state = 0;
+    gc_run_enqueue_locked(task);
+    gc_ctx_switch(task->regs, gc_state()->sched_regs);
+    gw_plat_mutex_unlock(&gc_sched_mutex);
+}
+/* Blocking-call offload: run fn(arg) on a detached helper
+ * thread while the task suspends, so a blocking syscall
+ * does not hold a worker. The helper marks itself a worker
+ * (allocation stays on the locked path; the suspended task
+ * still counts as active, so collection stays refused) and
+ * wakes the task under the scheduler mutex in the same
+ * critical section that drops the in-flight count, so the
+ * deadlock check never sees a gap. arg lives on the task
+ * stack, which stays valid while suspended, and the helper
+ * touches it only inside fn, before the wake. Returns 0
+ * (run inline) off-task or when the thread cannot start. */
+typedef struct {
+    void (*fn)(void *);
+    void *arg;
+    GcTask *task;
+    unsigned long long gen;
+} GcBlockingJob;
+static void *gc_blocking_main(void *p) {
+    GcBlockingJob *job = p;
+    gc_state()->is_worker = 1;
+    job->fn(job->arg);
+    gw_plat_mutex_lock(&gc_sched_mutex);
+    gc_blocking_inflight--;
+    GcTask *task = job->task;
+    if (task->state == 2 && task->gen == job->gen) {
+        task->state = 0;
+        gc_sched_waiting--;
+        gc_run_enqueue_locked(task);
+    }
+    gw_plat_mutex_unlock(&gc_sched_mutex);
+    free(job);
+    return NULL;
+}
+static int gc_blocking_run(void (*fn)(void *), void *arg) {
+    GcTask *task = gc_state()->task;
+    if (!task) return 0;
+    GcBlockingJob *job = malloc(sizeof(GcBlockingJob));
+    if (!job) return 0;
+    job->fn = fn;
+    job->arg = arg;
+    job->task = task;
+    job->gen = ++task->gen;
+    gw_plat_mutex_lock(&gc_sched_mutex);
+    gc_blocking_inflight++;
+    gw_plat_thread thread;
+    if (gw_plat_thread_create(&thread, gc_blocking_main,
+                              job) != 0) {
+        gc_blocking_inflight--;
+        gw_plat_mutex_unlock(&gc_sched_mutex);
+        free(job);
+        return 0;
+    }
+    gw_plat_thread_detach(&thread);
+    gc_task_suspend(task, 0);
+    return 1;
+}
 /* Coroutine stack cache: 8 MiB usable plus a guard page.
  * Virtual only until touched; the cache is capped so a burst
  * of tasks does not pin address space. */
@@ -3104,6 +3317,11 @@ static int gc_sched_worker_count(void) {
 static void gc_sched_ensure_locked(void) {
     if (gc_sched_started) return;
     gc_sched_started = 1;
+    const char *slice = getenv("GW_TASK_SLICE_MS");
+    if (slice && *slice) {
+        long n = strtol(slice, NULL, 10);
+        gc_slice_ms = n < 0 ? 0 : n > 1000 ? 1000 : n;
+    }
     int want = gc_sched_worker_count();
     int started = 0;
     for (int i = 0; i < want; i++) {
@@ -3150,11 +3368,13 @@ static void *gc_worker_main(void *arg) {
             gc_timer_remove_locked(task);
             if (task->state == 2) {
                 task->state = 0;
+                gc_sched_waiting--;
                 gc_run_enqueue_locked(task);
             }
         }
         GcTask *task = gc_run_head;
         if (!task) {
+            gc_deadlock_check_locked();
             if (gc_timer_head) {
                 gc_int wait = gc_timer_head->deadline_ms - now;
                 if (wait < 0) wait = 0;
@@ -3167,9 +3387,16 @@ static void *gc_worker_main(void *arg) {
             continue;
         }
         gc_run_head = task->next_run;
-        if (!gc_run_head) gc_run_tail = NULL;
+        if (!gc_run_head) {
+            gc_run_tail = NULL;
+            gc_preempt_pending = 0;
+        }
         task->next_run = NULL;
         task->state = 1;
+        gc_sched_running++;
+        task->safepoint_count = 0;
+        task->slice_deadline_ms = gc_slice_ms > 0
+            ? gc_sched_now_ms() + gc_slice_ms : 0;
         state->task = task;
         state->depth = task->depth;
         state->exc = task->exc;
@@ -3190,7 +3417,10 @@ static void *gc_worker_main(void *arg) {
         state->exc = NULL;
         state->str_depth = 0;
         state->eq_depth = 0;
+        gc_sched_running--;
+        if (task->state == 2) gc_sched_waiting++;
         if (task->state == 3) {
+            gc_sched_completing++;
             /* The task is fully switched out: only now drop
              * the active count and wake awaiters, so an
              * awaiter that immediately collects or resets
@@ -3205,10 +3435,24 @@ static void *gc_worker_main(void *arg) {
             gc_future_wake(future);
             if (map) gc_stack_release(map);
             gw_plat_mutex_lock(&gc_sched_mutex);
+            gc_sched_completing--;
         }
     }
     return NULL;
 }
+#else
+/* No context switch on this platform: no safe-point
+ * preemption, no blocking offload, no deadlock check;
+ * thread-per-future blocking is the stage-1 fallback. */
+volatile int gc_preempt_pending;
+void gc_safepoint(void) {}
+static int gc_blocking_run(void (*fn)(void *), void *arg) {
+    (void)fn; (void)arg;
+    return 0;
+}
+static void gc_ext_block_begin(void *obj) { (void)obj; }
+static void gc_ext_block_end(void) {}
+static void gc_ext_wake_note(void *obj) { (void)obj; }
 #endif /* GC_CORO */
 static void gc_workers_decrement(void) {
     gw_plat_mutex_lock(&gc_arena_mutex);
@@ -3218,6 +3462,7 @@ static void gc_workers_decrement(void) {
 }
 static void gc_future_wake(GcFuture *future) {
     gw_plat_mutex_lock(&future->mutex);
+    gc_ext_wake_note(future);
     gw_plat_cond_broadcast(&future->ready);
     gw_plat_mutex_unlock(&future->mutex);
 #if GC_CORO
@@ -3365,8 +3610,12 @@ gc_slot gc_await(gc_rec rec, gc_int loc) {
         gw_plat_mutex_lock(&future->mutex);
     }
 #endif
-    while (!future->done)
-        gw_plat_cond_wait(&future->ready, &future->mutex);
+    if (!future->done) {
+        gc_ext_block_begin(future);
+        while (!future->done)
+            gw_plat_cond_wait(&future->ready, &future->mutex);
+        gc_ext_block_end();
+    }
     int failed = future->failed;
     gc_slot result = future->result;
     gc_str error = future->error;
@@ -3421,6 +3670,7 @@ void gc_channel_send(gc_rec rec, gc_slot value) {
         }
     }
     channel->queue[channel->head + channel->len++] = value;
+    gc_ext_wake_note(channel);
     gw_plat_cond_signal(&channel->ready);
     gw_plat_mutex_unlock(&channel->mutex);
     gc_select_broadcast();
@@ -3468,8 +3718,12 @@ gc_slot gc_channel_recv(gc_rec rec, gc_int loc) {
     }
 #endif
     gw_plat_mutex_lock(&channel->mutex);
-    while (channel->len == 0 && !channel->closed)
-        gw_plat_cond_wait(&channel->ready, &channel->mutex);
+    if (channel->len == 0 && !channel->closed) {
+        gc_ext_block_begin(channel);
+        while (channel->len == 0 && !channel->closed)
+            gw_plat_cond_wait(&channel->ready, &channel->mutex);
+        gc_ext_block_end();
+    }
     if (channel->len == 0) {
         gw_plat_mutex_unlock(&channel->mutex);
         gc_recv_throw_closed(loc);
@@ -3482,6 +3736,7 @@ void gc_channel_close(gc_rec rec) {
     GcChannel *channel = rec[0].p;
     gw_plat_mutex_lock(&channel->mutex);
     channel->closed = 1;
+    gc_ext_wake_note(channel);
     gw_plat_cond_broadcast(&channel->ready);
     gw_plat_mutex_unlock(&channel->mutex);
     gc_select_broadcast();
@@ -3537,8 +3792,13 @@ gc_bool gc_future_wait(gc_rec rec, gc_int timeout_ms) {
 #endif
     gw_plat_mutex_lock(&future->mutex);
     if (timeout_ms < 0) {
-        while (!future->done)
-            gw_plat_cond_wait(&future->ready, &future->mutex);
+        if (!future->done) {
+            gc_ext_block_begin(future);
+            while (!future->done)
+                gw_plat_cond_wait(&future->ready,
+                                  &future->mutex);
+            gc_ext_block_end();
+        }
     } else if (timeout_ms > 0) {
         gc_int deadline = gc_cond_deadline_ms(timeout_ms);
         while (!future->done) {
@@ -3604,8 +3864,13 @@ gc_int gc_channel_recv_timeout(gc_rec rec, gc_int timeout_ms, gc_slot *out) {
 #endif
     gw_plat_mutex_lock(&channel->mutex);
     if (timeout_ms < 0) {
-        while (channel->len == 0 && !channel->closed)
-            gw_plat_cond_wait(&channel->ready, &channel->mutex);
+        if (channel->len == 0 && !channel->closed) {
+            gc_ext_block_begin(channel);
+            while (channel->len == 0 && !channel->closed)
+                gw_plat_cond_wait(&channel->ready,
+                                  &channel->mutex);
+            gc_ext_block_end();
+        }
     } else if (timeout_ms > 0) {
         gc_int deadline = gc_cond_deadline_ms(timeout_ms);
         while (channel->len == 0 && !channel->closed) {
@@ -3719,12 +3984,14 @@ gc_int gc_channel_select(gc_rec *channels, gc_int count,
 #endif
     gc_int deadline =
         timeout_ms > 0 ? gc_cond_deadline_ms(timeout_ms) : 0;
+    int ext_counted = 0;
     gw_plat_mutex_lock(&gc_select_mutex);
     for (;;) {
         int all_closed = 1;
         for (gc_int i = 0; i < count; i++) {
             if (gc_channel_try_recv(channels[i], out)) {
                 gw_plat_mutex_unlock(&gc_select_mutex);
+                if (ext_counted) gc_ext_block_end();
                 return i;
             }
             if (!gc_channel_closed_empty(channels[i]))
@@ -3732,6 +3999,7 @@ gc_int gc_channel_select(gc_rec *channels, gc_int count,
         }
         if (all_closed) {
             gw_plat_mutex_unlock(&gc_select_mutex);
+            if (ext_counted) gc_ext_block_end();
             return -2;
         }
         if (timeout_ms == 0) {
@@ -3739,6 +4007,10 @@ gc_int gc_channel_select(gc_rec *channels, gc_int count,
             return -1;
         }
         if (timeout_ms < 0) {
+            if (!ext_counted) {
+                gc_ext_block_begin(NULL);
+                ext_counted = 1;
+            }
             gw_plat_cond_wait(&gc_select_cond, &gc_select_mutex);
         } else {
             gc_int remain = deadline - (gc_int)gw_plat_now_ms();
@@ -3751,9 +4023,11 @@ gc_int gc_channel_select(gc_rec *channels, gc_int count,
                 for (gc_int i = 0; i < count; i++)
                     if (gc_channel_try_recv(channels[i], out)) {
                         gw_plat_mutex_unlock(&gc_select_mutex);
+                        if (ext_counted) gc_ext_block_end();
                         return i;
                     }
                 gw_plat_mutex_unlock(&gc_select_mutex);
+                if (ext_counted) gc_ext_block_end();
                 return -1;
             }
         }
@@ -4055,7 +4329,17 @@ gc_arr gc_args(void) {
     return out;
 }
 
+static gc_str gc_input_impl(void);
+struct GcInputJob { gc_str result; };
+static void gc_input_job(void *p) {
+    ((struct GcInputJob *)p)->result = gc_input_impl();
+}
 gc_str gc_input(void) {
+    struct GcInputJob job = {{0}};
+    if (gc_blocking_run(gc_input_job, &job)) return job.result;
+    return gc_input_impl();
+}
+static gc_str gc_input_impl(void) {
     size_t cap = 256, len = 0;
     char *buf = scratch_alloc(cap);
     int c;
@@ -4089,7 +4373,20 @@ gc_bool gc_term_raw(gc_bool on) {
     if (on && !was) atexit(gc_term_restore);
     return 1;
 }
+static gc_str gc_read_key_impl(gc_int);
+struct GcReadKeyJob { gc_int timeout_ms; gc_str result; };
+static void gc_read_key_job(void *p) {
+    struct GcReadKeyJob *job = p;
+    job->result = gc_read_key_impl(job->timeout_ms);
+}
 gc_str gc_read_key(gc_int timeout_ms) {
+    struct GcReadKeyJob job = {timeout_ms, {0}};
+    if (timeout_ms > 0 &&
+        gc_blocking_run(gc_read_key_job, &job))
+        return job.result;
+    return gc_read_key_impl(timeout_ms);
+}
+static gc_str gc_read_key_impl(gc_int timeout_ms) {
     char buf[32];
     int n = gw_plat_term_read_key(buf, sizeof buf, timeout_ms);
     if (n <= 0) return gc_string("", 0);
@@ -4339,7 +4636,20 @@ GW_HOT gc_str gc_substr(gc_str s, gc_int start, gc_int end, gc_int loc) {
     return make_str(s.data + from, to - from, 0, end - start);
 }
 
+static gc_str gc_read_file_impl(gc_str, gc_int);
+struct GcReadFileJob { gc_str path; gc_int loc; gc_str result; };
+static void gc_read_file_job(void *p) {
+    struct GcReadFileJob *job = p;
+    job->result = gc_read_file_impl(job->path, job->loc);
+}
 gc_str gc_read_file(gc_str path, gc_int loc) {
+    struct GcReadFileJob job = {path, loc, {0}};
+    if (gc_blocking_run(gc_read_file_job, &job))
+        return job.result;
+    return gc_read_file_impl(path, loc);
+}
+static gc_str gc_read_file_impl(gc_str path, gc_int loc) {
+    gc_sandbox_require_fs();
     char *name = path_of(path);
     gc_sandbox_require_fs_path(name);
     FILE *f = name ? fopen(name, "rb") : NULL;
@@ -4363,7 +4673,22 @@ gc_str gc_read_file(gc_str path, gc_int loc) {
     return out;
 }
 
+static gc_bool gc_write_file_impl(gc_str, gc_str, gc_int);
+struct GcWriteFileJob { gc_str path, data; gc_int append;
+                        gc_bool result; };
+static void gc_write_file_job(void *p) {
+    struct GcWriteFileJob *job = p;
+    job->result = gc_write_file_impl(job->path, job->data,
+                                     job->append);
+}
 gc_bool gc_write_file(gc_str path, gc_str data, gc_int append) {
+    struct GcWriteFileJob job = {path, data, append, 0};
+    if (gc_blocking_run(gc_write_file_job, &job))
+        return job.result;
+    return gc_write_file_impl(path, data, append);
+}
+static gc_bool gc_write_file_impl(gc_str path, gc_str data, gc_int append) {
+    gc_sandbox_require_fs();
     char *name = path_of(path);
     gc_sandbox_require_fs_path(name);
     FILE *f = name ? fopen(name, append ? "ab" : "wb") : NULL;
@@ -4393,7 +4718,19 @@ gc_str gc_rand_bytes(gc_int n, gc_int loc) {
 void gc_print_bytes(gc_str s) { gc_print_str(gc_hex(s)); }
 
 /* TCP: handles are platform sockets as integers, -1 on error. */
+static gc_int gc_tcp_connect_impl(gc_str, gc_int);
+struct GcTcpConnectJob { gc_str host; gc_int port, result; };
+static void gc_tcp_connect_job(void *p) {
+    struct GcTcpConnectJob *job = p;
+    job->result = gc_tcp_connect_impl(job->host, job->port);
+}
 gc_int gc_tcp_connect(gc_str host, gc_int port) {
+    struct GcTcpConnectJob job = {host, port, -1};
+    if (gc_blocking_run(gc_tcp_connect_job, &job))
+        return job.result;
+    return gc_tcp_connect_impl(host, port);
+}
+static gc_int gc_tcp_connect_impl(gc_str host, gc_int port) {
     gc_sandbox_require_net();
     if (!valid_port(port, 0)) return -1;
     char *name = path_of(host);
@@ -4421,7 +4758,20 @@ gc_int gc_tcp_listen(gc_int port) {
     return gc_sandbox_register_fd((gc_int)fd);
 }
 
+static gc_int gc_tcp_accept_impl(gc_int);
+struct GcTcpAcceptJob { gc_int fd, result; };
+static void gc_tcp_accept_job(void *p) {
+    struct GcTcpAcceptJob *job = p;
+    job->result = gc_tcp_accept_impl(job->fd);
+}
 gc_int gc_tcp_accept(gc_int fd) {
+    gc_sandbox_require_net_fd(fd);
+    struct GcTcpAcceptJob job = {fd, -1};
+    if (gc_blocking_run(gc_tcp_accept_job, &job))
+        return job.result;
+    return gc_tcp_accept_impl(fd);
+}
+static gc_int gc_tcp_accept_impl(gc_int fd) {
     gc_sandbox_require_net_fd(fd);
     if (!valid_fd(fd)) return -1;
     gw_plat_socket client = gw_plat_socket_accept((gw_plat_socket)fd);
@@ -4429,7 +4779,21 @@ gc_int gc_tcp_accept(gc_int fd) {
         gw_plat_socket_no_sigpipe(client);
     return gc_sandbox_register_fd((gc_int)client);
 }
+
+static gc_int gc_tcp_send_impl(gc_int, gc_str);
+struct GcTcpSendJob { gc_int fd; gc_str data; gc_int result; };
+static void gc_tcp_send_job(void *p) {
+    struct GcTcpSendJob *job = p;
+    job->result = gc_tcp_send_impl(job->fd, job->data);
+}
 gc_int gc_tcp_send(gc_int fd, gc_str data) {
+    gc_sandbox_require_net_fd(fd);
+    struct GcTcpSendJob job = {fd, data, -1};
+    if (gc_blocking_run(gc_tcp_send_job, &job))
+        return job.result;
+    return gc_tcp_send_impl(fd, data);
+}
+static gc_int gc_tcp_send_impl(gc_int fd, gc_str data) {
     gc_sandbox_require_net_fd(fd);
     if (!valid_fd(fd)) return -1;
     gc_int done = 0;
@@ -4468,7 +4832,20 @@ static gc_str recv_exact(gc_int fd, gc_int max) {
     return out;
 }
 
+static gc_str gc_tcp_recv_impl(gc_int, gc_int);
+struct GcTcpRecvJob { gc_int fd, max; gc_str result; };
+static void gc_tcp_recv_job(void *p) {
+    struct GcTcpRecvJob *job = p;
+    job->result = gc_tcp_recv_impl(job->fd, job->max);
+}
 gc_str gc_tcp_recv(gc_int fd, gc_int max) {
+    gc_sandbox_require_net_fd(fd);
+    struct GcTcpRecvJob job = {fd, max, {0}};
+    if (gc_blocking_run(gc_tcp_recv_job, &job))
+        return job.result;
+    return gc_tcp_recv_impl(fd, max);
+}
+static gc_str gc_tcp_recv_impl(gc_int fd, gc_int max) {
     gc_sandbox_require_net_fd(fd);
     if (max <= 0) return gc_string("", 0);
     return recv_exact(fd, max);
@@ -5522,7 +5899,21 @@ gc_bool gc_make_dir(gc_str path) {
     free(copy);
     return ok;
 }
+static gc_bool gc_write_atomic_impl(gc_str, gc_str, gc_int);
+struct GcWriteAtomicJob { gc_str path, data; gc_int mode;
+                          gc_bool result; };
+static void gc_write_atomic_job(void *p) {
+    struct GcWriteAtomicJob *job = p;
+    job->result = gc_write_atomic_impl(job->path, job->data,
+                                       job->mode);
+}
 gc_bool gc_write_atomic(gc_str path, gc_str data, gc_int mode) {
+    struct GcWriteAtomicJob job = {path, data, mode, 0};
+    if (gc_blocking_run(gc_write_atomic_job, &job))
+        return job.result;
+    return gc_write_atomic_impl(path, data, mode);
+}
+static gc_bool gc_write_atomic_impl(gc_str path, gc_str data, gc_int mode) {
     gc_sandbox_require_fs();
     if (!path.len || !valid_mode(mode)) return 0;
     char *target = path_of(path);
@@ -5569,7 +5960,21 @@ static gc_int poll_flag(short revents, short wanted) {
     return 0;
 }
 
+static gc_int gc_tcp_poll_impl(gc_int, gc_int);
+struct GcTcpPollJob { gc_int fd, timeout_ms, result; };
+static void gc_tcp_poll_job(void *p) {
+    struct GcTcpPollJob *job = p;
+    job->result = gc_tcp_poll_impl(job->fd, job->timeout_ms);
+}
 gc_int gc_tcp_poll(gc_int fd, gc_int timeout_ms) {
+    gc_sandbox_require_net_fd(fd);
+    struct GcTcpPollJob job = {fd, timeout_ms, -1};
+    if (timeout_ms != 0 &&
+        gc_blocking_run(gc_tcp_poll_job, &job))
+        return job.result;
+    return gc_tcp_poll_impl(fd, timeout_ms);
+}
+static gc_int gc_tcp_poll_impl(gc_int fd, gc_int timeout_ms) {
     gc_sandbox_require_net_fd(fd);
     if (!valid_fd(fd)) return -1;
     gw_plat_pollfd pfd = {(gw_plat_socket)fd, GW_PLAT_POLLIN, 0};
@@ -5578,7 +5983,23 @@ gc_int gc_tcp_poll(gc_int fd, gc_int timeout_ms) {
                      : ready == 0 ? 0 : -1;
 }
 
-gc_arr gc_fd_poll(gc_arr fds, gc_int timeout_ms, gc_int write_ready) {
+static gc_arr gc_fd_poll_impl(gc_arr, gc_int, gc_int);
+struct GcFdPollJob { gc_arr fds; gc_int timeout_ms, write_ready;
+                     gc_arr result; };
+static void gc_fd_poll_job(void *p) {
+    struct GcFdPollJob *job = p;
+    job->result = gc_fd_poll_impl(job->fds, job->timeout_ms,
+                                  job->write_ready);
+}
+gc_arr gc_fd_poll(gc_arr fds, gc_int timeout_ms,
+                  gc_int write_ready) {
+    struct GcFdPollJob job = {fds, timeout_ms, write_ready, {0}};
+    if (fds.len > 0 && timeout_ms != 0 &&
+        gc_blocking_run(gc_fd_poll_job, &job))
+        return job.result;
+    return gc_fd_poll_impl(fds, timeout_ms, write_ready);
+}
+static gc_arr gc_fd_poll_impl(gc_arr fds, gc_int timeout_ms, gc_int write_ready) {
     gc_sandbox_require_net();
     gc_arr out = gc_array(fds.len, GC_INT);
     if (!fds.len) {
@@ -5607,7 +6028,24 @@ gc_arr gc_fd_poll(gc_arr fds, gc_int timeout_ms, gc_int write_ready) {
     free(pfds);
     return out;
 }
-gc_str gc_tcp_recv_timeout(gc_int fd, gc_int max, gc_int timeout_ms) {
+
+static gc_str gc_tcp_recv_timeout_impl(gc_int, gc_int, gc_int);
+struct GcTcpRecvTimeoutJob { gc_int fd, max, timeout_ms;
+                             gc_str result; };
+static void gc_tcp_recv_timeout_job(void *p) {
+    struct GcTcpRecvTimeoutJob *job = p;
+    job->result = gc_tcp_recv_timeout_impl(
+        job->fd, job->max, job->timeout_ms);
+}
+gc_str gc_tcp_recv_timeout(gc_int fd, gc_int max,
+                           gc_int timeout_ms) {
+    struct GcTcpRecvTimeoutJob job = {fd, max, timeout_ms, {0}};
+    if (timeout_ms != 0 &&
+        gc_blocking_run(gc_tcp_recv_timeout_job, &job))
+        return job.result;
+    return gc_tcp_recv_timeout_impl(fd, max, timeout_ms);
+}
+static gc_str gc_tcp_recv_timeout_impl(gc_int fd, gc_int max, gc_int timeout_ms) {
     gc_sandbox_require_net();
     if (max <= 0) return gc_string("", 0);
     if (gc_tcp_poll(fd, timeout_ms) != 1) return gc_string("", 0);
@@ -5635,8 +6073,24 @@ gc_bool gc_tcp_set_nonblocking(gc_int fd, gc_bool on) {
     return gw_plat_socket_set_nonblock((gw_plat_socket)fd,
                                        on != 0) == 0;
 }
+
+static gc_int gc_tcp_connect_timeout_impl(gc_str, gc_int, gc_int);
+struct GcTcpConnectTimeoutJob { gc_str host; gc_int port;
+                                gc_int timeout_ms, result; };
+static void gc_tcp_connect_timeout_job(void *p) {
+    struct GcTcpConnectTimeoutJob *job = p;
+    job->result = gc_tcp_connect_timeout_impl(
+        job->host, job->port, job->timeout_ms);
+}
 gc_int gc_tcp_connect_timeout(gc_str host, gc_int port,
                               gc_int timeout_ms) {
+    struct GcTcpConnectTimeoutJob job = {host, port,
+                                         timeout_ms, -1};
+    if (gc_blocking_run(gc_tcp_connect_timeout_job, &job))
+        return job.result;
+    return gc_tcp_connect_timeout_impl(host, port, timeout_ms);
+}
+static gc_int gc_tcp_connect_timeout_impl(gc_str host, gc_int port, gc_int timeout_ms) {
     gc_sandbox_require_net();
     if (!valid_port(port, 0)) return -1;
     if (timeout_ms < 0) return gc_tcp_connect(host, port);
@@ -5768,7 +6222,22 @@ void gc_tcp_reactor_close(gc_int handle) {
 /* Flat [fd, flags, ...] for every ready fd, [] on timeout or a
  * bad handle. timeout_ms < 0 waits forever, 0 polls. At most 512
  * fds per call; level triggering re-reports the rest next call. */
+static gc_arr gc_tcp_reactor_wait_impl(gc_int, gc_int);
+struct GcReactorWaitJob { gc_int handle, timeout_ms;
+                          gc_arr result; };
+static void gc_reactor_wait_job(void *p) {
+    struct GcReactorWaitJob *job = p;
+    job->result = gc_tcp_reactor_wait_impl(job->handle,
+                                           job->timeout_ms);
+}
 gc_arr gc_tcp_reactor_wait(gc_int handle, gc_int timeout_ms) {
+    struct GcReactorWaitJob job = {handle, timeout_ms, {0}};
+    if (timeout_ms != 0 &&
+        gc_blocking_run(gc_reactor_wait_job, &job))
+        return job.result;
+    return gc_tcp_reactor_wait_impl(handle, timeout_ms);
+}
+static gc_arr gc_tcp_reactor_wait_impl(gc_int handle, gc_int timeout_ms) {
     gc_sandbox_require_net();
     gw_plat_mutex_lock(&gw_reactor_mutex);
     GwReactor *reactor = reactor_of(handle);
@@ -11609,6 +12078,19 @@ static int gc_list_dir_cb(const char *name, void *ctx_) {
     return ctx->out.len > 100000;
 }
 gc_arr gc_list_dir(gc_str path) {
+static gc_arr gc_list_dir_impl(gc_str);
+struct GcListDirJob { gc_str path; gc_arr result; };
+static void gc_list_dir_job(void *p) {
+    struct GcListDirJob *job = p;
+    job->result = gc_list_dir_impl(job->path);
+}
+gc_arr gc_list_dir(gc_str path) {
+    struct GcListDirJob job = {path, {0}};
+    if (gc_blocking_run(gc_list_dir_job, &job))
+        return job.result;
+    return gc_list_dir_impl(path);
+}
+static gc_arr gc_list_dir_impl(gc_str path) {
     char *dir_path = cstr_copy(path);
     gc_sandbox_require_fs_path(dir_path);
     GcListDirCtx ctx;
@@ -11645,7 +12127,20 @@ gc_arr gc_file_size(gc_str path) {
     gc_int size = (gc_int)info.size;
     return gc_opt_some(&size, GC_INT, 0);
 }
+static gc_bool gc_copy_file_impl(gc_str, gc_str);
+struct GcCopyFileJob { gc_str from, to; gc_bool result; };
+static void gc_copy_file_job(void *p) {
+    struct GcCopyFileJob *job = p;
+    job->result = gc_copy_file_impl(job->from, job->to);
+}
 gc_bool gc_copy_file(gc_str from, gc_str to) {
+    struct GcCopyFileJob job = {from, to, 0};
+    if (gc_blocking_run(gc_copy_file_job, &job))
+        return job.result;
+    return gc_copy_file_impl(from, to);
+}
+static gc_bool gc_copy_file_impl(gc_str from, gc_str to) {
+    gc_sandbox_require_fs();
     char *src = cstr_copy(from);
     char *dst = cstr_copy(to);
     gc_sandbox_require_fs_path(src);
@@ -11734,7 +12229,26 @@ static void *gc_feed_main(void *arg) {
     return NULL;
 }
 #endif
-gc_rec gc_run_cmd(gc_arr argv, gc_str stdin_data, gc_int timeout_ms, gc_int max_output) {
+static gc_rec gc_run_cmd_impl(gc_arr, gc_str, gc_int, gc_int);
+struct GcRunCmdJob { gc_arr argv; gc_str stdin_data;
+                     gc_int timeout_ms, max_output;
+                     gc_rec result; };
+static void gc_run_cmd_job(void *p) {
+    struct GcRunCmdJob *job = p;
+    job->result = gc_run_cmd_impl(job->argv, job->stdin_data,
+                                  job->timeout_ms,
+                                  job->max_output);
+}
+gc_rec gc_run_cmd(gc_arr argv, gc_str stdin_data,
+                  gc_int timeout_ms, gc_int max_output) {
+    struct GcRunCmdJob job = {argv, stdin_data, timeout_ms,
+                              max_output, NULL};
+    if (gc_blocking_run(gc_run_cmd_job, &job))
+        return job.result;
+    return gc_run_cmd_impl(argv, stdin_data, timeout_ms,
+                           max_output);
+}
+static gc_rec gc_run_cmd_impl(gc_arr argv, gc_str stdin_data, gc_int timeout_ms, gc_int max_output) {
     gc_sandbox_require_process();
     gc_rec result = gc_record(3);
     result[0].i = -2;

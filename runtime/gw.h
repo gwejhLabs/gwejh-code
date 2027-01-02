@@ -193,6 +193,15 @@ void gc_cstr_pin(char *);
 void gc_enter(gc_int);
 void gc_too_deep(gc_int);
 void gc_leave(void);
+/* Safe-point preemption (M:N stage 2): set while a task is
+ * queued runnable; generated loop back-edges and gc_enter
+ * test it and call gc_safepoint, which yields the current
+ * task once its time slice (GW_TASK_SLICE_MS, default 5,
+ * 0 disables) expires. Cooperative only: a task in a long
+ * native/extern call or a blocking syscall that is not
+ * offloaded still holds its worker until it returns. */
+extern volatile int gc_preempt_pending;
+void gc_safepoint(void);
 /* Programs the compiler proved single-threaded (no async/spawn/
  * extern) carry the remaining call-depth budget in a hidden
  * register argument instead of a global counter: a call checks
@@ -247,10 +256,23 @@ void gc_throw(gc_slot, int, void *, gc_int);
  * rethrows on every await. Values crossing a channel/future
  * are shared by reference, so mutating a shared record from
  * two tasks needs a channel or other synchronization by the
- * program. No preemption: a task that never awaits, sleeps,
- * or yields (or blocks in a syscall) holds its worker.
- * Platforms without a context switch (Windows, other arches)
- * keep thread-per-future with blocking await/recv. */
+ * program. Stage 2 adds safe-point preemption (loop
+ * back-edges and function entry yield a task whose slice
+ * expired while another task is queued; not async-signal
+ * preemption, so a long native/extern call still holds its
+ * worker), blocking-call offload (tcp accept/recv/send/
+ * connect/poll/recv_timeout/connect_timeout/reactor_wait,
+ * fd_poll, read/write/copy/list file, input, read_key,
+ * run_cmd, and https_request run on a helper thread while
+ * the task suspends), and deadlock detection (R013 when
+ * the main thread is blocked in an indefinite await/recv/
+ * select and no runnable/running task, timer, or blocking
+ * call can wake anything; disabled once an extern/foreign
+ * thread exists, since C code could still send). Sleep
+ * already suspended in stage 1. Platforms without a
+ * context switch (Windows, other arches) keep
+ * thread-per-future with blocking await/recv and none of
+ * the stage-2 scheduler behavior. */
 gc_rec gc_spawn(gc_rec closure, gc_slot (*thunk)(gc_rec), int tag, void *aux);
 gc_slot gc_await(gc_rec future, gc_int loc);
 /* 1 once the future finished (result or failure cached), else 0. */

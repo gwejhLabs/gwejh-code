@@ -39,7 +39,8 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
             let counter_tmp = fresh(ctx, "counter")
             ctx.var_expr[var_name] = "(*" + cname + ")"
             ctx.cell_expr[var_name] = cname
-            let body = emit_block(node.kids[1], ctx)
+            let body = "if (gw_preempt_pending) gw_safepoint();\n" +
+                emit_block(node.kids[1], ctx)
             out = "{ long long " + start_tmp + " = " + start +
                 "; long long " + end_tmp + " = " + end_expr +
                 "; if (" + end_tmp + " > " + start_tmp +
@@ -54,7 +55,8 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
         } else {
             ctx.var_expr[var_name] = ""
             ctx.cell_expr[var_name] = ""
-            let body = emit_block(node.kids[1], ctx)
+            let body = "if (gw_preempt_pending) gw_safepoint();\n" +
+                emit_block(node.kids[1], ctx)
             out = "{ long long " + start_tmp + " = " + start +
                 "; long long " + end_tmp + " = " + end_expr +
                 "; if (" + end_tmp + " > " + start_tmp +
@@ -89,7 +91,8 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
         }
         ctx.grow_state[var_name] = ""
         ctx.grow_depth += 1
-        let map_body = emit_block(node.kids[1], ctx)
+        let map_body = "if (gw_preempt_pending) gw_safepoint();\n" +
+            emit_block(node.kids[1], ctx)
         ctx.grow_depth -= 1
         return "{ GwArrS " + keys_tmp + " = gw_map_keys_" +
             map_suffix(ty, ctx) + "(" + emitted + "); for (long long " +
@@ -117,7 +120,8 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
     if boxed_var {
         ctx.var_expr[var_name] = "(*" + cname + ")"
         ctx.cell_expr[var_name] = cname
-        let body = emit_block(node.kids[1], ctx)
+        let body = "if (gw_preempt_pending) gw_safepoint();\n" +
+                emit_block(node.kids[1], ctx)
         out = "{ " + c_type(ty, ctx) + " " + arr_tmp + " = " + emitted +
             "; for (long long " + idx_tmp + " = 0; " + idx_tmp +
             " < " + arr_tmp + ".len; " + idx_tmp + "++) { " +
@@ -127,7 +131,8 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
     } else {
         ctx.var_expr[var_name] = ""
         ctx.cell_expr[var_name] = ""
-        let body = emit_block(node.kids[1], ctx)
+        let body = "if (gw_preempt_pending) gw_safepoint();\n" +
+                emit_block(node.kids[1], ctx)
         out = "{ " + c_type(ty, ctx) + " " + arr_tmp + " = " + emitted +
             "; for (long long " + idx_tmp + " = 0; " + idx_tmp +
             " < " + arr_tmp + ".len; " + idx_tmp + "++) { " +

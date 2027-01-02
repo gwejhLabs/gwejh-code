@@ -32,7 +32,15 @@ fn c_header_https() -> str {
         "    return dlsym(h, name);\n" +
         "}\n" +
         "#endif\n" +
-        "static GwRes gw_https_request(const char *method, const char *url,\n" +
+                "static GwRes gw_https_request_impl(const char *, const char *, const char *, const char *, long long, long long);\n" +
+        "struct GwHttpsJob { const char *method; const char *url; const char *headers; const char *body; long long timeout_ms; long long max_bytes; GwRes result; };\n" +
+        "static void gw_https_job(void *p) { struct GwHttpsJob *j = p; j->result = gw_https_request_impl(j->method, j->url, j->headers, j->body, j->timeout_ms, j->max_bytes); }\n" +
+        "static __attribute__((unused)) GwRes gw_https_request(const char *method, const char *url, const char *headers, const char *body, long long timeout_ms, long long max_bytes) {\n" +
+        "    struct GwHttpsJob job; job.method = method; job.url = url; job.headers = headers; job.body = body; job.timeout_ms = timeout_ms; job.max_bytes = max_bytes; memset(&job.result, 0, sizeof(job.result));\n" +
+        "    if (gw_blocking_run(gw_https_job, &job)) return job.result;\n" +
+        "    return gw_https_request_impl(method, url, headers, body, timeout_ms, max_bytes);\n" +
+        "}\n" +
+        "static GwRes gw_https_request_impl(const char *method, const char *url,\n" +
         "        const char *headers, const char *body,\n" +
         "        long long timeout_ms, long long max_bytes) {\n" +
         "    gw_sandbox_require_net();\n" +

@@ -227,7 +227,15 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     out = out + "    fwrite(s, 1, (size_t)gw_str_byte_len(s), stdout);\n" +
         "    fflush(stdout);\n"
     out = out + "}\n"
-    out = out + "static __attribute__((unused)) const char *gw_read_file(const char *path, long long loc) {\n    gw_sandbox_require_fs_path(path);\n"
+    out = out +         "static const char *gw_read_file_impl(const char *, long long);\n" +
+        "struct GwReadFileJob { const char *path; long long loc; const char *result; };\n" +
+        "static void gw_read_file_job(void *p) { struct GwReadFileJob *j = p; j->result = gw_read_file_impl(j->path, j->loc); }\n" +
+        "static __attribute__((unused)) const char *gw_read_file(const char *path, long long loc) {\n" +
+        "    struct GwReadFileJob job; job.path = path; job.loc = loc; job.result = \"\";\n" +
+        "    if (gw_blocking_run(gw_read_file_job, &job)) return job.result;\n" +
+        "    return gw_read_file_impl(path, loc);\n" +
+        "}\n" +
+        "static __attribute__((unused)) const char *gw_read_file_impl(const char *path, long long loc) {\n    gw_sandbox_require_fs_path(path);\n"
     out = out + "    struct stat st;\n"
     out = out + "    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return \"\";\n"
     out = out + "    FILE *f = fopen(path, \"rb\");\n"
@@ -242,7 +250,15 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     out = out + "    }\n"
     out = out + "    fclose(f); return gw_str_finish(buf, (long long)n);\n"
     out = out + "}\n"
-    out = out + "static __attribute__((unused)) int gw_write_file_mode(const char *path, const char *text, const char *mode) {\n    gw_sandbox_require_fs_path(path);\n"
+    out = out +         "static int gw_write_file_mode_impl(const char *, const char *, const char *);\n" +
+        "struct GwWriteFileJob { const char *path; const char *text; const char *mode; int result; };\n" +
+        "static void gw_write_file_job(void *p) { struct GwWriteFileJob *j = p; j->result = gw_write_file_mode_impl(j->path, j->text, j->mode); }\n" +
+        "static __attribute__((unused)) int gw_write_file_mode(const char *path, const char *text, const char *mode) {\n" +
+        "    struct GwWriteFileJob job; job.path = path; job.text = text; job.mode = mode; job.result = 0;\n" +
+        "    if (gw_blocking_run(gw_write_file_job, &job)) return job.result;\n" +
+        "    return gw_write_file_mode_impl(path, text, mode);\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_write_file_mode_impl(const char *path, const char *text, const char *mode) {\n    gw_sandbox_require_fs_path(path);\n"
     out = out + "    FILE *f = fopen(path, mode);\n"
     out = out + "    if (!f) return 0;\n"
     out = out + "    size_t n = (size_t)gw_str_byte_len(text);\n"
@@ -262,7 +278,15 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     // fsync, rename over the target, then a best-effort fsync
     // of the containing directory. Any failure unlinks the temp
     // file and returns false; the old target stays untouched.
-    out = out + "static __attribute__((unused)) int gw_write_file_atomic(const char *path, const char *text, long long mode) {\n    gw_sandbox_require_fs_path(path);\n" +
+    out = out +         "static int gw_write_file_atomic_impl(const char *, const char *, long long);\n" +
+        "struct GwWriteAtomicJob { const char *path; const char *text; long long mode; int result; };\n" +
+        "static void gw_write_atomic_job(void *p) { struct GwWriteAtomicJob *j = p; j->result = gw_write_file_atomic_impl(j->path, j->text, j->mode); }\n" +
+        "static __attribute__((unused)) int gw_write_file_atomic(const char *path, const char *text, long long mode) {\n" +
+        "    struct GwWriteAtomicJob job; job.path = path; job.text = text; job.mode = mode; job.result = 0;\n" +
+        "    if (gw_blocking_run(gw_write_atomic_job, &job)) return job.result;\n" +
+        "    return gw_write_file_atomic_impl(path, text, mode);\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_write_file_atomic_impl(const char *path, const char *text, long long mode) {\n    gw_sandbox_require_fs_path(path);\n" +
         "    if (!path[0] || mode < 0 || mode > 07777) return 0;\n" +
         "    size_t path_len = strlen(path);\n" +
         "    char *temp = (char *)malloc(path_len + 64);\n" +
@@ -307,7 +331,15 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     // binary copy capped at 1 GiB, make_dir creates parents and
     // is true only when the result is a directory, chmod mode
     // must be 0..07777, home_dir is $HOME or "".
-    out = out + "static __attribute__((unused)) int gw_copy_file(const char *from, const char *to) {\n    gw_sandbox_require_fs_path(from);\n    gw_sandbox_require_fs_path(to);\n" +
+    out = out +         "static int gw_copy_file_impl(const char *, const char *);\n" +
+        "struct GwCopyFileJob { const char *from; const char *to; int result; };\n" +
+        "static void gw_copy_file_job(void *p) { struct GwCopyFileJob *j = p; j->result = gw_copy_file_impl(j->from, j->to); }\n" +
+        "static __attribute__((unused)) int gw_copy_file(const char *from, const char *to) {\n" +
+        "    struct GwCopyFileJob job; job.from = from; job.to = to; job.result = 0;\n" +
+        "    if (gw_blocking_run(gw_copy_file_job, &job)) return job.result;\n" +
+        "    return gw_copy_file_impl(from, to);\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_copy_file_impl(const char *from, const char *to) {\n    gw_sandbox_require_fs_path(from);\n    gw_sandbox_require_fs_path(to);\n" +
         "    FILE *in = fopen(from, \"rb\");\n" +
         "    if (!in) return 0;\n" +
         "    FILE *out_f = fopen(to, \"wb\");\n" +
@@ -488,7 +520,15 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    return gw_buf;\n" +
         "}\n" +
         "/* gwc-self-exe: end */\n"
-    out = out + "static __attribute__((unused)) GwArrS gw_list_dir(const char *path) {\n    gw_sandbox_require_fs_path(path);\n" +
+    out = out +         "static GwArrS gw_list_dir_impl(const char *);\n" +
+        "struct GwListDirJob { const char *path; GwArrS result; };\n" +
+        "static void gw_list_dir_job(void *p) { struct GwListDirJob *j = p; j->result = gw_list_dir_impl(j->path); }\n" +
+        "static __attribute__((unused)) GwArrS gw_list_dir(const char *path) {\n" +
+        "    struct GwListDirJob job; job.path = path; job.result.data = NULL; job.result.len = 0;\n" +
+        "    if (gw_blocking_run(gw_list_dir_job, &job)) return job.result;\n" +
+        "    return gw_list_dir_impl(path);\n" +
+        "}\n" +
+        "static __attribute__((unused)) GwArrS gw_list_dir_impl(const char *path) {\n    gw_sandbox_require_fs_path(path);\n" +
         "    GwArrS r; r.data = NULL; r.len = 0;\n" +
         "    DIR *dir = opendir(path);\n" +
         "    if (!dir) return r;\n" +
@@ -520,7 +560,15 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    struct stat st;\n" +
         "    if (stat(path, &st) != 0) return -1;\n" +
         "    return (long long)(st.st_mode & 07777);\n}\n"
-    out = out + "static __attribute__((unused)) int gw_write_bytes(const char *path, GwBytes data) {\n    gw_sandbox_require_fs_path(path);\n" +
+    out = out +         "static int gw_write_bytes_impl(const char *, GwBytes);\n" +
+        "struct GwWriteBytesJob { const char *path; GwBytes data; int result; };\n" +
+        "static void gw_write_bytes_job(void *p) { struct GwWriteBytesJob *j = p; j->result = gw_write_bytes_impl(j->path, j->data); }\n" +
+        "static __attribute__((unused)) int gw_write_bytes(const char *path, GwBytes data) {\n" +
+        "    struct GwWriteBytesJob job; job.path = path; job.data = data; job.result = 0;\n" +
+        "    if (gw_blocking_run(gw_write_bytes_job, &job)) return job.result;\n" +
+        "    return gw_write_bytes_impl(path, data);\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_write_bytes_impl(const char *path, GwBytes data) {\n    gw_sandbox_require_fs_path(path);\n" +
         "    FILE *f = fopen(path, \"wb\");\n" +
         "    if (!f) return 0;\n" +
         "    int ok = fwrite(data.data, 1, (size_t)data.len, f) == (size_t)data.len;\n" +
@@ -531,7 +579,15 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     // bytes, fchmod to the requested mode, fsync, rename over
     // the target, then a best-effort fsync of the directory.
     // An empty path or a mode outside 0..07777 is refused.
-    out = out + "static __attribute__((unused)) int gw_write_bytes_atomic(const char *path, GwBytes data, long long mode) {\n    gw_sandbox_require_fs_path(path);\n" +
+    out = out +         "static int gw_write_bytes_atomic_impl(const char *, GwBytes, long long);\n" +
+        "struct GwWriteBytesAtomicJob { const char *path; GwBytes data; long long mode; int result; };\n" +
+        "static void gw_write_bytes_atomic_job(void *p) { struct GwWriteBytesAtomicJob *j = p; j->result = gw_write_bytes_atomic_impl(j->path, j->data, j->mode); }\n" +
+        "static __attribute__((unused)) int gw_write_bytes_atomic(const char *path, GwBytes data, long long mode) {\n" +
+        "    struct GwWriteBytesAtomicJob job; job.path = path; job.data = data; job.mode = mode; job.result = 0;\n" +
+        "    if (gw_blocking_run(gw_write_bytes_atomic_job, &job)) return job.result;\n" +
+        "    return gw_write_bytes_atomic_impl(path, data, mode);\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_write_bytes_atomic_impl(const char *path, GwBytes data, long long mode) {\n    gw_sandbox_require_fs_path(path);\n" +
         "    if (!path[0] || mode < 0 || mode > 07777) return 0;\n" +
         "    size_t plen = strlen(path);\n" +
         "    char *temp = (char *)malloc(plen + 64);\n" +
@@ -569,7 +625,15 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "        free(copy);\n" +
         "    }\n" +
         "    return 1;\n}\n"
-    out = out + "static __attribute__((unused)) GwBytes gw_read_bytes(const char *path, long long loc) {\n    gw_sandbox_require_fs_path(path);\n" +
+    out = out +         "static GwBytes gw_read_bytes_impl(const char *, long long);\n" +
+        "struct GwReadBytesJob { const char *path; long long loc; GwBytes result; };\n" +
+        "static void gw_read_bytes_job(void *p) { struct GwReadBytesJob *j = p; j->result = gw_read_bytes_impl(j->path, j->loc); }\n" +
+        "static __attribute__((unused)) GwBytes gw_read_bytes(const char *path, long long loc) {\n" +
+        "    struct GwReadBytesJob job; job.path = path; job.loc = loc; job.result.data = NULL; job.result.len = 0;\n" +
+        "    if (gw_blocking_run(gw_read_bytes_job, &job)) return job.result;\n" +
+        "    return gw_read_bytes_impl(path, loc);\n" +
+        "}\n" +
+        "static __attribute__((unused)) GwBytes gw_read_bytes_impl(const char *path, long long loc) {\n    gw_sandbox_require_fs_path(path);\n" +
         "    FILE *f = fopen(path, \"rb\");\n" +
         "    if (!f) gw_fail(loc, \"R007 cannot read file\");\n" +
         "    size_t cap = 8192, n = 0;\n" +
@@ -582,7 +646,15 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    }\n" +
         "    fclose(f);\n" +
         "    GwBytes r; r.data = buf; r.len = (long long)n; return r;\n}\n"
-    out = out + "static __attribute__((unused)) const char *gw_input(void) {\n" +
+    out = out +         "static const char *gw_input_impl(void);\n" +
+        "struct GwInputJob { const char *result; };\n" +
+        "static void gw_input_job(void *p) { ((struct GwInputJob *)p)->result = gw_input_impl(); }\n" +
+        "static __attribute__((unused)) const char *gw_input(void) {\n" +
+        "    struct GwInputJob job; job.result = \"\";\n" +
+        "    if (gw_blocking_run(gw_input_job, &job)) return job.result;\n" +
+        "    return gw_input_impl();\n" +
+        "}\n" +
+        "static __attribute__((unused)) const char *gw_input_impl(void) {\n" +
         "    size_t cap = 256, n = 0;\n" +
         "    char *buf = (char *)malloc(cap);\n" +
         "    int c;\n" +

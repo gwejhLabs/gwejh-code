@@ -355,7 +355,7 @@ stated plainly so you can decide whether the language fits your program.
   composition cover the common cases.
 - Failures are usually values (`T!` results, `ok` / `err` / `try`);
   exceptions exist for crossing many call layers.
-- Concurrency is an M:N cooperative scheduler (stage 1):
+- Concurrency is an M:N cooperative scheduler (stage 2):
   `spawn`/`async` queue coroutine tasks on a pool of worker
   threads (online CPUs clamped to 2..8, or `GW_WORKERS=1..64`),
   not one thread per future. Inside a task, `await`, channel
@@ -373,11 +373,26 @@ stated plainly so you can decide whether the language fits your program.
   waits on several same-element channels in one call and returns
   the index a value came from (`-1`/`none` on timeout, throw when
   every channel is closed and drained; see
-  `examples/scheduler.gw`). No preemption: a task that never
-  awaits, sleeps, or yields, or blocks in a syscall, holds its
-  worker; per-task call depth is limited to 8192. Windows aarch64 and
+  `examples/scheduler.gw`). Safe-point preemption yields a task
+  whose time slice (`GW_TASK_SLICE_MS`, default 5, `0` disables)
+  expired while another task is queued, checked at loop
+  back-edges and function entry; it is cooperative, not
+  async-signal preemption, so a long native/`extern` call still
+  holds its worker until it returns. Blocking builtins inside a
+  task (`tcp_accept`/`tcp_recv`/`tcp_send`/`tcp_connect`/
+  `tcp_poll`/`tcp_recv_timeout`/`tcp_connect_timeout`/
+  `tcp_reactor_wait`, `fd_poll`, file read/write/copy/list,
+  `input`, `read_key`, `run_cmd`, `https_request`) run on a
+  helper thread while the task suspends, so they do not hold a
+  worker. If the main thread blocks in an indefinite
+  `await`/`recv`/`select_recv` and no runnable or running task,
+  timer, or blocking call can wake anything, the program fails
+  `R013` deadlock instead of hanging (disabled once an
+  `extern`/foreign thread exists, since C code could still
+  send). Per-task call depth is limited to 8192. Windows aarch64 and
   other arches without a context switch keep thread-per-future
-  with blocking `await`/`recv`.
+  with blocking `await`/`recv` and none of the stage-2
+  scheduler behavior.
   Awaiting a future more than once, or from several tasks at once,
   is safe: every awaiter reads the cached
   result (a failed future rethrows on every await). Queued channel

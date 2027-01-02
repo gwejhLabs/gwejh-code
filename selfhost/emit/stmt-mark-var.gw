@@ -930,7 +930,9 @@ fn emit_stmt_inner(node: Node, ctx: EmitCtx) -> str {
         let body = emit_scoped_block(node.kids[1], ctx)
         ctx.grow_depth -= 1
         ctx.loop_depths = ctx.loop_depths[0:len(ctx.loop_depths) - 1]
-        return "while (" + cond + ") {\n" + body + "}\n"
+        return "while (" + cond + ") {\n" +
+            "if (gw_preempt_pending) gw_safepoint();\n" +
+            body + "}\n"
     }
     if node.kind == "for" {
         return emit_for(node, ctx)

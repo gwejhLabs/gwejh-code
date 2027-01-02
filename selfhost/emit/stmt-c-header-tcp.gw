@@ -26,7 +26,15 @@ fn c_header_tcp() -> str {
         "    }\n" +
         "    return gw_sandbox_register_fd(fd);\n" +
         "}\n" +
-        "static __attribute__((unused)) long long gw_tcp_accept(long long fd) {\n    gw_sandbox_require_net_fd(fd);\n" +
+                "static long long gw_tcp_accept_impl(long long);\n" +
+        "struct GwTcpAcceptJob { long long fd; long long result; };\n" +
+        "static void gw_tcp_accept_job(void *p) { struct GwTcpAcceptJob *j = p; j->result = gw_tcp_accept_impl(j->fd); }\n" +
+        "static __attribute__((unused)) long long gw_tcp_accept(long long fd) {\n" +
+        "    struct GwTcpAcceptJob job; job.fd = fd; job.result = -1;\n" +
+        "    if (gw_blocking_run(gw_tcp_accept_job, &job)) return job.result;\n" +
+        "    return gw_tcp_accept_impl(fd);\n" +
+        "}\n" +
+        "static __attribute__((unused)) long long gw_tcp_accept_impl(long long fd) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
         "    int client;\n" +
         "    do {\n" +
@@ -34,7 +42,15 @@ fn c_header_tcp() -> str {
         "    } while (client < 0 && errno == EINTR);\n" +
         "    return gw_sandbox_register_fd(client);\n" +
         "}\n" +
-        "static __attribute__((unused)) long long gw_tcp_send(long long fd, GwBytes data) {\n    gw_sandbox_require_net_fd(fd);\n" +
+                "static long long gw_tcp_send_impl(long long, GwBytes);\n" +
+        "struct GwTcpSendJob { long long fd; GwBytes data; long long result; };\n" +
+        "static void gw_tcp_send_job(void *p) { struct GwTcpSendJob *j = p; j->result = gw_tcp_send_impl(j->fd, j->data); }\n" +
+        "static __attribute__((unused)) long long gw_tcp_send(long long fd, GwBytes data) {\n" +
+        "    struct GwTcpSendJob job; job.fd = fd; job.data = data; job.result = -1;\n" +
+        "    if (gw_blocking_run(gw_tcp_send_job, &job)) return job.result;\n" +
+        "    return gw_tcp_send_impl(fd, data);\n" +
+        "}\n" +
+        "static __attribute__((unused)) long long gw_tcp_send_impl(long long fd, GwBytes data) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
         "    long long done = 0;\n" +
         "    while (done < data.len) {\n" +
@@ -47,7 +63,15 @@ fn c_header_tcp() -> str {
         "    return done;\n"
     out = out +
         "}\n" +
-        "static __attribute__((unused)) GwBytes gw_tcp_recv_exact(long long fd, long long max) {\n    gw_sandbox_require_net_fd(fd);\n" +
+                "static GwBytes gw_tcp_recv_exact_impl(long long, long long);\n" +
+        "struct GwTcpRecvJob { long long fd; long long max; GwBytes result; };\n" +
+        "static void gw_tcp_recv_job(void *p) { struct GwTcpRecvJob *j = p; j->result = gw_tcp_recv_exact_impl(j->fd, j->max); }\n" +
+        "static __attribute__((unused)) GwBytes gw_tcp_recv_exact(long long fd, long long max) {\n" +
+        "    struct GwTcpRecvJob job; job.fd = fd; job.max = max; job.result.data = NULL; job.result.len = 0;\n" +
+        "    if (gw_blocking_run(gw_tcp_recv_job, &job)) return job.result;\n" +
+        "    return gw_tcp_recv_exact_impl(fd, max);\n" +
+        "}\n" +
+        "static __attribute__((unused)) GwBytes gw_tcp_recv_exact_impl(long long fd, long long max) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    GwBytes out; out.data = (unsigned char *)\"\"; out.len = 0;\n" +
         "    if (!gw_tcp_valid_fd(fd) || max <= 0) return out;\n" +
         "    if (max > 67108864) max = 67108864;\n" +
@@ -64,7 +88,15 @@ fn c_header_tcp() -> str {
         "static __attribute__((unused)) GwBytes gw_tcp_recv(long long fd, long long max) {\n" +
         "    return gw_tcp_recv_exact(fd, max);\n" +
         "}\n" +
-        "static __attribute__((unused)) int gw_tcp_poll(long long fd, long long timeout_ms) {\n    gw_sandbox_require_net_fd(fd);\n" +
+                "static int gw_tcp_poll_impl(long long, long long);\n" +
+        "struct GwTcpPollJob { long long fd; long long timeout_ms; int result; };\n" +
+        "static void gw_tcp_poll_job(void *p) { struct GwTcpPollJob *j = p; j->result = gw_tcp_poll_impl(j->fd, j->timeout_ms); }\n" +
+        "static __attribute__((unused)) int gw_tcp_poll(long long fd, long long timeout_ms) {\n" +
+        "    struct GwTcpPollJob job; job.fd = fd; job.timeout_ms = timeout_ms; job.result = -1;\n" +
+        "    if (timeout_ms != 0 && gw_blocking_run(gw_tcp_poll_job, &job)) return job.result;\n" +
+        "    return gw_tcp_poll_impl(fd, timeout_ms);\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_tcp_poll_impl(long long fd, long long timeout_ms) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
         "    struct pollfd pfd;\n" +
         "    pfd.fd = (int)fd;\n" +
@@ -88,7 +120,15 @@ fn c_header_tcp() -> str {
         "    if (gw_tcp_valid_fd(fd) && gw_sandbox_close_fd(fd)) close((int)fd);\n"
     out = out +
         "}\n" +
-        "static __attribute__((unused)) long long gw_tcp_connect_timeout(const char *host, long long port, long long timeout_ms) {\n    gw_sandbox_require_net();\n" +
+                "static long long gw_tcp_connect_timeout_impl(const char *, long long, long long);\n" +
+        "struct GwTcpConnectJob { const char *host; long long port; long long timeout_ms; long long result; };\n" +
+        "static void gw_tcp_connect_job(void *p) { struct GwTcpConnectJob *j = p; j->result = gw_tcp_connect_timeout_impl(j->host, j->port, j->timeout_ms); }\n" +
+        "static __attribute__((unused)) long long gw_tcp_connect_timeout(const char *host, long long port, long long timeout_ms) {\n" +
+        "    struct GwTcpConnectJob job; job.host = host; job.port = port; job.timeout_ms = timeout_ms; job.result = -1;\n" +
+        "    if (gw_blocking_run(gw_tcp_connect_job, &job)) return job.result;\n" +
+        "    return gw_tcp_connect_timeout_impl(host, port, timeout_ms);\n" +
+        "}\n" +
+        "static __attribute__((unused)) long long gw_tcp_connect_timeout_impl(const char *host, long long port, long long timeout_ms) {\n    gw_sandbox_require_net();\n" +
         "    if (port < 0 || port > 65535) return -1;\n" +
         "    gw_sandbox_require_net_endpoint(host, port);\n" +
         "    char port_text[16];\n" +
@@ -337,7 +377,15 @@ fn c_header_tcp() -> str {
         "    }\n" +
         "    pthread_mutex_unlock(&gw_reactor_mutex);\n" +
         "}\n" +
-        "static __attribute__((unused)) GwArrI gw_tcp_reactor_wait(long long handle, long long timeout_ms) {\n    gw_sandbox_require_net();\n" +
+                "static GwArrI gw_tcp_reactor_wait_impl(long long, long long);\n" +
+        "struct GwReactorWaitJob { long long handle; long long timeout_ms; GwArrI result; };\n" +
+        "static void gw_reactor_wait_job(void *p) { struct GwReactorWaitJob *j = p; j->result = gw_tcp_reactor_wait_impl(j->handle, j->timeout_ms); }\n" +
+        "static __attribute__((unused)) GwArrI gw_tcp_reactor_wait(long long handle, long long timeout_ms) {\n" +
+        "    struct GwReactorWaitJob job; job.handle = handle; job.timeout_ms = timeout_ms; job.result.data = NULL; job.result.len = 0;\n" +
+        "    if (timeout_ms != 0 && gw_blocking_run(gw_reactor_wait_job, &job)) return job.result;\n" +
+        "    return gw_tcp_reactor_wait_impl(handle, timeout_ms);\n" +
+        "}\n" +
+        "static __attribute__((unused)) GwArrI gw_tcp_reactor_wait_impl(long long handle, long long timeout_ms) {\n    gw_sandbox_require_net();\n" +
         "    GwArrI out; out.data = NULL; out.len = 0;\n" +
         "    pthread_mutex_lock(&gw_reactor_mutex);\n" +
         "    GwReactor *reactor = gw_reactor_of(handle);\n" +

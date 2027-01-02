@@ -136,8 +136,12 @@ fn async_helpers() -> str {
         "    }\n" +
         "    pthread_mutex_lock(&f->mutex);\n" +
         "    if (timeout_ms < 0) {\n" +
-        "        while (!f->done)\n" +
-        "            pthread_cond_wait(&f->cond, &f->mutex);\n" +
+        "        if (!f->done) {\n" +
+        "            gw_ext_block_begin(f);\n" +
+        "            while (!f->done)\n" +
+        "                pthread_cond_wait(&f->cond, &f->mutex);\n" +
+        "            gw_ext_block_end();\n" +
+        "        }\n" +
         "    } else if (timeout_ms > 0) {\n" +
         "        struct timespec deadline = " +
         "gw_cond_deadline(timeout_ms);\n" +
@@ -188,8 +192,12 @@ fn async_helpers() -> str {
         "        f->joined = 2;\n" +
         "        pthread_cond_broadcast(&f->cond);\n" +
         "    }\n" +
-        "    while (!f->done)\n" +
-        "        pthread_cond_wait(&f->cond, &f->mutex);\n" +
+        "    if (!f->done) {\n" +
+        "        gw_ext_block_begin(f);\n" +
+        "        while (!f->done)\n" +
+        "            pthread_cond_wait(&f->cond, &f->mutex);\n" +
+        "        gw_ext_block_end();\n" +
+        "    }\n" +
         "    pthread_mutex_unlock(&f->mutex);\n}\n"
     // Every spawn/async goes through gw_gc_spawn_thread: the
     // task is counted before it is queued (or, on the fallback
@@ -338,6 +346,7 @@ fn chan_helpers(sfx: str, chan: str, elem: str, opt: str,
         "c->buf = realloc(c->buf, sizeof(" + elem +
         ") * (size_t)c->cap); } } " +
         "c->buf[c->head + c->len] = v; c->len++; " +
+        "gw_ext_wake_note(c); " +
         "pthread_cond_signal(&c->cond); " +
         "pthread_mutex_unlock(&c->mutex); " +
         "gw_select_broadcast(); " +
@@ -372,8 +381,12 @@ fn chan_helpers(sfx: str, chan: str, elem: str, opt: str,
         "        }",
         "    }",
         "    pthread_mutex_lock(&c->mutex);",
-        "    while (c->len == 0 && !c->closed)",
-        "        pthread_cond_wait(&c->cond, &c->mutex);",
+        "    if (c->len == 0 && !c->closed) {",
+        "        gw_ext_block_begin(c);",
+        "        while (c->len == 0 && !c->closed)",
+        "            pthread_cond_wait(&c->cond, &c->mutex);",
+        "        gw_ext_block_end();",
+        "    }",
         "    if (c->len == 0) {",
         "        pthread_mutex_unlock(&c->mutex);",
         "        gw_throw_str(\"recv on closed channel\");",
@@ -431,8 +444,12 @@ fn chan_helpers(sfx: str, chan: str, elem: str, opt: str,
         "    }\n" +
         "    pthread_mutex_lock(&c->mutex);\n" +
         "    if (timeout_ms < 0) {\n" +
-        "        while (c->len == 0 && !c->closed)\n" +
-        "            pthread_cond_wait(&c->cond, &c->mutex);\n" +
+        "        if (c->len == 0 && !c->closed) {\n" +
+        "            gw_ext_block_begin(c);\n" +
+        "            while (c->len == 0 && !c->closed)\n" +
+        "                pthread_cond_wait(&c->cond, &c->mutex);\n" +
+        "            gw_ext_block_end();\n" +
+        "        }\n" +
         "    } else if (timeout_ms > 0) {\n" +
         "        struct timespec deadline = " +
         "gw_cond_deadline(timeout_ms);\n" +
@@ -454,7 +471,8 @@ fn chan_helpers(sfx: str, chan: str, elem: str, opt: str,
         "pthread_mutex_unlock(&c->mutex); return len; }\n"
     out = out + "static __attribute__((unused)) void gw_chan_close_" + sfx + "(" +
         chan + " *c) { pthread_mutex_lock(&c->mutex); " +
-        "c->closed = 1; pthread_cond_broadcast(&c->cond); " +
+        "c->closed = 1; gw_ext_wake_note(c); " +
+        "pthread_cond_broadcast(&c->cond); " +
         "pthread_mutex_unlock(&c->mutex); " +
         "gw_select_broadcast(); " +
         "gw_wait_wake_all(&c->waiters, &c->mutex); }\n"
@@ -515,12 +533,14 @@ fn chan_helpers(sfx: str, chan: str, elem: str, opt: str,
         "    }",
         "    struct timespec deadline;",
         "    if (timeout_ms > 0) deadline = gw_cond_deadline(timeout_ms);",
+        "    int ext_counted = 0;",
         "    pthread_mutex_lock(&gw_select_mutex);",
         "    for (;;) {",
         "        int all_closed = 1;",
         "        for (long long i = 0; i < n; i++) {",
         "            if (gw_chan_try_" + sfx + "(chans[i], out)) {",
         "                pthread_mutex_unlock(&gw_select_mutex);",
+        "                if (ext_counted) gw_ext_block_end();",
         "                return i;",
         "            }",
         "            if (!gw_chan_closed_empty_" + sfx + "(chans[i]))",
@@ -528,6 +548,7 @@ fn chan_helpers(sfx: str, chan: str, elem: str, opt: str,
         "        }",
         "        if (all_closed) {",
         "            pthread_mutex_unlock(&gw_select_mutex);",
+        "            if (ext_counted) gw_ext_block_end();",
         "            return -2;",
         "        }",
         "        if (timeout_ms == 0) {",
@@ -535,6 +556,10 @@ fn chan_helpers(sfx: str, chan: str, elem: str, opt: str,
         "            return -1;",
         "        }",
         "        if (timeout_ms < 0) {",
+        "            if (!ext_counted) {",
+        "                gw_ext_block_begin(NULL);",
+        "                ext_counted = 1;",
+        "            }",
         "            pthread_cond_wait(&gw_select_cond, &gw_select_mutex);",
         "        } else if (pthread_cond_timedwait(&gw_select_cond,",
         "                       &gw_select_mutex, &deadline) == ETIMEDOUT) {",

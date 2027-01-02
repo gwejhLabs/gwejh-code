@@ -65,7 +65,12 @@
 # a task throw caught at await in another task, 64 tasks
 # sending to one channel, and one future awaited from
 # several tasks (134-mn-scheduler.gw; the same output with
-# GW_WORKERS=1 is the cooperative proof, checked by hand).
+# GW_WORKERS=1 is the cooperative proof, checked by hand),
+# and M:N stage 2: safe-point preemption of a hog loop,
+# blocking tcp/file offload, and 512-spawn/producer/
+# consumer checksum stress (135-mn-stage2.gw; GW_WORKERS=1
+# is the preemption/offload proof, checked by hand), with
+# R013 deadlock detection in runtime-fail/mn-deadlock.gw.
 # Every gw/cc/binary run is bounded (timeout, virtual-memory
 # ulimit, nice, as in bootstrap.sh) so a hanging case fails
 # instead of eating the machine. emit.gw output is compiled

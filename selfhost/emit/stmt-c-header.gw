@@ -1437,11 +1437,14 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "static __attribute__((unused)) void gw_exc_pop(void) {" +
         " GwExcState *st = gw_exc_state(); " +
         "if (st->top) st->top = st->top->prev; }\n" +
+        "static volatile int gw_preempt_pending;" +
+        "static void gw_safepoint(void);\n" +
         "static __attribute__((unused)) void " +
         "gw_enter(GwExcState *st) {\n" +
         "    long long limit = st->limit ? st->limit : 10000;\n" +
         "    if (++st->depth > limit) " +
         "gw_fail(st->loc, \"R006 recursion too deep\");\n" +
+        "    if (gw_preempt_pending) gw_safepoint();\n" +
         "}\n" +
         "static __attribute__((unused)) void " +
         "gw_leave(GwExcState *st) { st->depth--; }\n" +

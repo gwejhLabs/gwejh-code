@@ -455,6 +455,21 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    // Safe-point preemption at loop back-edges (threaded
+    // programs only, like gc_enter): one relaxed load per
+    // iteration while no task is queued (volatile, so the
+    // load is not hoisted and TinyCC needs no atomics);
+    // gc_safepoint yields
+    // only when this task's slice expired. Single-threaded
+    // programs emit nothing, so their loops are unchanged.
+    fn safepoint(&mut self) {
+        if !self.single_thread {
+            self.line(
+                "if (gc_preempt_pending) gc_safepoint();",
+            );
+        }
+    }
+
     // Hidden depth argument for a user-function call, if this
     // program carries the budget in a register.
     fn depth_arg(&self) -> Option<String> {
@@ -1482,6 +1497,7 @@ impl<'a> Emitter<'a> {
                     self.open("for (;;)");
                     let test = self.expr(cond);
                     self.line(format!("if (!({test})) break;"));
+                    self.safepoint();
                     self.loop_try_depth.push(self.try_finally.len());
                     self.statements(body);
                     self.loop_try_depth.pop();
@@ -1489,6 +1505,7 @@ impl<'a> Emitter<'a> {
                 }
                 StmtKind::For(name, source, body) => {
                     self.open_for(name, source);
+                    self.safepoint();
                     self.loop_try_depth.push(self.try_finally.len());
                     self.statements(body);
                     self.loop_try_depth.pop();
@@ -1496,6 +1513,7 @@ impl<'a> Emitter<'a> {
                 }
                 StmtKind::ForPair(index_name, name, source, body) => {
                     self.open_for_pair(Some(index_name), name, source);
+                    self.safepoint();
                     self.loop_try_depth.push(self.try_finally.len());
                     self.statements(body);
                     self.loop_try_depth.pop();

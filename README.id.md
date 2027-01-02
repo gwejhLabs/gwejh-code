@@ -315,7 +315,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   Record bermethod dan komposisi menutup kasus umumnya.
 - Kegagalan biasanya nilai (result `T!`, `ok` / `err` / `try`);
   exception ada untuk menembus banyak lapisan panggilan.
-- Konkurensi adalah scheduler kooperatif M:N (tahap 1):
+- Konkurensi adalah scheduler kooperatif M:N (tahap 2):
   `spawn`/`async` mengantrekan task coroutine ke pool thread
   pekerja (CPU online dibatasi 2..8, atau `GW_WORKERS=1..64`),
   bukan satu thread per future. Di dalam task, `await`,
@@ -333,12 +333,28 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   menunggu beberapa channel berelemen sama dalam satu
   panggilan dan mengembalikan indeks asal nilainya
   (`-1`/`none` saat timeout, throw bila semua channel
-  tertutup dan kosong; lihat `examples/scheduler.gw`). Tanpa
-  preemption: task yang tidak pernah await, sleep, atau
-  yield, atau memblokir di syscall, memegang pekerjanya;
-  kedalaman panggilan per task dibatasi 8192. Windows aarch64 dan
-  arsitektur lain tanpa context switch tetap satu thread per
-  future dengan `await`/`recv` memblokir. Nilai mutable
+  tertutup dan kosong; lihat `examples/scheduler.gw`).
+  Preemption titik-aman meng-yield task yang jatah waktunya
+  (`GW_TASK_SLICE_MS`, bawaan 5, `0` menonaktifkan) habis
+  selagi task lain mengantre, dicek di back-edge loop dan
+  masuk fungsi; ini kooperatif, bukan preemption sinyal
+  asinkron, jadi panggilan native/`extern` yang lama tetap
+  memegang pekerjanya sampai kembali. Builtin memblokir di
+  dalam task (`tcp_accept`/`tcp_recv`/`tcp_send`/
+  `tcp_connect`/`tcp_poll`/`tcp_recv_timeout`/
+  `tcp_connect_timeout`/`tcp_reactor_wait`, `fd_poll`, baca/
+  tulis/salin/daftar file, `input`, `read_key`, `run_cmd`,
+  `https_request`) jalan di thread pembantu selagi task
+  tertangguh, jadi tidak memegang pekerja. Bila thread utama
+  memblokir di `await`/`recv`/`select_recv` tanpa batas dan
+  tidak ada task siap/berjalan, timer, atau panggilan
+  memblokir yang bisa membangunkan apa pun, program gagal
+  `R013` deadlock alih-alih menggantung (nonaktif setelah
+  ada thread `extern`/asing, karena kode C masih bisa
+  mengirim). Kedalaman panggilan per task dibatasi 8192.
+  Windows dan arsitektur lain tanpa context switch tetap
+  satu thread per future dengan `await`/`recv` memblokir
+  tanpa perilaku scheduler tahap 2. Nilai mutable
   bersama perlu channel atau sinkronisasi lain.
 - Memori hybrid: alokasi arena plus kolektor penelusur yang
   membebaskan blok arena utuh yang tidak berisi objek hidup. Blok

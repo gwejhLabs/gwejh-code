@@ -619,7 +619,8 @@ fn emit_for_pair(node: Node, ctx: EmitCtx) -> str {
         ctx.grow_state[first] = ""
         ctx.grow_state[second] = ""
         ctx.grow_depth += 1
-        let pair_body = emit_block(node.kids[1], ctx)
+        let pair_body = "if (gw_preempt_pending) gw_safepoint();\n" +
+            emit_block(node.kids[1], ctx)
         ctx.grow_depth -= 1
         return "{ long long " + start_tmp + " = " + start +
             "; long long " + end_tmp + " = " + end_expr +
@@ -651,7 +652,8 @@ fn emit_for_pair(node: Node, ctx: EmitCtx) -> str {
         ctx.grow_state[first] = ""
         ctx.grow_state[second] = ""
         ctx.grow_depth += 1
-        let pair_body = emit_block(node.kids[1], ctx)
+        let pair_body = "if (gw_preempt_pending) gw_safepoint();\n" +
+            emit_block(node.kids[1], ctx)
         ctx.grow_depth -= 1
         return "{ GwArrS " + keys_tmp + " = gw_map_keys_" +
             map_suffix(ty, ctx) + "(" + emitted + "); for (long long " +
@@ -679,7 +681,8 @@ fn emit_for_pair(node: Node, ctx: EmitCtx) -> str {
         ctx.grow_state[first] = ""
         ctx.grow_state[second] = ""
         ctx.grow_depth += 1
-        let pair_body = emit_block(node.kids[1], ctx)
+        let pair_body = "if (gw_preempt_pending) gw_safepoint();\n" +
+            emit_block(node.kids[1], ctx)
         ctx.grow_depth -= 1
         return "{ " + c_type(ty, ctx) + " " + arr_tmp + " = " + emitted +
             "; for (long long " + idx_tmp + " = 0; " + idx_tmp +

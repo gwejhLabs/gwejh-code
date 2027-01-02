@@ -68,8 +68,17 @@ fn run_cmd_helpers() -> str {
         "        *cap = want;\n    }\n" +
         "    memcpy(*buf + *len, data, take);\n" +
         "    *len += take; (*buf)[*len] = 0;\n}\n"
-    out = out + "static __attribute__((unused)) GwRunResult " +
-        "gw_run_cmd(GwArrS argv, const char *stdin_data,\n" +
+    out = out +
+        "static GwRunResult gw_run_cmd_impl(GwArrS, const char *, long long, long long);\n" +
+        "struct GwRunCmdJob { GwArrS argv; const char *stdin_data; long long timeout_ms; long long max_output; GwRunResult result; };\n" +
+        "static void gw_run_cmd_job(void *p) { struct GwRunCmdJob *j = p; j->result = gw_run_cmd_impl(j->argv, j->stdin_data, j->timeout_ms, j->max_output); }\n" +
+        "static __attribute__((unused)) GwRunResult gw_run_cmd(GwArrS argv, const char *stdin_data, long long timeout_ms, long long max_output) {\n" +
+        "    struct GwRunCmdJob job; job.argv = argv; job.stdin_data = stdin_data; job.timeout_ms = timeout_ms; job.max_output = max_output; memset(&job.result, 0, sizeof(job.result));\n" +
+        "    if (gw_blocking_run(gw_run_cmd_job, &job)) return job.result;\n" +
+        "    return gw_run_cmd_impl(argv, stdin_data, timeout_ms, max_output);\n" +
+        "}\n" +
+        "static __attribute__((unused)) GwRunResult " +
+        "gw_run_cmd_impl(GwArrS argv, const char *stdin_data,\n" +
         "    long long timeout_ms, long long max_output) {\n" +
         "    gw_sandbox_require_process();\n" +
         "    GwRunResult result;\n" +
