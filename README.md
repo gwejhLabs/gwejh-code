@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-2.0.8-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.0.9-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -135,7 +135,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 2.0.8
+./gw --version  # Gwejh Code 2.0.9
 ```
 
 ## Quick start
@@ -312,7 +312,7 @@ externs, raw `ptr_*` memory) is full trust.
 
 ## Status and limitations
 
-Version 2.0.8 is an early release aimed at small CLI programs, with
+Version 2.0.9 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -429,6 +429,36 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **2.0.9** — Win32 runtime stage 2, match
+  exhaustiveness, and a full benchmark re-measure:
+  the whole runtime/gw.c now sits on
+  runtime/gw_platform.h with no POSIX spelling
+  outside comments (mutex/cond/once/TLS, epoll/poll
+  reactor, termios, dirent, guard-page task stacks,
+  GC stack scan, RtlGenRandom, job-object process
+  trees, https on Windows, Windows x64 setjmp);
+  tools/check-platform.sh proves it natively and
+  against stub Win32 headers, but there is still no
+  MinGW or real .exe proof, the coroutine switch
+  stays POSIX-only so Windows keeps
+  thread-per-future, and programs do not build on
+  Windows yet. `match` must now be exhaustive in
+  both checkers (E211): enum, bool, optional, and
+  result subjects cover every variant or end in an
+  else with a body, other subjects always need the
+  else, and an exhaustive match whose arms all
+  return returns on every path. The benchmark was
+  re-measured in full with compile time
+  (benchmark/README.md): gw --release fastest on
+  fib/append/regex/map/startup, Rust faster on
+  concatenation, gwc --release no longer DNFs but
+  compiles in 3.6-4.5 s per small program against
+  13-22 ms for the default gw build. CI no longer
+  cancels main runs, the Windows leg is pinned to
+  windows-2025, the seed cross-platform probe links
+  again, and the release workflow gained a dry-run
+  with seven archives and provenance attestation.
 
 - **2.0.8** — capability sandbox in both compilers, the
   M:N scheduler, the Win32 runtime layer, and C-header
@@ -581,26 +611,3 @@ stated plainly so you can decide whether the language fits your program.
   parity is 520 cases, parser 171 files, emit corpus
   166 positive and 44 negative, Wasm 18 positive and 62
   superset. Seed refreshed once in this release.
-
-- **2.0.4** — GC resumes after spawn, an async main
-  entry point, and a single-sourced Wasm std table: the
-  emitted mark-sweep collector no longer disables itself
-  for good at the first spawn; workers are counted
-  through a central trampoline and collection resumes
-  once they finish, while a foreign FFI thread still
-  latches it off because its stack is never scanned
-  (case 122-gc-after-spawn). `async fn main` is now a
-  valid entry point in the emitter: the C main awaits
-  its Future[void], so the body runs to completion and
-  a throw surfaces as the native uncaught exception
-  instead of the process exiting with the worker
-  (123-async-main); slice out-of-bounds aborts in
-  emitted C now read `R003 slice out of bounds`,
-  matching native. The Wasm backend routes std:queue,
-  std:db, std:https, std:task, std:ai, std:time,
-  std:uuid, and std:base32 to the one shared
-  emit/std-*.gw copy instead of carrying its own
-  duplicates, guarded by check-std-table.sh. Checker
-  parity is 505 cases, parser 171 files, emit corpus 163
-  positive and 42 negative. Seed refreshed once in
-  this release.

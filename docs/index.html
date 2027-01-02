@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0E2A5E">
 <title>Gwejh Code — a statically typed language with one static executable</title>
-<meta name="description" content="Gwejh Code 2.0.8: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
+<meta name="description" content="Gwejh Code 2.0.9: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Gwejh Code">
@@ -255,7 +255,7 @@ data-id="Lewati ke isi" data-en="Skip to content">Skip to content</a>
 <div class="wrap mast-in">
 <a class="wordmark" href="#home" aria-label="Gwejh Code home"><img src="logo.svg" alt="Gwejh Code" width="202" height="44"></a>
 <span class="winter-tag" data-id="edisi winter" data-en="winter edition">winter edition</span>
-<span class="mast-meta">v2.0.8 · Linux x86-64 · Apache-2.0</span>
+<span class="mast-meta">v2.0.9 · Linux x86-64 · Apache-2.0</span>
 <nav class="main" aria-label="Main">
 <a href="#language" data-id="Bahasa" data-en="Language">Language</a>
 <a href="#selfhost" data-id="Self-hosting" data-en="Self-hosting">Self-hosting</a>
@@ -325,26 +325,26 @@ data-en="A record with a method and a field default, a rest parameter, and a com
 <section aria-labelledby="ledger-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§1</span>
-<h2 id="ledger-h" data-id="Rilis 2.0.8"
-data-en="Release 2.0.8">Release 2.0.8</h2></div>
+<h2 id="ledger-h" data-id="Rilis 2.0.9"
+data-en="Release 2.0.9">Release 2.0.9</h2></div>
 <div class="table-scroll">
 <table class="ledger">
-<caption data-id="Angka terukur rilis 2.0.8 dan skrip pemeriksa di repositori."
-data-en="Figures measured on the 2.0.8 release and the checker scripts in the repository.">Figures measured on the 2.0.8 release and the checker scripts in the repository.</caption>
+<caption data-id="Angka terukur rilis 2.0.9 dan skrip pemeriksa di repositori."
+data-en="Figures measured on the 2.0.9 release and the checker scripts in the repository.">Figures measured on the 2.0.9 release and the checker scripts in the repository.</caption>
 <tbody>
-<tr><td>2.0.8</td>
+<tr><td>2.0.9</td>
 <td data-id="Versi saat ini. Rilis awal untuk program CLI kecil, bukan bahasa serbaguna yang sudah matang."
 data-en="Current version. An early release for small CLI programs, not a finished general-purpose language.">Current version. An early release for small CLI programs, not a finished general-purpose language.</td></tr>
-<tr><td>163</td>
+<tr><td>174</td>
 <td data-id="Tes yang lulus pada rilis ini (make test di repositori)."
 data-en="Tests passing in this release (make test in the repository).">Tests passing in this release (make test in the repository).</td></tr>
-<tr><td>173</td>
+<tr><td>175</td>
 <td data-id="Berkas yang AST-nya dicetak parser.gw identik byte-per-byte dengan gw ast."
 data-en="Files whose AST parser.gw prints byte-identical to gw ast.">Files whose AST parser.gw prints byte-identical to gw ast.</td></tr>
-<tr><td>536</td>
+<tr><td>545</td>
 <td data-id="Kasus paritas checker.gw melawan gw check: program yang diterima, kasus error, dan kasus import/std/pkg."
 data-en="Parity cases for checker.gw against gw check: accepted programs, error cases, and import/std/pkg cases.">Parity cases for checker.gw against gw check: accepted programs, error cases, and import/std/pkg cases.</td></tr>
-<tr><td>174 / 44</td>
+<tr><td>175 / 44</td>
 <td data-id="Korpus emit: kasus positif yang cocok dengan gw run byte-per-byte / kasus negatif yang ditolak jelas."
 data-en="Emit corpus: positive cases matching gw run byte for byte / negative cases rejected clearly.">Emit corpus: positive cases matching gw run byte for byte / negative cases rejected clearly.</td></tr>
 <tr><td>52/52</td>
@@ -494,8 +494,8 @@ data-en="Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + c
 <h2 id="bench-h" data-id="Performa"
 data-en="Performance">Performance</h2></div>
 <p class="sec-intro"
-data-id="Enam beban yang sama di beberapa bahasa, checksum keluaran diverifikasi sama. Angka di bawah dari pengukuran 2.0.4 pada 2027-01-01, build --release: gw adalah compiler Rust, gwc adalah compiler self-hosted dari seed. Blood tidak terpasang di mesin lab, jadi dilewati."
-data-en="The same six workloads in several languages, with output checksums verified identical. The figures below are from the 2.0.4 measurement on 2027-01-01, --release builds: gw is the Rust compiler, gwc is the seed-built self-hosted compiler. Blood was not installed on the lab machine and was skipped.">The same six workloads in several languages, with output checksums verified identical. The figures below are from the 2.0.4 measurement on 2027-01-01, --release builds: gw is the Rust compiler, gwc is the seed-built self-hosted compiler. Blood was not installed on the lab machine and was skipped.</p>
+data-id="Enam beban yang sama di beberapa bahasa, checksum keluaran diverifikasi sama. Angka di bawah dari pengukuran 2.0.8 pada 2027-01-02, build --release: gw adalah compiler Rust, gwc adalah compiler self-hosted dari seed. Blood tidak terpasang di mesin lab, jadi dilewati."
+data-en="The same six workloads in several languages, with output checksums verified identical. The figures below are from the 2.0.8 measurement on 2027-01-02, --release builds: gw is the Rust compiler, gwc is the seed-built self-hosted compiler. Blood was not installed on the lab machine and was skipped.">The same six workloads in several languages, with output checksums verified identical. The figures below are from the 2.0.8 measurement on 2027-01-02, --release builds: gw is the Rust compiler, gwc is the seed-built self-hosted compiler. Blood was not installed on the lab machine and was skipped.</p>
 <div class="table-scroll">
 <table>
 <caption data-id="Median 15 kali jalan proses utuh termasuk startup, milidetik, di VPS lab yang sedang berbeban. Lebih kecil lebih baik. Tanda — berarti tidak diukur pada beban itu; DNF berarti tidak selesai dalam timeout 20 detik."
@@ -507,29 +507,23 @@ data-en="Median of 15 whole-process runs including startup, milliseconds, on a l
 </tr></thead>
 <tbody>
 <tr><td>fib(32) <span data-id="rekursif" data-en="recursive">recursive</span></td>
-<td class="num"><span class="win">15.8</span></td><td class="num">159.3</td><td class="num">36.5</td>
-<td class="num">762.0</td><td class="num">358.8</td><td class="num">16.8</td><td class="num">272.4</td></tr>
+<td class="num"><span class="win">12.0</span></td><td class="num">46.0</td><td class="num">24.1</td><td class="num">733.3</td><td class="num">293.1</td><td class="num">14.2</td><td class="num">235.0</td></tr>
 <tr><td>append 500k integers + sum</td>
-<td class="num">14.0</td><td class="num lose">DNF</td><td class="num">68.6</td>
-<td class="num">163.4</td><td class="num">458.0</td><td class="num"><span class="win">11.3</span></td><td class="num">47.7</td></tr>
+<td class="num"><span class="win">8.6</span></td><td class="num">15.3</td><td class="num">32.2</td><td class="num">141.3</td><td class="num">336.3</td><td class="num">9.8</td><td class="num">47.3</td></tr>
 <tr><td>concatenate 100k × 10 characters</td>
-<td class="num">7.7</td><td class="num lose">DNF</td><td class="num">18.1</td>
-<td class="num">58.4</td><td class="num">330.4</td><td class="num"><span class="win">5.4</span></td><td class="num">33.4</td></tr>
+<td class="num">3.7</td><td class="num">2.4</td><td class="num">10.1</td><td class="num">49.2</td><td class="num">256.0</td><td class="num">3.3</td><td class="num">22.8</td></tr>
 <tr><td>regex find-all 63 KB × 30</td>
-<td class="num"><span class="win">59.2</span></td><td class="num lose">DNF</td><td class="num">412.0</td>
-<td class="num">284.0</td><td class="num">359.9</td><td class="num lose">—</td><td class="num">69.2</td></tr>
+<td class="num">47.9</td><td class="num">45.8</td><td class="num">315.6</td><td class="num">233.0</td><td class="num">355.3</td><td class="num lose">—</td><td class="num">59.7</td></tr>
 <tr><td>map: 100k inserts + lookups</td>
-<td class="num"><span class="win">65.4</span></td><td class="num">276.9</td><td class="num">140.1</td>
-<td class="num">220.3</td><td class="num">486.1</td><td class="num">119.4</td><td class="num">72.9</td></tr>
+<td class="num"><span class="win">49.6</span></td><td class="num">88.2</td><td class="num">106.7</td><td class="num">217.2</td><td class="num">449.7</td><td class="num">117.5</td><td class="num">70.3</td></tr>
 <tr><td>startup (print 1)</td>
-<td class="num"><span class="win">0.8</span></td><td class="num">2.0</td><td class="num">6.3</td>
-<td class="num">61.7</td><td class="num">290.1</td><td class="num">2.2</td><td class="num">25.8</td></tr>
+<td class="num"><span class="win">0.8</span></td><td class="num">0.8</td><td class="num">2.2</td><td class="num">44.9</td><td class="num">243.6</td><td class="num">2.9</td><td class="num">25.3</td></tr>
 </tbody>
 </table>
 </div>
 <div class="note">
-<p data-id="Pada pengukuran ini, gw --release tercepat pada fib, regex, map, dan startup; Rust lebih cepat pada append dan concat, jadi tidak ada klaim tercepat di semua beban. PHP 8.3 menempel dekat pada regex dan map. Keluaran gwc self-hosted belum setara performanya: fib sekitar 10x lebih lambat dari gw dan append, concat, serta regex DNF lewat 20 detik — celah emitter yang diketahui, bukan hasil bahasa. Binary gw --release 49,8–69,8 KiB dan gwc --release 38,5–89,4 KiB pada beban ini, lawan Go sekitar 1,85 MiB dan Rust sekitar 4,25 MiB tanpa strip; rincian ukuran dan peak RSS ada di benchmark/README.md."
-data-en="In this run, gw --release was fastest on fib, regex, map, and startup; Rust was faster on append and concatenation, so there is no fastest-on-everything claim. PHP 8.3 was close behind on regex and map. The self-hosted gwc output is not at performance parity yet: fib about 10x slower than gw and append, concatenation, and regex DNF past 20 seconds — a known emitter gap, not a language result. gw --release binaries were 49.8-69.8 KiB and gwc --release 38.5-89.4 KiB on these workloads, against Go at about 1.85 MiB and Rust at about 4.25 MiB unstripped; size and peak RSS details are in benchmark/README.md.">In this run, gw --release was fastest on fib, regex, map, and startup; Rust was faster on append and concatenation, so there is no fastest-on-everything claim. PHP 8.3 was close behind on regex and map. The self-hosted gwc output is not at performance parity yet: fib about 10x slower than gw and append, concatenation, and regex DNF past 20 seconds — a known emitter gap, not a language result. gw --release binaries were 49.8-69.8 KiB and gwc --release 38.5-89.4 KiB on these workloads, against Go at about 1.85 MiB and Rust at about 4.25 MiB unstripped; size and peak RSS details are in benchmark/README.md.</p>
+<p data-id="Pada pengukuran ini, gw --release tercepat pada fib, append, regex, map, dan startup, sebagian dengan selisih tipis (append 8,6 lawan Rust 9,8); Rust lebih cepat pada concatenation (3,3 lawan 3,7), jadi tidak ada klaim tercepat di semua beban. gwc --release self-hosted tidak DNF lagi: append, concatenation, dan regex selesai 15,3, 2,4, dan 45,8, tapi kolomnya dari jalan harness kedua di beban berbeda, jadi angka concat dan regex-nya yang nominal terkecil itu kira-kira seri dengan gw/Rust, bukan kemenangan terbukti; ia masih tertinggal pada fib (46,0, sekitar 4x gw, lebih lambat dari Go dan Rust) dan map (88,2, lebih lambat dari gw dan PHP). Waktu compile paling timpang: build gw bawaan mengompilasi program ini dalam 13-22 ms, sedangkan gwc butuh 3,6-4,5 detik per program kecil, sekitar 200x lebih lambat — celah kecepatan compiler yang diketahui. Binary gw --release 53,8-77,8 KiB dan gwc --release 37,6-89,6 KiB, lawan Go sekitar 1,85 MiB dan Rust sekitar 4,25 MiB tanpa strip; rincian waktu compile, ukuran, dan peak RSS ada di benchmark/README.id.md."
+data-en="In this run, gw --release was fastest on fib, append, regex, map, and startup, some by narrow margins (append 8.6 against Rust 9.8); Rust was faster on concatenation (3.3 against 3.7), so there is no fastest-on-everything claim. The self-hosted gwc --release no longer DNFs: append, concatenation, and regex finish in 15.3, 2.4, and 45.8, but its column comes from a second harness run under different load, so its nominally smallest concat and regex numbers are roughly tied with gw/Rust, not proven wins; it is still behind on fib (46.0, about 4x gw, slower than Go and Rust) and map (88.2, slower than gw and PHP). Compile time splits hardest: the default gw build compiles these programs in 13-22 ms, while gwc takes 3.6-4.5 seconds per small program, roughly 200x slower — a known compiler-speed gap. gw --release binaries were 53.8-77.8 KiB and gwc --release 37.6-89.6 KiB, against Go at about 1.85 MiB and Rust at about 4.25 MiB unstripped; compile-time, size, and peak RSS details are in benchmark/README.md.">In this run, gw --release was fastest on fib, append, regex, map, and startup, some by narrow margins (append 8.6 against Rust 9.8); Rust was faster on concatenation (3.3 against 3.7), so there is no fastest-on-everything claim. The self-hosted gwc --release no longer DNFs: append, concatenation, and regex finish in 15.3, 2.4, and 45.8, but its column comes from a second harness run under different load, so its nominally smallest concat and regex numbers are roughly tied with gw/Rust, not proven wins; it is still behind on fib (46.0, about 4x gw, slower than Go and Rust) and map (88.2, slower than gw and PHP). Compile time splits hardest: the default gw build compiles these programs in 13-22 ms, while gwc takes 3.6-4.5 seconds per small program, roughly 200x slower — a known compiler-speed gap. gw --release binaries were 53.8-77.8 KiB and gwc --release 37.6-89.6 KiB, against Go at about 1.85 MiB and Rust at about 4.25 MiB unstripped; compile-time, size, and peak RSS details are in benchmark/README.md.</p>
 <p><span data-id="Mesin lab dipakai bersama, jadi angka absolut bergeser antarjalan. Ulangi di mesinmu:"
 data-en="The lab machine is shared, so absolute numbers shift between runs. Repeat it on your machine:">The lab machine is shared, so absolute numbers shift between runs. Repeat it on your machine:</span>
 <code>python3 benchmark/perf.py --runs 15 --timeout 20</code></p>
@@ -552,7 +546,7 @@ data-id="Salin perintah" data-en="Copy commands">Copy commands</button>
 cd gwejh-code
 make test       <span class="c"># 162 tests</span>
 make build      <span class="c"># target/release/gw</span>
-./target/release/gw --version   <span class="c"># Gwejh Code 2.0.8</span>
+./target/release/gw --version   <span class="c"># Gwejh Code 2.0.9</span>
 ./target/release/gw run examples/stock.gw</code></pre>
 </div>
 <p class="spec-note"
@@ -568,8 +562,8 @@ data-en="For the static, portable ./gw binary, add the musl target and run make 
 data-en="Current limits">Current limits</h2></div>
 <ul class="plain-list">
 <li><strong data-id="Rilis awal." data-en="Early release.">Early release.</strong>
-<span data-id="2.0.8 ditujukan untuk program CLI kecil, Linux x86-64 sebagai referensi. Portabilitas macOS/Windows masuk di 1.7.2 tapi belum terverifikasi di runner CI nyata; Windows baru lapisan runtime tahap 1, program belum bisa dibangun di sana."
-data-en="2.0.8 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows has the stage-1 runtime layer only, programs do not build there yet.">2.0.8 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows has the stage-1 runtime layer only, programs do not build there yet.</span></li>
+<span data-id="2.0.9 ditujukan untuk program CLI kecil, Linux x86-64 sebagai referensi. Portabilitas macOS/Windows masuk di 1.7.2 tapi belum terverifikasi di runner CI nyata; Windows baru lapisan runtime tahap 2 (seluruh runtime di atas gw_platform.h, terbukti melawan header Win32 stub saja, belum ada MinGW atau bukti .exe nyata), program belum bisa dibangun di sana."
+data-en="2.0.9 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows has the stage-2 runtime layer (the whole runtime on gw_platform.h, proven against stub Win32 headers only, no MinGW or real .exe proof), programs do not build there yet.">2.0.9 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows has the stage-1 runtime layer only, programs do not build there yet.</span></li>
 <li><strong>await</strong>
 <span data-id="memblokir thread saat ini sampai future selesai; ini bukan suspensi kooperatif."
 data-en="blocks the current thread until the future completes; it is not cooperative suspension.">blocks the current thread until the future completes; it is not cooperative suspension.</span></li>
@@ -722,13 +716,13 @@ data-en="A statically typed language for CLI programs. Linux x86-64 builds produ
 <div>
 <h3 data-id="Keadaan" data-en="State">State</h3>
 <ul>
-<li>v2.0.8</li>
+<li>v2.0.9</li>
 <li>Linux x86-64</li>
 <li data-id="Build dari sumber" data-en="Build from source">Build from source</li>
 </ul>
 </div>
 </div>
-<p class="colophon">gwejhLabs · Gwejh Code 2.0.8 · Apache-2.0</p>
+<p class="colophon">gwejhLabs · Gwejh Code 2.0.9 · Apache-2.0</p>
 </div>
 </footer>
 

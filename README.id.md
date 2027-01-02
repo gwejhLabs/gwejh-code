@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-2.0.8-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-2.0.9-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -139,7 +139,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 2.0.8
+./gw --version  # Gwejh Code 2.0.9
 ```
 
 ## Langsung coba
@@ -274,7 +274,7 @@ extern FFI, memori mentah `ptr_*`) berarti kepercayaan penuh.
 
 ## Status dan batasan
 
-Versi 2.0.8 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 2.0.9 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -374,6 +374,36 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **2.0.9** — runtime Win32 tahap 2, exhaustiveness
+  match, dan pengukuran ulang benchmark penuh:
+  seluruh runtime/gw.c kini di atas
+  runtime/gw_platform.h tanpa ejaan POSIX di luar
+  komentar (mutex/cond/once/TLS, reaktor
+  epoll/poll, termios, dirent, stack tugas
+  guard-page, pemindaian stack GC, RtlGenRandom,
+  pohon proses job-object, https di Windows,
+  setjmp Windows x64); tools/check-platform.sh
+  membuktikannya secara native dan melawan header
+  Win32 stub, tapi belum ada MinGW atau bukti .exe
+  nyata, context switch coroutine tetap khusus
+  POSIX jadi Windows tetap thread-per-future, dan
+  program belum bisa dibangun di Windows. `match`
+  kini wajib exhaustive di kedua checker (E211):
+  subjek enum, bool, optional, dan result menutup
+  semua varian atau berakhir else berbadan, subjek
+  lain selalu butuh else, dan match exhaustive yang
+  semua arm-nya return kini return di semua jalur.
+  Benchmark diukur ulang penuh termasuk waktu
+  compile (benchmark/README.id.md): gw --release
+  tercepat pada fib/append/regex/map/startup, Rust
+  lebih cepat pada concatenation, gwc --release
+  tidak DNF lagi tapi compile 3,6-4,5 detik per
+  program kecil lawan 13-22 ms build gw bawaan. CI
+  tidak lagi membatalkan jalan main, leg Windows
+  dipin ke windows-2025, probe seed lintas platform
+  ter-link lagi, dan workflow release dapat dry-run
+  dengan tujuh arsip dan atestasi provenance.
 
 - **2.0.8** — sandbox kapabilitas di kedua compiler,
   scheduler M:N, lapisan runtime Win32, dan bindgen
@@ -530,26 +560,3 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   berkas, korpus emit 166 positif dan 44 negatif, Wasm
   18 positif dan 62 superset. Seed diperbarui sekali di
   rilis ini.
-
-- **2.0.4** — GC jalan lagi sesudah spawn, entry point
-  async main, dan tabel std Wasm satu sumber: kolektor
-  mark-sweep hasil emit tidak lagi mematikan dirinya
-  selamanya pada spawn pertama; worker dihitung lewat
-  trampoline pusat dan koleksi jalan lagi sesudah
-  mereka selesai, sedangkan thread FFI asing tetap
-  menguncinya mati karena stack-nya tidak pernah
-  di-scan (kasus 122-gc-after-spawn). `async fn main`
-  kini entry point yang sah di emitter: main C
-  meng-await Future[void]-nya, jadi badannya jalan
-  sampai selesai dan throw muncul sebagai uncaught
-  exception native, bukan proses keluar bersama
-  worker-nya (123-async-main); abort slice di luar
-  batas pada C hasil emit kini berbunyi
-  `R003 slice out of bounds`, menyamai native. Backend
-  Wasm merutekan std:queue, std:db, std:https,
-  std:task, std:ai, std:time, std:uuid, dan
-  std:base32 ke satu salinan bersama emit/std-*.gw,
-  bukan lagi duplikatnya sendiri, dijaga
-  check-std-table.sh. Paritas checker 505 kasus, parser
-  171 berkas, korpus emit 163 positif dan 42 negatif.
-  Seed diperbarui sekali di rilis ini.

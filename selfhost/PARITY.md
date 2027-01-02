@@ -1,5 +1,65 @@
 # Self-hosting parity inventory
 
+Measured 2027-01-02 on the 2.0.9 tree (the 2.0.8
+release ef468d7 plus lane gw211-windows2 d34232a
+cherry-picked as 52ff2d0, lane gw211-benchfull
+65c7dbf as 0425498, lane gw211-match 64e6ebf as
+2b1c1f4, and lane gw212-ciplatform 7299a76 as
+8172cb1; then the 2.0.9 version bump and docs
+ledger. All four cherry-picks were clean): the
+release suites pass on the merged tree, run one at
+a time, bounded nice 19 on cores 0-6, Minecraft
+first, on a shared lab VPS under load from parallel
+lanes. cargo test passes (174 tests: 56 unit, 9,
+109 CLI, including the match-exhaustiveness CLI
+case) and the Rust oracle ./gw is rebuilt from this
+tree and reports 2.0.9. sh selfhost/check.sh passes
+(parser 175 files byte-identical to gw ast, checker
+545 cases, emit corpus 175 positive and 44
+negative, 9 runtime-fail and 48 runtime-error
+cases, emitter fixed point stage2.c == stage3.c at
+4,656,664 bytes). sh selfhost/check-emit.sh passes
+(the same 175/44/9/48 corpus byte-identical in
+stdout, stderr, and exit code).
+sh selfhost/check-wasm.sh passes (18 positive cases
+match gw wasm byte for byte, 65 superset cases match
+gw run, 2 host-throw cases caught in-module, 1 std
+stub case, 10 host exit/assert/int/float/bounds
+cases, 1 https stub case, 1 record-callback host
+case, 3 atexit host cases, 0 negative, 4 invalid
+cases refused by both). sh selfhost/check-driver.sh
+passes in full (30 cases, no version skew),
+sh selfhost/check-tools.sh passes (LSP diagnostics
+365/365), and tools/check-platform.sh passes
+(native run, runtime/gw.c compiled natively and
+under _WIN32 against stub Win32 headers; no MinGW
+on this machine, so still no real .exe proof, and
+the coroutine context switch stays POSIX-only so
+Windows keeps thread-per-future). Match
+exhaustiveness is now enforced by both checkers
+with the identical E211 message; the two older
+ledger notes below that said neither checker
+enforced it are annotated as superseded. The
+benchmark was re-measured in full on the 2.0.8 tree
+with compile time (benchmark/README.md, synced into
+docs/index.html): gw --release fastest on
+fib/append/regex/map/startup, some margins narrow,
+Rust faster on concatenation, gwc --release no
+longer DNFs but its column is a second harness run
+under different load so its nominally smallest
+concat/regex numbers are roughly tied, not proven
+wins, and gwc compile time (3.6-4.5 s per small
+program against 13-22 ms for the default gw build)
+is the widest measured gap. CI: main runs are no
+longer cancelled, the Windows leg is pinned to
+windows-2025, the seed cross-platform probe links
+again, and the release workflow has a dry-run with
+seven archives and provenance attestation; none of
+that is a real Windows or macOS runner proof yet.
+check-native and check-payload run against the
+seed-built gwc after the seed refresh in the
+release commit.
+
 Measured 2027-01-02 on the 2.0.8 tree (the 2.0.7
 release adab50f plus lane gw209-sandbox f42931e
 cherry-picked as 15f2768, lane gw209-windows 4d274ee
@@ -716,9 +776,9 @@ enum, Json/TestCtx, Channel/Future, ptr, records) and the
 match family (missing enum variant, duplicate case, case
 after else, wrong-enum variant, some/none/ok/err pattern on
 the wrong type, binding types, must-return interaction)
-also agree: match exhaustiveness is checked by neither
-checker, so adding it here would diverge, not close a
-hole. The one divergent cluster was the builtin record
+also agree: match exhaustiveness was then checked by
+neither checker (superseded in 2.0.9: both checkers
+now reject a non-exhaustive match with E211). The one divergent cluster was the builtin record
 types. DateTime was known as a type name but carried no
 fields, Json/TestCtx/DateTime record literals were unknown
 records, bare Future/Channel types got the unknown-type
@@ -3154,7 +3214,8 @@ Other known checker divergences, already documented in `check.sh` or the
 `checker.gw` but accepted by `gw check` (each file loaded once); a generic
 function's type variable appears in error text as `T` where `gw check`
 prints the instantiated type (verdict still agrees); match exhaustiveness
-is checked by neither.
+was then checked by neither (superseded in 2.0.9:
+both checkers enforce it with E211).
 
 One parser finding that the checker and emitter both inherit
 from `parselib.gw`: a malformed `match` without `case` keywords,
