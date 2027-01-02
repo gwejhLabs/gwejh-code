@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-2.1.0-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.1.1-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -134,7 +134,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 2.1.0
+./gw --version  # Gwejh Code 2.1.1
 ```
 
 ## Quick start
@@ -328,7 +328,7 @@ externs, raw `ptr_*` memory) is full trust.
 
 ## Status and limitations
 
-Version 2.1.0 is an early release aimed at small CLI programs, with
+Version 2.1.1 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -445,6 +445,28 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **2.1.1** — DWARF stage 2 and bindgen stage 2:
+  `gwc -g` now stamps std modules under their import
+  name in #line/DWARF, resets generated code after a
+  function to a gw-generated marker instead of an
+  inflated .gw line, and keeps source local and
+  parameter names in debug C (with generated names
+  kept where a source name would shadow C, libc, or
+  generated identifiers), proven with gdb and
+  addr2line across imports and into std:math; plain
+  emit stays byte-identical, and the TinyCC payload
+  route emits stabs, not DWARF. `gw bindgen` and
+  `gwc bindgen` gain a bounded preprocessor
+  (includes, conditionals, object/function/variadic
+  macros with stringify/paste, -I/-D/-U/
+  --include-system/--no-includes) and LP64
+  struct/union layout with bitfields, packed/aligned,
+  pragma pack, and anonymous/nested members, emitting
+  layout consts and ptr accessors for sized records;
+  the Rust and self-hosted mirrors produce
+  byte-identical output, checked by a host-header
+  sweep. Seed refreshed once in this release.
 
 - **2.1.0** — performance margin and Windows stage 3:
   the GC auto-collection floor drops from 32 MiB to
@@ -578,42 +600,4 @@ stated plainly so you can decide whether the language fits your program.
   and 44 negative plus 9 runtime-fail and 48
   runtime-error cases, Wasm 18 positive and 65
   superset. Seed refreshed once in this release.
-
-- **2.0.6** — builtin shadowing, optional container
-  methods, assert parity, differential-fuzz fixes, std
-  Wasm parity, a compiler-identity build cache, and
-  emitter/driver performance: a bound local or parameter
-  now shadows every builtin of the same name in the Rust
-  checker, the .gw checker, the emitter, and Wasm
-  (calling a non-function binding is E206, and no builtin
-  effect is charged for a shadowed name). `?.` on
-  `Channel[T]?`/`Future[T]?` follows the optional-record
-  rules everywhere -- none short-circuits, a present
-  container wraps the result, already-optional results
-  flatten, and void send/close are E212. A failing
-  assert/assert_eq in a gwc-built program prints the
-  native `file:line:column R011 assertion failed` line
-  byte for byte, message and container-slot forms
-  included. Differential fuzzing against the Rust oracle
-  fixed checker order and return/break/continue
-  acceptance, bare scalar `err(...)`, string slice
-  clamping, the R006 recursion-depth guard, and native
-  R-codes on emitted runtime errors. The Wasm backend
-  covers the remaining std builtins and bounds lines,
-  and a std: definition wins over a core builtin of the
-  same name (std:path path_join). The gwc build cache
-  key carries the compiler identity (cache v3), so a
-  patched compiler never serves a stale binary.
-  Performance: fused str(int) concatenation, regex span
-  blocks on the real allocator, a companion builder
-  state for alias-free string builders (lane-measured
-  concat median 5.69 ms against Rust 6.08 ms, and
-  27.9 ms against 29.8 ms at 2M), and `gwc --release`
-  compiling the emitted C with a system cc at -O3
-  against the payload musl, TinyCC fallback kept.
-  Checker parity is 536 cases, parser 171 files,
-  emit corpus 173 positive and 44 negative plus 9
-  runtime-fail and 13 runtime-error cases, Wasm 18
-  positive and 64 superset. Seed refreshed once in
-  this release.
 

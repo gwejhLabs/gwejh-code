@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-2.1.0-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-2.1.1-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -138,7 +138,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 2.1.0
+./gw --version  # Gwejh Code 2.1.1
 ```
 
 ## Langsung coba
@@ -290,7 +290,7 @@ extern FFI, memori mentah `ptr_*`) berarti kepercayaan penuh.
 
 ## Status dan batasan
 
-Versi 2.1.0 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 2.1.1 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -390,6 +390,30 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **2.1.1** — DWARF tahap 2 dan bindgen tahap 2:
+  `gwc -g` kini mencap modul std dengan nama
+  import-nya di #line/DWARF, mereset kode hasil
+  generate sesudah fungsi ke penanda gw-generated
+  alih-alih baris .gw yang membengkak, dan menjaga
+  nama lokal serta parameter sumber di C debug
+  (nama generate dipertahankan bila nama sumber
+  akan membayangi C, libc, atau identifier hasil
+  generate), terbukti dengan gdb dan addr2line
+  melintasi import dan masuk std:math; emit biasa
+  tetap identik byte-per-byte, dan jalur payload
+  TinyCC mengeluarkan stabs, bukan DWARF.
+  `gw bindgen` dan `gwc bindgen` mendapat
+  preprocessor terbatas (include, kondisional,
+  makro objek/fungsi/variadic dengan stringify/paste,
+  -I/-D/-U/--include-system/--no-includes) dan
+  layout struct/union LP64 dengan bitfield,
+  packed/aligned, pragma pack, dan member
+  anonim/bersarang, mengeluarkan konstanta layout
+  dan aksesori ptr untuk record berukuran; cermin
+  Rust dan self-hosted menghasilkan keluaran
+  identik byte-per-byte, dicek sapuan header host.
+  Seed disegarkan sekali di rilis ini.
 
 - **2.1.0** — margin performa dan Windows tahap 3:
   lantai auto-collection GC turun dari 32 MiB ke
@@ -527,42 +551,4 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   emit 174 positif dan 44 negatif plus 9 kasus
   runtime-fail dan 48 runtime-error, Wasm 18 positif
   dan 65 superset. Seed diperbarui sekali di rilis ini.
-
-- **2.0.6** — shadowing builtin, method kontainer
-  optional, paritas assert, perbaikan differential
-  fuzz, paritas std Wasm, cache build beridentitas
-  compiler, dan performa emitter/driver: binding lokal
-  atau parameter kini men-shadow setiap builtin bernama
-  sama di checker Rust, checker .gw, emitter, dan Wasm
-  (memanggil binding bukan fungsi adalah E206, dan
-  tidak ada efek builtin yang ditagih untuk nama yang
-  ter-shadow). `?.` pada `Channel[T]?`/`Future[T]?`
-  mengikuti aturan record optional di mana-mana --
-  none short-circuit, kontainer yang hadir membungkus
-  hasil, hasil yang sudah optional diratakan, dan
-  send/close void adalah E212. Assert/assert_eq yang
-  gagal pada program hasil gwc mencetak baris native
-  `file:line:column R011 assertion failed` byte per
-  byte, termasuk pesan dan bentuk container-slot.
-  Differential fuzzing melawan oracle Rust memperbaiki
-  urutan checker dan penerimaan return/break/continue,
-  `err(...)` skalar polos, clamp slice string, penjaga
-  kedalaman rekursi R006, dan R-code native pada error
-  runtime hasil emit. Backend Wasm mencakup builtin std
-  yang tersisa dan baris bounds, dan definisi std:
-  menang atas builtin inti bernama sama (std:path
-  path_join). Kunci cache build gwc membawa identitas
-  compiler (cache v3), jadi compiler yang dipatch tidak
-  pernah menyajikan biner basi. Performa: konkatenasi
-  str(int) fused, blok span regex pada allocator asli,
-  companion builder state untuk string builder bebas
-  alias (terukur di lane: median concat 5,69 ms melawan
-  Rust 6,08 ms, dan 27,9 ms melawan 29,8 ms pada 2M),
-  dan `gwc --release` mengompilasi C hasil emit dengan
-  cc sistem pada -O3 melawan musl payload, fallback
-  TinyCC tetap ada. Paritas checker 536 kasus,
-  parser 171 berkas, korpus emit 173 positif dan 44
-  negatif plus 9 kasus runtime-fail dan 13
-  runtime-error, Wasm 18 positif dan 64 superset.
-  Seed diperbarui sekali di rilis ini.
 
