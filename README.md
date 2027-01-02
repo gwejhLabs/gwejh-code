@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-2.0.7-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.0.8-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -135,7 +135,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 2.0.7
+./gw --version  # Gwejh Code 2.0.8
 ```
 
 ## Quick start
@@ -309,7 +309,7 @@ externs, raw `ptr_*` memory) is full trust.
 
 ## Status and limitations
 
-Version 2.0.7 is an early release aimed at small CLI programs, with
+Version 2.0.8 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -426,6 +426,57 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **2.0.8** — capability sandbox in both compilers, the
+  M:N scheduler, the Win32 runtime layer, and C-header
+  bindgen: `gw run --allow=fs,net,env,process file.gw`
+  and `gwc run` with the same flag (or `--allow=none`;
+  repeatable, comma lists accumulate) grant only the
+  listed runtime capabilities to the program they run
+  -- file builtins under fs, tcp/https_request under
+  net, the environment builtins under env, and run_cmd,
+  extern (FFI) calls, and raw ptr memory under process
+  -- and refuse the rest fail-closed with R012 before
+  the operation starts; unknown values and `--allow` on
+  build or any other command are E_CLI, without
+  `--allow` programs stay unrestricted, and the
+  compiler itself is never sandboxed. It is a builtin
+  capability gate, not OS isolation. spawn/async now
+  queue coroutine tasks on a worker pool (online CPUs
+  clamped to 2..8, or GW_WORKERS=1..64) instead of one
+  thread per future: inside a task, await, channel
+  recv/recv_timeout/select_recv, future.wait, sleep_ms,
+  and yield_now suspend and free the worker, nested
+  spawn/await progresses even with GW_WORKERS=1, and
+  per-task call depth is limited to 8192; no
+  preemption, the main thread still blocks, and
+  Windows/other arches without a context switch keep
+  thread-per-future (examples/scheduler.gw).
+  runtime/gw_platform.h spells the runtime's POSIX
+  surface in Winsock2/Win32 behind _WIN32 --
+  LoadLibrary dlopen, sockets, SRWLOCK/
+  CONDITION_VARIABLE threads, CreateProcess
+  subprocesses with exact command-line quoting, no
+  winpthreads -- and gw.c moves its https loader,
+  future threads, socket sites, and run_cmd spawn onto
+  it; tools/check-platform.sh proves it natively and
+  against stub Win32 headers (no MinGW here). Programs
+  still do not build on Windows: poll/epoll, fcntl,
+  sigaction, termios, dirent, pthread internals, and
+  the GC stack scan remain for later stages.
+  `gw bindgen [--lib NAME] FILE.h` (and gwc, byte for
+  byte) parses a C header subset -- prototypes with
+  varargs and callbacks, typedefs, enums, #define
+  constants, exact-layout records -- into extern
+  declarations; anything outside the subset is a
+  skipped comment naming the reason, wider/unsigned
+  returns carry a note, and #include is not followed.
+  Checker parity is 536 cases, parser
+  175 files, emit corpus 175 positive
+  and 44 negative plus 9
+  runtime-fail and 48 runtime-error cases, Wasm
+  18 positive and 65 superset. Seed
+  refreshed once in this release.
 
 - **2.0.7** — DWARF debug builds, a 34% smaller seed,
   Wasm regex_match, and runtime-error locations: `gwc
@@ -550,25 +601,3 @@ stated plainly so you can decide whether the language fits your program.
   parity is 505 cases, parser 171 files, emit corpus 163
   positive and 42 negative. Seed refreshed once in
   this release.
-
-- **2.0.3** — macOS seed self-executable fallback, builtin
-  record checker types, and map typedef order: `gwc`
-  spawning itself no longer goes through the Linux-only
-  `/proc/self/exe` literal, which does not exist on macOS;
-  the emitted runtime resolves its own executable with
-  `readlink` on Linux, `_NSGetExecutablePath` on macOS,
-  and `GetModuleFileNameA` on Windows, realpath-canonicalised,
-  with `argv[0]`/`PATH` resolution as fallback, and CI seed
-  jobs annotate and upload the seed log tail on failure.
-  The checker registers the builtin record types `Json`,
-  `DateTime`, and `TestCtx` with their Rust fields (a user
-  record of the same name still wins) and matches Rust on
-  bare `Future`/`Channel` and on all five names colliding
-  with declarations. The emitter typedefs maps of
-  optional-scalar arrays, of `bytes`, and of
-  future/channel arrays in `type_header`, so closure,
-  tuple, and container typedefs naming one compile.
-  Checker parity is 505 cases, parser 171 files, emit
-  corpus 161 positive and 42 negative. Seed refreshed
-  once in this release; the macOS seed leg stays
-  runner-pending until its first green CI run.

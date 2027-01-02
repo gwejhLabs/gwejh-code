@@ -1,77 +1,82 @@
 # Self-hosting parity inventory
 
-Measured 2027-01-02 on the 2.0.7 tree (the 2.0.6 release
-8dbd9f9 plus lane gw208-dwarf 0202702 cherry-picked as
-723a922, lane gw208-seedsize 9043f85 as 6640261, lane
-gw208-wasmregex 09e85cd as 68cea52, and lane
-gw208-errprefix 8d15f3c as 9009096; then the 2.0.7
-version bump and docs ledger, and one integration fix:
-the payload runtime pruner now roots __asm__ label
-names, without which it dropped
-gwejh_gwc_self_exe_path -- an extern's only reference
-is that string literal -- and a payload build of
-gwc.gw itself failed to link, a bug already present
-on the 2.0.6 base and reproduced there before fixing.
-Conflicts resolved keeping both sides: EmitCtx carries
-grow_loops/grow_depth (seedsize), entry_file
-(errprefix), and debug_lines (dwarf) together, in the
-record, clone_ctx, and the main construction; the emit
-loader stamps packed runtime-error locations on every
-node (errprefix, superseding the assert-only stamp)
-and, for a debug emit only, file/source for #line
-(dwarf); every lane section in this file): the release
-suites pass on the merged tree, run one at a time,
-bounded nice 19 on cores 0-6, Minecraft first. cargo
-test passes (163 tests) and the Rust oracle ./gw is
-rebuilt from this tree and reports 2.0.7, so driver
-and tools compare against a same-version oracle this
-release. sh selfhost/check.sh passes (parser 173 files
+Measured 2027-01-02 on the 2.0.8 tree (the 2.0.7
+release adab50f plus lane gw209-sandbox f42931e
+cherry-picked as 15f2768, lane gw209-windows 4d274ee
+as d6f0a31, lane gw209-mn 7b02f42 as 43cbbd8, lane
+gw210-sandboxrust cd455de as f4bb5c3, and lane
+gw210-hwrapper f910f1c as d6efd9b; then the 2.0.8
+version bump and docs ledger. Conflicts resolved
+keeping both sides: the gwc sandbox gate against the
+DWARF -g usage lines and the runtime-error locations
+in the emit header, the M:N scheduler against the
+Win32 platform layer in runtime/gw.c (worker pool and
+the thread-per-future fallback both go through
+gw_plat_thread, GwExcState carries loc and limit
+together), and the Rust sandbox gate against the
+Win32 socket init in gc_init and the gwc wording in
+README EN/ID, which now name both `gw run --allow`
+and `gwc run --allow`): the release suites pass on
+the merged tree, run one at a time, bounded nice 19
+on cores 0-6, Minecraft first. cargo test passes
+(173 tests: 56 unit, 9, 108 CLI, including the 7
+sandbox CLI tests and the C-header bindgen case) and
+the Rust oracle ./gw is rebuilt from this tree and
+reports 2.0.8, so driver and tools compare against a
+same-version oracle this release.
+tools/check-platform.sh passes (native run, and the
+_WIN32 branch compiled and run against stub Win32
+headers; no MinGW on this machine, so no real .exe
+proof). sh selfhost/check.sh passes (parser 175 files
 byte-identical to gw ast, checker 536 cases including
-the std-table guard, emit corpus 174 positive and 44
+the std-table guard, emit corpus 175 positive and 44
 negative, 9 runtime-fail and 48 runtime-error cases,
-emitter fixed point stage2.c == stage3.c at 4,556,030
-bytes, down from 9,448,242 with the loop-only concat
-companion). sh selfhost/check-emit.sh passes (174
+emitter fixed point stage2.c == stage3.c at 4,656,664
+bytes). sh selfhost/check-emit.sh passes (175
 positive cases match gw run exactly, 44 negative
-rejected clearly, 134-runtime-error-parity included,
-9 runtime-fail and all 48 runtime-error cases
-byte-identical in stdout, stderr, and exit code -- the
-native file:line:column R-code prefix included). sh
-selfhost/check-wasm.sh passes (18 positive cases match
-gw wasm byte for byte, 65 superset cases match gw run
-including 83-regex-match, 10 host
-exit/assert/int/float/bounds cases, 0 negative, 4
-invalid cases refused by both). sh
-selfhost/check-driver.sh passes in full (30 cases, no
-version skew), sh selfhost/check-tools.sh passes (LSP
-diagnostics 358/358), and sh selfhost/check-native.sh
-passes from a plain 2.0.6 gwc (bootstrap with no Rust,
-release stripped, debug emit-c -g #line and build -g
-DWARF unstripped with addr2line naming the .gw
-source (gdb absent on this box, its check skipped), -g --release refused, cache and
-patched-compiler identity, static pathway, runtime
-marker). The seed-built ./gwc passes sh
-selfhost/check-payload.sh ./gwc (embedded payload
-alone builds and runs with no system cc, --release cc
--O3 against the payload musl with the failing-cc
-TinyCC fallback, companion/named/cc fallbacks, static
-musl verified), and measure-parity.sh reports
-examples 52/52 emitter pass and checker agree at a
-60 s per-step timeout (two reference runs time out at
-the default 10 s under nice 19). The seed is refreshed
-once from the merged tree after this measurement
-(provenance 2a68858): 8,698,501 bytes, down from
-13,205,462 (-34%; 1,346,806 gzipped against
-1,641,170), the loop-only companion outweighing the
-dwarf, Wasm-regex, and runtime-error additions; the
-first candidate was not a fixed point, as the runtime
-template changed, so the seed came from a hand-built
-candidate compiler, the documented route. Its
+rejected clearly, 9 runtime-fail and all 48
+runtime-error cases byte-identical in stdout, stderr,
+and exit code). sh selfhost/check-wasm.sh passes (18
+positive cases match gw wasm byte for byte, 65
+superset cases match gw run, 2 host-throw cases
+caught in-module, 1 std stub case, 10 host
+exit/assert/int/float/bounds cases, 1 https stub
+case, 1 record-callback host case, 3 atexit host
+cases, 0 negative, 4 invalid cases refused by both).
+sh selfhost/check-driver.sh passes in full (30 cases,
+bindgen C-header wrapper included, no version skew),
+sh selfhost/check-tools.sh passes (LSP diagnostics
+358/358, bindgen header cases included), and sh
+selfhost/check-native.sh passes from a plain 2.0.7
+gwc (bootstrap with no Rust, release stripped, debug
+emit-c -g #line and build -g DWARF unstripped with
+addr2line naming the .gw source, gdb absent on this
+box so its check skipped, -g --release refused, cache
+and patched-compiler identity, static pathway,
+runtime marker). measure-parity.sh reports examples
+52/52 emitter pass and checker agree at a 60 s
+per-step timeout. A sandbox/scheduler/bindgen smoke
+on the merged tree passes for both ./gw and a
+candidate gwc built by the plain 2.0.7 gwc through
+the payload route: --allow=none plain program,
+fs/env/process deny with R012 and grant, unrestricted
+without --allow, unknown capability and --allow on
+build refused E_CLI, an inherited empty
+GW_SANDBOX_ALLOW marker does not sandbox the
+compiler, examples/scheduler.gw native, native with
+GW_WORKERS=1, and under gwc, and `bindgen` on a C
+header byte-identical between gw and gwc. (`gw run
+selfhost/gwc.gw` itself does not link: the Rust
+runtime has no gwejh_gwc_self_exe_path, which only
+the gwc emitter header carries; the documented
+stage-0 route is `gw run selfhost/emit.gw --
+selfhost/gwc.gw`, and the candidate above came from
+the previous gwc.) The seed is refreshed once from
+the merged tree after this measurement; its
 provenance and sums are recorded in
-selfhost/seed/README.md. The
-pinned CI legs are runner-pending until their first
-green run on this tree.
-
+selfhost/seed/README.md. The pinned CI legs are
+runner-pending until their first green run on this
+tree.
 
 Lane gw208-errprefix (2027-01-02, base 8dbd9f9 / 2.0.6;
 lane commit only, not merged, seed not refreshed): a

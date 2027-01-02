@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-2.0.7-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-2.0.8-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -139,7 +139,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 2.0.7
+./gw --version  # Gwejh Code 2.0.8
 ```
 
 ## Langsung coba
@@ -271,7 +271,7 @@ extern FFI, memori mentah `ptr_*`) berarti kepercayaan penuh.
 
 ## Status dan batasan
 
-Versi 2.0.7 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 2.0.8 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -371,6 +371,59 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **2.0.8** — sandbox kapabilitas di kedua compiler,
+  scheduler M:N, lapisan runtime Win32, dan bindgen
+  header C: `gw run --allow=fs,net,env,process file.gw`
+  dan `gwc run` dengan flag yang sama (atau
+  `--allow=none`; bisa diulang, daftar koma
+  terakumulasi) hanya memberi kapabilitas runtime yang
+  disebut ke program yang dijalankan -- builtin berkas
+  di fs, tcp/https_request di net, builtin lingkungan
+  di env, dan run_cmd, panggilan extern (FFI), serta
+  memori ptr mentah di process -- dan menolak sisanya
+  secara fail-closed dengan R012 sebelum operasi
+  dimulai; nilai tak dikenal dan `--allow` di build
+  atau perintah lain adalah E_CLI, tanpa `--allow`
+  program tetap tak terbatas, dan compiler-nya sendiri
+  tidak pernah di-sandbox. Ini gerbang kapabilitas
+  builtin, bukan isolasi OS. spawn/async kini
+  mengantre tugas coroutine di worker pool (CPU online
+  dibatasi 2..8, atau GW_WORKERS=1..64), bukan satu
+  thread per future: di dalam tugas, await, channel
+  recv/recv_timeout/select_recv, future.wait, sleep_ms,
+  dan yield_now men-suspend dan membebaskan worker,
+  spawn/await bersarang tetap maju bahkan dengan
+  GW_WORKERS=1, dan kedalaman panggilan per tugas
+  dibatasi 8192; tanpa preemption, thread utama tetap
+  memblokir, dan Windows/arsitektur lain tanpa context
+  switch tetap thread-per-future
+  (examples/scheduler.gw). runtime/gw_platform.h
+  menulis permukaan POSIX runtime dalam Winsock2/Win32
+  di belakang _WIN32 -- dlopen LoadLibrary, socket,
+  thread SRWLOCK/CONDITION_VARIABLE, subproses
+  CreateProcess dengan quoting command-line persis,
+  tanpa winpthreads -- dan gw.c memindahkan loader
+  https, thread future, situs socket, dan spawn
+  run_cmd ke sana; tools/check-platform.sh
+  membuktikannya secara native dan melawan header
+  Win32 stub (tanpa MinGW di sini). Program tetap
+  belum bisa dibangun di Windows: poll/epoll, fcntl,
+  sigaction, termios, dirent, internal pthread, dan
+  pemindaian stack GC tersisa untuk tahap berikutnya.
+  `gw bindgen [--lib NAME] FILE.h` (dan gwc, byte per
+  byte) mem-parse subset header C -- prototipe dengan
+  varargs dan callback, typedef, enum, konstanta
+  #define, record layout persis -- menjadi deklarasi
+  extern; apa pun di luar subset menjadi komentar
+  terlewat yang menyebut alasannya, return lebih
+  lebar/unsigned membawa catatan, dan #include tidak
+  diikuti. Paritas checker 536 kasus, parser
+  175 berkas, korpus emit 175 positif
+  dan 44 negatif plus 9 runtime-fail
+  dan 48 runtime-error, Wasm 18 positif
+  dan 65 superset. Seed diperbarui sekali di
+  rilis ini.
 
 - **2.0.7** — build debug DWARF, seed 34% lebih kecil,
   regex_match Wasm, dan lokasi error runtime: `gwc
@@ -497,26 +550,3 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   check-std-table.sh. Paritas checker 505 kasus, parser
   171 berkas, korpus emit 163 positif dan 42 negatif.
   Seed diperbarui sekali di rilis ini.
-
-- **2.0.3** — fallback self-executable seed macOS, tipe
-  record bawaan checker, dan urutan typedef map: `gwc`
-  yang men-spawn dirinya sendiri tidak lagi lewat literal
-  `/proc/self/exe` khusus Linux, yang tidak ada di macOS;
-  runtime hasil emit menyelesaikan executable-nya sendiri
-  dengan `readlink` di Linux, `_NSGetExecutablePath` di
-  macOS, dan `GetModuleFileNameA` di Windows,
-  dikanonikalisasi realpath, dengan resolusi
-  `argv[0]`/`PATH` sebagai fallback, dan job seed CI
-  menganotasi serta mengunggah ekor log seed bila gagal.
-  Checker mendaftarkan tipe record bawaan `Json`,
-  `DateTime`, dan `TestCtx` dengan field Rust-nya (record
-  user bernama sama tetap menang) dan cocok dengan Rust
-  pada `Future`/`Channel` polos serta kelima nama yang
-  bertabrakan dengan deklarasi. Emitter men-typedef map
-  array optional-scalar, map `bytes`, dan map array
-  future/channel di `type_header`, jadi typedef closure,
-  tuple, dan kontainer yang menyebutnya bisa dikompilasi.
-  Paritas checker 505 kasus, parser 171 berkas, korpus
-  emit 161 positif dan 42 negatif. Seed diperbarui sekali
-  di rilis ini; leg seed macOS tetap runner-pending
-  sampai run CI hijau pertamanya.
