@@ -22,8 +22,11 @@
 //
 // Di luar subset lain (disebut apa adanya, bukan diam-diam lulus):
 // optional/result
-// hanya dasar, tidak ada cek exhaustiveness match (compiler Rust
-// pun menerima match enum yang kurang varian). Builtin arity
+// hanya dasar. Exhaustiveness match dicek sama persis dengan
+// compiler Rust: semua varian enum, true/false, some(...)/none,
+// ok(...)/err(...), atau lengan else berbodi (else kosong tidak
+// menutup apa pun, AST tidak bisa membedakannya dari tanpa
+// else); subjek lain selalu butuh else. Builtin arity
 // rejects before argument inference, optional Channel/Future
 // methods follow the Rust optional rules, a bad generic
 // record instantiation rejects at its template (or method)

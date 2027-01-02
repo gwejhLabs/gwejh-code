@@ -1172,6 +1172,68 @@ fn match_binding_patterns_and_optional_subjects() {
 }
 
 #[test]
+fn match_exhaustiveness_is_checked() {
+    // Every enum variant, bool literal, and optional/result
+    // constructor must be covered, or an else arm with a body
+    // must catch the rest; other subjects always need the else.
+    // An exhaustive match whose arms all return returns on
+    // every path.
+    let source = r#"
+        enum Color { Red, Blue }
+        fn label(c: Color) -> str {
+            match c {
+                case Color.Red { return "red" }
+                case Color.Blue { return "blue" }
+            }
+        }
+        fn main() {
+            print(label(Color.Blue))
+            match true {
+                case true { print("yes") }
+                case false { print("no") }
+            }
+            match 1 {
+                case 1 { print("one") }
+                else { print("other") }
+            }
+        }
+    "#;
+    assert_eq!(run(source), "blue\nyes\none\n");
+    for (bad, message) in [
+        (
+            "enum Color { Red, Blue, Green }\nlet c = Color.Red\nmatch c { case Color.Red { print(1) } }",
+            "match is not exhaustive: missing Color.Blue, Color.Green",
+        ),
+        (
+            "match true { case true { print(1) } }",
+            "match is not exhaustive: missing false",
+        ),
+        (
+            "let x: int? = 1\nmatch x { case some(v) { print(v) } }",
+            "match is not exhaustive: missing none",
+        ),
+        (
+            "let y: int! = ok(1)\nmatch y { case ok(v) { print(v) } }",
+            "match is not exhaustive: missing err(...)",
+        ),
+        (
+            "match 1 { case 1 { print(1) } }",
+            "match is not exhaustive: cases cannot cover every value",
+        ),
+        (
+            "enum Color { Red, Blue }\nmatch Color.Red { case Color.Red { print(1) } else { } }",
+            "match is not exhaustive: missing Color.Blue",
+        ),
+    ] {
+        let project = Project::new(bad);
+        let out = execute(&mut project.gw("check"), false);
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains(message), "{stderr}");
+        assert!(stderr.contains("E211"), "{stderr}");
+    }
+}
+
+#[test]
 fn closures_capture_by_reference() {
     let out = run(
         "fn make_counter(start: int) -> fn() -> int {\n\

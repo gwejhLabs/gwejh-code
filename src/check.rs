@@ -5745,6 +5745,114 @@ impl<'a> Body<'a, '_> {
         ))
     }
 
+    /// Match exhaustiveness, mirrored by the self-hosted checker
+    /// (selfhost/checker/check-borrow-conflict.gw): an else arm
+    /// with a body covers everything (the AST cannot tell an
+    /// empty else from no else, so an empty else covers nothing
+    /// in either checker); enum, bool, optional, and result
+    /// subjects must cover every variant, literal, or
+    /// constructor with a literal or binding case; any other
+    /// subject needs the else arm, because equality cases
+    /// cannot cover every value. A variable or const case never
+    /// counts as coverage: it compares against one runtime
+    /// value. Returns the error message when the match can fall
+    /// through unmatched, or None when it is exhaustive (or the
+    /// subject type is unknown here, e.g. a type parameter the
+    /// instantiation has not substituted).
+    fn match_missing(
+        &self,
+        subject_ty: &Type,
+        cases: &[(Expr, Vec<Stmt>)],
+        otherwise: &[Stmt],
+    ) -> Option<String> {
+        if !otherwise.is_empty() {
+            return None;
+        }
+        let binding = |kind: &str| {
+            cases.iter().any(|(pattern, _)| {
+                matches!(match_binding(pattern),
+                    Some((found, _, _)) if found == kind)
+            })
+        };
+        let missing: Vec<String> = match subject_ty {
+            Type::Enum(name) => {
+                let decl = self.enums.get(name.as_str())?;
+                decl.variants
+                    .iter()
+                    .filter(|variant| {
+                        !cases.iter().any(|(pattern, _)| {
+                            matches!(&pattern.kind,
+                                ExprKind::Field(object, field)
+                                if field == *variant
+                                    && matches!(&object.kind,
+                                        ExprKind::Var(base)
+                                        if base == name))
+                        })
+                    })
+                    .map(|variant| format!("{name}.{variant}"))
+                    .collect()
+            }
+            Type::Bool => [true, false]
+                .iter()
+                .filter(|want| {
+                    !cases.iter().any(|(pattern, _)| {
+                        matches!(&pattern.kind,
+                            ExprKind::Bool(got) if got == *want)
+                    })
+                })
+                .map(|want| want.to_string())
+                .collect(),
+            Type::Optional(_) => {
+                let mut missing = Vec::new();
+                if !binding("some") {
+                    missing.push("some(...)".to_string());
+                }
+                let none_covered = !self.locals.contains_key("none")
+                    && !self.consts.contains_key("none")
+                    && cases.iter().any(|(pattern, _)| {
+                        matches!(&pattern.kind, ExprKind::NoneLit)
+                            || matches!(&pattern.kind,
+                                ExprKind::Var(name) if name == "none")
+                    });
+                if !none_covered {
+                    missing.push("none".to_string());
+                }
+                missing
+            }
+            Type::Result(..) => {
+                let mut missing = Vec::new();
+                if !binding("ok") {
+                    missing.push("ok(...)".to_string());
+                }
+                if !binding("err") {
+                    missing.push("err(...)".to_string());
+                }
+                missing
+            }
+            Type::Record(name)
+                if !self.records.contains_key(name.as_str()) =>
+            {
+                return None;
+            }
+            _ => {
+                return Some(
+                    "match is not exhaustive: cases cannot cover \
+                     every value; add an else arm with a body"
+                        .to_string(),
+                );
+            }
+        };
+        if missing.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "match is not exhaustive: missing {}; add the \
+                 missing cases or an else arm with a body",
+                missing.join(", ")
+            ))
+        }
+    }
+
     fn bind(&mut self, name: &'a str, ty: Type, pos: usize) -> Result<(), Error> {
         // `_` is a true discard: it binds nothing, so it may be
         // reused in any binding position (let, parameter, for,
@@ -6351,8 +6459,13 @@ impl<'a> Body<'a, '_> {
                     if matches!(subject_ty, Type::Void | Type::Func(..)) {
                         return Err(Error::new(subject.pos, "E211", format!("cannot match on {subject_ty}")));
                     }
+                    // Exhaustiveness is judged now but reported
+                    // after every case body is checked, so an
+                    // error inside a case keeps its own message.
+                    let missing =
+                        self.match_missing(&subject_ty, cases, otherwise);
                     let before = self.snapshot_moved();
-                    let mut all_return = !otherwise.is_empty();
+                    let mut all_return = missing.is_none();
                     let mut branches = Vec::new();
                     for (pattern, body) in cases {
                         self.restore_moved(before.clone());
@@ -6398,9 +6511,14 @@ impl<'a> Body<'a, '_> {
                         branches.push((self.snapshot_moved(), case_returns));
                     }
                     // Without a default arm, matching nothing is one
-                    // more fall-through path with the entry state.
+                    // more fall-through path with the entry state,
+                    // unless the cases already cover every value.
                     let implicit = if otherwise.is_empty() {
-                        Some(before.clone())
+                        if missing.is_none() {
+                            None
+                        } else {
+                            Some(before.clone())
+                        }
                     } else {
                         self.restore_moved(before.clone());
                         let else_returns = self.block(otherwise)?;
@@ -6409,6 +6527,9 @@ impl<'a> Body<'a, '_> {
                         None
                     };
                     self.merge_moved(&before, branches, implicit);
+                    if let Some(message) = missing {
+                        return Err(Error::new(s.pos, "E211", message));
+                    }
                     returns = all_return;
                 }
                 StmtKind::LetPattern(pattern_names, record_pattern, e) => {

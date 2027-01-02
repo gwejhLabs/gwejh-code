@@ -167,7 +167,10 @@ externs, raw `ptr_*` memory) is full trust.
   `bool`, `str` (UTF-8), `bytes`, homogeneous arrays `[T]`, string-keyed
   maps `{str: T}`, records with methods and field defaults, enums with
   `match` (equality cases over any comparable subject, plus binding
-  cases `case some(v)` / `case ok(v)` / `case err(e)`), tuples,
+  cases `case some(v)` / `case ok(v)` / `case err(e)`; a match must
+  be exhaustive — every enum variant, `true`/`false`,
+  `some(...)`/`none`, or `ok(...)`/`err(...)`, or an `else` arm with
+  a body, which other subjects always need), tuples,
   optionals `T?` with `none` / `??` / `?.`, and results
   `T!` with `ok` / `err` / `try`. Integer and float never mix silently.
 - **Functions:** expression bodies (`fn f(x: int) = x + 1`), grouped

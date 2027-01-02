@@ -139,6 +139,119 @@ fn loop_frame_pop(c: Checker) -> str {
     return top
 }
 
+fn match_missing_text(missing: [str]) -> str {
+    if len(missing) == 0 { return "" }
+    return "match is not exhaustive: missing "
+        + join(missing, ", ")
+        + "; add the missing cases or an else arm with a body"
+}
+
+// Match exhaustiveness, mirroring the Rust checker's
+// match_missing word for word: an else arm with a body covers
+// everything (the AST cannot tell an empty else from no else,
+// so an empty else covers nothing in either checker); enum,
+// bool, optional, and result subjects must cover every
+// variant, literal, or constructor with a literal or binding
+// case; any other known subject needs the else arm, because
+// equality cases cannot cover every value. A variable or
+// const case never counts as coverage: it compares against
+// one runtime value. Returns "" when the match is exhaustive
+// or the subject type is unknown here.
+fn match_missing(c: Checker, node: Node, subject: str) -> str {
+    let patterns: [Node] = []
+    let i = 1
+    while i < len(node.kids) {
+        let part = node.kids[i]
+        if part.kind == "case" {
+            patterns = append(patterns, part.kids[0])
+        } else if len(part.kids) > 0 {
+            return ""
+        }
+        i += 1
+    }
+    if map_has(c.enums, subject) {
+        let missing: [str] = []
+        for variant in split(c.enums[subject], " ") {
+            let covered = false
+            for pattern in patterns {
+                if pattern.kind == "field"
+                    && len(pattern.kids) > 0
+                    && pattern.kids[0].kind == "var"
+                    && header_rest(pattern.kids[0]) == subject
+                    && word_at(pattern.text, 1) == variant {
+                    covered = true
+                }
+            }
+            if !covered {
+                missing = append(missing,
+                    subject + "." + variant)
+            }
+        }
+        return match_missing_text(missing)
+    }
+    if subject == "bool" {
+        let missing: [str] = []
+        for want in ["true", "false"] {
+            let covered = false
+            for pattern in patterns {
+                if pattern.kind == "bool"
+                    && header_rest(pattern) == want {
+                    covered = true
+                }
+            }
+            if !covered { missing = append(missing, want) }
+        }
+        return match_missing_text(missing)
+    }
+    if is_optional_ty(subject) {
+        let missing: [str] = []
+        let some_covered = false
+        let none_covered = false
+        for pattern in patterns {
+            let binding = match_binding_of(pattern)
+            if binding != "" && word_at(binding, 0) == "some" {
+                some_covered = true
+            }
+            if pattern.kind == "var"
+                && header_rest(pattern) == "none"
+                && env_lookup(c, "none") == ""
+                && !map_has(c.consts, "none") {
+                none_covered = true
+            }
+        }
+        if !some_covered {
+            missing = append(missing, "some(...)")
+        }
+        if !none_covered {
+            missing = append(missing, "none")
+        }
+        return match_missing_text(missing)
+    }
+    if is_result_ty(subject) {
+        let missing: [str] = []
+        for want in ["ok", "err"] {
+            let covered = false
+            for pattern in patterns {
+                let binding = match_binding_of(pattern)
+                if binding != ""
+                    && word_at(binding, 0) == want {
+                    covered = true
+                }
+            }
+            if !covered {
+                missing = append(missing, want + "(...)")
+            }
+        }
+        return match_missing_text(missing)
+    }
+    if !known(subject) || has_type_var_c(c, subject)
+        || subject == "void" || starts_with(subject, "fn(") {
+        return ""
+    }
+    return "match is not exhaustive: cases cannot cover "
+        + "every value; add an else arm with a body"
+}
+
 fn check_stmt(c: Checker, node: Node) -> void {
     c.err_pos = node.pos
     c.bind_pos = node.pos
@@ -493,13 +606,16 @@ fn check_stmt(c: Checker, node: Node) -> void {
     }
     if kind == "match" {
         let subject = infer(c, node.kids[0])
+        // Exhaustiveness is judged now but reported after every
+        // case body is checked, so an error inside a case keeps
+        // its own message, like the Rust checker.
+        let missing = match_missing(c, node, subject)
         let before_moved = c.moved
         let before_maybe = c.maybe_moved
         let before_aliases = c.aliases
         let states_moved: [[str]] = []
         let states_maybe: [[str]] = []
         let states_aliases: [[str]] = []
-        let has_else = false
         let i = 1
         while i < len(node.kids) {
             let part = node.kids[i]
@@ -552,8 +668,11 @@ fn check_stmt(c: Checker, node: Node) -> void {
                     states_aliases = append(states_aliases,
                         c.aliases)
                 }
-            } else {
-                has_else = true
+            } else if len(part.kids) > 0 {
+                // The parser always appends an else node; an
+                // empty one is no else arm (or an empty else,
+                // which the AST cannot tell apart) and must not
+                // merge the entry state back in.
                 check_block(c, part)
                 if !block_diverges(part) {
                     states_moved = append(states_moved, c.moved)
@@ -565,12 +684,13 @@ fn check_stmt(c: Checker, node: Node) -> void {
             }
             i += 1
         }
-        if !has_else {
-            states_moved = append(states_moved, before_moved)
-            states_maybe = append(states_maybe, before_maybe)
-            states_aliases = append(states_aliases,
-                before_aliases)
+        if missing != "" {
+            c.err_pos = node.pos
+            check_fail(c, missing)
         }
+        // An exhaustive match has no fall-through path, so the
+        // entry state is not merged back in: a variable moved
+        // in every arm stays moved after the match.
         if len(states_moved) == 0 {
             c.moved = before_moved
             c.maybe_moved = before_maybe

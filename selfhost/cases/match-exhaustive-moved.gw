@@ -1,0 +1,7 @@
+enum Color { Red, Blue }
+let xs = [1, 2]
+match Color.Red {
+    case Color.Red { print(sum(move xs)) }
+    case Color.Blue { print(sum(move xs)) }
+}
+print(sum(xs))

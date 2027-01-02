@@ -171,7 +171,10 @@ extern FFI, memori mentah `ptr_*`) berarti kepercayaan penuh.
 - **Tipe:** `int` (64-bit bertanda, overflow diperiksa), `float` (f64),
   `bool`, `str` (UTF-8), `bytes`, array homogen `[T]`, map berkunci
   string `{str: T}`, record dengan method dan nilai bawaan field, enum
-  dengan `match`, tuple, optional `T?` dengan `none` / `??` / `?.`, dan
+  dengan `match` (wajib exhaustive: semua varian enum,
+  `true`/`false`, `some(...)`/`none`, atau `ok(...)`/`err(...)`,
+  atau lengan `else` berbodi, yang selalu dibutuhkan subjek lain),
+  tuple, optional `T?` dengan `none` / `??` / `?.`, dan
   result `T!` dengan `ok` / `err` / `try`. `int` dan `float` tidak
   pernah dicampur diam-diam.
 - **Fungsi:** badan ekspresi (`fn f(x: int) = x + 1`), parameter

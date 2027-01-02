@@ -23,9 +23,11 @@ print(label(Status.Pending), label(s), label(Status.Failed))
 match Status.Failed {
     case Status.Done { print("done") }
     case Status.Failed { print("failed branch") }
+    else { print("other branch") }
 }
 match Status.Pending {
     case Status.Done { print("done") }
+    else { print("no match") }
 }
 print("after no-match")
 for i in range(4) {

@@ -918,9 +918,12 @@ Not checked, stated plainly:
   `unknown`. There is no monomorphisation and no check that two
   uses of a parameter agree.
 - `optional` and `result` types are handled only at a basic level.
-- There is no `match` exhaustiveness check and no dead-code check.
-  The Rust compiler also accepts a `match` that omits enum
-  variants, so that gap is shared.
+- There is no dead-code check. `match` exhaustiveness is
+  checked by both checkers with the same message: every enum
+  variant, `true`/`false`, `some(...)`/`none`, or
+  `ok(...)`/`err(...)`, or an `else` arm with a body (an empty
+  `else` covers nothing, because the AST cannot tell it from
+  no `else`); other subjects always need the `else`.
 - Mutability beyond assignment to a `const` is not checked; for
   example, a declaration that shadows a `const` name passes.
 - Import paths are canonicalised lexically, so two symlinks to one

@@ -1,0 +1,2 @@
+let y: int! = ok(1)
+match y { case ok(v) { print(v) } }

@@ -127,6 +127,20 @@ match maybe {
 }
 ```
 
+`match` wajib exhaustive: harus menutup semua nilai yang bisa
+diambil subjeknya, atau diakhiri lengan `else` berbodi. Subjek
+enum butuh satu case per varian, `bool` butuh `true` dan
+`false`, `T?` butuh `some(v)` dan `none`, dan `T!` butuh
+`ok(v)` dan `err(e)`. Subjek lain (`int`, `str`, record, ...)
+selalu butuh lengan `else`, karena case kesetaraan tidak bisa
+menutup semua nilai. Case variabel atau `const` tidak pernah
+dihitung sebagai penutup — itu membandingkan dengan satu nilai
+runtime. Checker menyebutkan yang kurang:
+`match is not exhaustive: missing Status.Failed; ...` (E211).
+Match exhaustive yang semua lengannya `return` dianggap return
+di semua jalur, jadi fungsi yang diakhiri match begitu tidak
+butuh `return` penutup.
+
 ## 4. Pengulangan
 
 ```gw

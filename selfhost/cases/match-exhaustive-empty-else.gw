@@ -1,0 +1,2 @@
+enum Color { Red, Blue }
+match Color.Red { case Color.Red { print(1) } else { } }

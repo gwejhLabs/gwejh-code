@@ -127,6 +127,19 @@ match maybe {
 }
 ```
 
+A `match` must be exhaustive: it has to cover every value the
+subject can take, or end in an `else` arm with a body. Enum
+subjects need a case per variant, `bool` needs `true` and
+`false`, `T?` needs `some(v)` and `none`, and `T!` needs
+`ok(v)` and `err(e)`. Any other subject (`int`, `str`, a
+record, ...) always needs the `else` arm, because equality
+cases cannot cover every value. A variable or `const` case
+never counts as coverage — it compares against one runtime
+value. The checker names what is missing:
+`match is not exhaustive: missing Status.Failed; ...` (E211).
+An exhaustive match whose arms all `return` returns on every
+path, so a function ending in one needs no trailing `return`.
+
 ## 4. Loops
 
 ```gw

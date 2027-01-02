@@ -88,6 +88,12 @@ print(user.greet(), total([1, 2, 3]))
   uses transitively: missing is `E230`, unused/unknown/duplicate
   is `E233`. Std: callers are charged inferred effects; a lambda
   charges its referencing function; `extern` counts as `process`.
+- `match` is exhaustive (E211): cover every enum variant,
+  `true`/`false`, `some(v)`/`none`, or `ok(v)`/`err(e)`, or add
+  an `else` arm with a body; other subjects always need the
+  `else`. A variable/`const` case is one equality test, never
+  coverage. An exhaustive match whose arms all return counts as
+  returning on every path.
 - Ownership: `move xs` transfers a non-copy value; using it
   afterwards is `E231`. Aliases share ownership: after `let b = a`
   (or `b = a`, `let b = box.items`, `box.items = a`), moving
