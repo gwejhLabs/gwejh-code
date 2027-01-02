@@ -121,13 +121,6 @@ jobs:
             tar -czf "dist/$pkg.tar.gz" -C dist "$pkg"
           fi
           rm -rf "dist/$pkg"
-          ${{ matrix.python }} - <<'PY'
-          import glob, hashlib, os
-          for path in sorted(glob.glob("dist/*")):
-              digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
-              with open(path + ".sha256", "w") as fh:
-                  fh.write(f"{digest}  {os.path.basename(path)}\n")
-          PY
           ls -l dist
       - name: Attest archive provenance
         if: github.event_name == 'push'
@@ -297,13 +290,6 @@ jobs:
             tar -czf "dist/$pkg.tar.gz" -C dist "$pkg"
           fi
           rm -rf "dist/$pkg"
-          ${{ matrix.python }} - <<'PYEOF'
-          import glob, hashlib, os
-          for path in sorted(glob.glob("dist/*")):
-              digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
-              with open(path + ".sha256", "w") as fh:
-                  fh.write(f"{digest}  {os.path.basename(path)}\n")
-          PYEOF
           ls -l dist
       - name: Attest archive provenance
         if: github.event_name == 'push'
@@ -390,11 +376,7 @@ jobs:
           sh tools/build-android-arm64.sh \
             "dist/gwejh-code-${RELEASE_VERSION}-android-arm64" \
             "$RELEASE_VERSION"
-          (cd dist && sha256sum \
-            "gwejh-code-${RELEASE_VERSION}-android-arm64" \
-            > "gwejh-code-${RELEASE_VERSION}-android-arm64.sha256")
           ls -l dist
-          cat dist/*.sha256
       - name: Attest asset provenance
         if: github.event_name == 'push'
         uses: actions/attest-build-provenance@v4
@@ -433,11 +415,10 @@ jobs:
           path: dist
           merge-multiple: true
       # The release is exactly six archives plus the bare
-      # Android arm64 binary, each with its .sha256, and
-      # every sum must verify before anything is published;
-      # a missing, extra, or corrupt file fails here instead
-      # of shipping. SHA256SUMS then covers all seven assets
-      # in one file for download verification.
+      # Android arm64 binary and one SHA256SUMS file
+      # covering all seven assets; a missing or extra file
+      # fails here instead of shipping, and the sums are
+      # verified before anything is published.
       - name: Verify archive inventory and checksums
         shell: bash
         run: |
@@ -451,13 +432,13 @@ jobs:
               android-arm64; do
             archive="gwejh-code-${RELEASE_NAME#v}-$suffix"
             test -f "dist/$archive"
-            test -f "dist/$archive.sha256"
           done
-          test "$(find dist -type f | wc -l)" -eq 14
-          (cd dist && sha256sum -c ./*.sha256)
+          test "$(find dist -type f | wc -l)" -eq 7
           (cd dist && sha256sum *.tar.gz *.zip \
             "gwejh-code-${RELEASE_NAME#v}-android-arm64" \
             > SHA256SUMS)
+          (cd dist && sha256sum -c SHA256SUMS)
+          test "$(find dist -type f | wc -l)" -eq 8
           cat dist/SHA256SUMS
       - name: Dry run complete (nothing published)
         if: github.event_name != 'push'
@@ -521,8 +502,9 @@ jobs:
           because the seed-windows proof passed on this
           release's Windows runner.
 
-          Verify downloads against the matching `.sha256`
-          file or the combined `SHA256SUMS`. Each asset
+          Verify downloads with the single `SHA256SUMS`
+          file: put it beside the downloaded assets and run
+          `sha256sum -c SHA256SUMS`. Each asset
           also carries a GitHub build-provenance
           attestation from the job that built it
           (`gh attestation verify <asset> --repo
