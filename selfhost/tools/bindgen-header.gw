@@ -503,14 +503,14 @@ fn gwc_h_join_path(dir: str, name: str) -> str {
 }
 
 fn gwc_h_dir_of(path: str) -> str {
-    let at = 0 - 1
+    let at_idx = 0 - 1
     let i = 0
     while i < len(path) {
-        if substr(path, i, i + 1) == "/" { at = i }
+        if substr(path, i, i + 1) == "/" { at_idx = i }
         i += 1
     }
-    if at < 0 { return "" }
-    return substr(path, 0, at)
+    if at_idx < 0 { return "" }
+    return substr(path, 0, at_idx)
 }
 
 // Lexical path normalization for pragma-once keys.
@@ -575,13 +575,13 @@ fn gwc_h_system_dirs() -> [str] {
 fn gwc_h_macro_set(flat: GwcHFlat, name: str,
 params: str, variadic: bool, body: [GwcHTok]) -> void {
     if map_has(flat.macro_index, name) {
-        let at = map_get(flat.macro_index, name, 0)
+        let at_idx = map_get(flat.macro_index, name, 0)
         flat.macro_params = gwc_h_set_str(
-            flat.macro_params, at, params)
+            flat.macro_params, at_idx, params)
         let kept: [bool] = []
         let i = 0
         while i < len(flat.macro_variadic) {
-            if i == at {
+            if i == at_idx {
                 kept = append(kept, variadic)
             } else {
                 kept = append(kept, flat.macro_variadic[i])
@@ -592,7 +592,7 @@ params: str, variadic: bool, body: [GwcHTok]) -> void {
         let bodies: [GwcHDecl] = []
         i = 0
         while i < len(flat.macro_bodies) {
-            if i == at {
+            if i == at_idx {
                 bodies = append(bodies,
                     gwc_h_decl(body, false))
             } else {
@@ -695,16 +695,16 @@ open: int) -> GwcHArgs {
 
 // Substitute a function-like macro invocation; ok=false on
 // arity mismatch (left unexpanded downstream).
-fn gwc_h_substitute(flat: GwcHFlat, at: int,
+fn gwc_h_substitute(flat: GwcHFlat, at_idx: int,
 args_in: [GwcHDecl], disabled: [str]) -> GwcHExpand {
     let empty_h: [GwcHTok] = []
     let out = GwcHExpand{toks: empty_h, ok: false}
-    let params_text = flat.macro_params[at]
+    let params_text = flat.macro_params[at_idx]
     let params: [str] = []
     if params_text != "()" && params_text != "" {
         params = split(params_text, ",")
     }
-    let variadic = flat.macro_variadic[at]
+    let variadic = flat.macro_variadic[at_idx]
     let fixed = len(params)
     if variadic { fixed = len(params) - 1 }
     let args = args_in
@@ -722,7 +722,7 @@ args_in: [GwcHDecl], disabled: [str]) -> GwcHExpand {
         expanded = append(expanded, gwc_h_decl(
             gwc_h_expand(flat, arg.toks, disabled), false))
     }
-    let body = flat.macro_bodies[at].toks
+    let body = flat.macro_bodies[at_idx].toks
     let result: [GwcHTok] = []
     let i = 0
     while i < len(body) {
@@ -868,10 +868,10 @@ disabled: [str]) -> [GwcHTok] {
         } else if t.kind == "id"
             && !gwc_h_contains(disabled, t.text)
             && map_has(flat.macro_index, t.text) {
-            let at = map_get(flat.macro_index, t.text, 0)
+            let at_idx = map_get(flat.macro_index, t.text, 0)
             let next_disabled = append(disabled, t.text)
-            if flat.macro_params[at] == "" {
-                let body = flat.macro_bodies[at].toks
+            if flat.macro_params[at_idx] == "" {
+                let body = flat.macro_bodies[at_idx].toks
                 flat.budget -= len(body)
                 for x in gwc_h_expand(flat, body,
                     next_disabled) {
@@ -884,7 +884,7 @@ disabled: [str]) -> [GwcHTok] {
                     i + 1)
                 let done = false
                 if parsed.ok {
-                    let sub = gwc_h_substitute(flat, at,
+                    let sub = gwc_h_substitute(flat, at_idx,
                         parsed.args, disabled)
                     if sub.ok {
                         flat.budget -= len(sub.toks)
@@ -5032,13 +5032,13 @@ toks_in: [GwcHTok]) -> void {
     let toks = gwc_h_strip_linkage(toks_in)
     let rest = gwc_h_slice_toks(toks, 1, len(toks))
     if len(rest) == 0 { return }
-    let at = 0
-    while at < len(rest) && rest[at].kind == "attr" {
-        at += 1
+    let at_idx = 0
+    while at_idx < len(rest) && rest[at_idx].kind == "attr" {
+        at_idx += 1
     }
     let decl_attrs = gwc_h_parse_attrs(
-        gwc_h_slice_toks(rest, 0, at))
-    rest = gwc_h_slice_toks(rest, at, len(rest))
+        gwc_h_slice_toks(rest, 0, at_idx))
+    rest = gwc_h_slice_toks(rest, at_idx, len(rest))
     if len(rest) == 0 { return }
     if gwc_h_word_in("struct enum union", rest[0].text) {
         if len(gwc_h_body_span(rest)) > 0
@@ -5345,13 +5345,13 @@ phase_types: bool) -> void {
     }
     let toks = gwc_h_strip_linkage(decl.toks)
     if len(toks) == 0 { return }
-    let at = 0
-    while at < len(toks) && toks[at].kind == "attr" {
-        at += 1
+    let at_idx = 0
+    while at_idx < len(toks) && toks[at_idx].kind == "attr" {
+        at_idx += 1
     }
     let decl_attrs = gwc_h_parse_attrs(
-        gwc_h_slice_toks(toks, 0, at))
-    toks = gwc_h_slice_toks(toks, at, len(toks))
+        gwc_h_slice_toks(toks, 0, at_idx))
+    toks = gwc_h_slice_toks(toks, at_idx, len(toks))
     if len(toks) == 0 { return }
     let first_h = toks[0].text
     if len(toks) == 1 && toks[0].kind == "id" { return }
