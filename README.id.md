@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-2.1.6-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-2.1.7-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Linux%20%7C%20macOS-lightgrey)](#instalasi)
 
@@ -154,7 +154,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 2.1.6
+./gw --version  # Gwejh Code 2.1.7
 ```
 
 ## Langsung coba
@@ -350,7 +350,7 @@ mesinmu: `python3 benchmark/perf.py --runs 15 --timeout 20`.
 
 ## Status dan batasan
 
-Versi 2.1.6 adalah rilis awal untuk program CLI kecil. Binary
+Versi 2.1.7 adalah rilis awal untuk program CLI kecil. Binary
 `gw` jadi terbit untuk Android arm64, Linux x86-64 (platform
 acuan), Linux arm64, dan macOS arm64; build Windows dan 32-bit
 belum diterbitkan, seperti dijelaskan di bagian Instalasi.
@@ -468,6 +468,25 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **2.1.7** — seed Windows tahap 1-3: runtime
+  emitter self-host membangun dan berjalan sebagai
+  .exe Windows — semantik socket Winsock,
+  RtlGenRandom, stream standar biner, dan
+  subprocess run_cmd lewat CreateProcess dengan
+  job object kill-on-close, argv ter-quote,
+  pengurasan pipe di bawah satu deadline, dan
+  kelas hasil 127/-2/-1. gwc di Windows membangun
+  lewat cc sistem dengan keluaran bawaan .exe.
+  Terbukti lewat cross-link MinGW-w64 dan jalan
+  Wine dengan stdout identik byte-per-byte dengan
+  Linux, termasuk seed C yang di-cross-link jadi
+  gwc.exe meng-emit ulang gwc.gw identik
+  byte-per-byte; https/FFI di Windows tetap
+  dinyatakan belum tersedia (tahap 4), dan tidak
+  ada arsip release Windows yang diklaim sampai
+  leg CI Windows native hijau. Seed disegarkan
+  sekali di rilis ini.
+
 - **2.1.6** — kecepatan compile dan runtime:
   ringkasan race menjadi worklist (hanya pemanggil
   ringkasan yang berubah yang jalan ulang), memo
@@ -556,30 +575,3 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   self-host (nama internal gwc) dikirim bernama
   `gw` di arsip selfhost dan Android. Seed
   disegarkan sekali di rilis ini.
-
-- **2.1.2** — sandbox tahap 2 dan scheduler M:N
-  tahap 2: `--allow-fs=DIR` memberi fs hanya di
-  bawah root kanonis (pelarian symlink dan symlink
-  menggantung ditolak), `--allow-net=HOST:PORT`
-  memberi net hanya ke endpoint itu yang dicek
-  sebelum DNS, operasi socket butuh fd yang dibuat
-  operasi tcp yang diizinkan (handle palsu ditolak,
-  menutupnya no-op), dan `--sandbox-os` menambah
-  kurungan Landlock Linux atas root fs dan port TCP
-  di tingkat kernel, diwarisi subprocess dan
-  fail-closed bila Landlock tidak bisa
-  menegakkannya; gerbang builtin saja tetap bukan
-  isolasi OS, dan cek path serta open tidak atomik
-  melawan pertukaran symlink tanpa lapisan
-  Landlock. Scheduler mendapat preemption safe-point
-  (`GW_TASK_SLICE_MS`, bawaan 5, kooperatif saja),
-  offload panggilan blocking sehingga builtin
-  tcp/file/input/run_cmd/https di dalam task jalan
-  di thread pembantu alih-alih menahan worker, dan
-  deteksi deadlock R013 alih-alih menggantung bila
-  tak ada yang bisa membangunkan thread utama
-  (mati begitu ada thread extern/asing). Sandbox
-  dan scheduler berpadu: cek endpoint dan fd jalan
-  sebelum offload, dan runtime native menjaga
-  ejaan lapisan platform. Seed disegarkan sekali
-  di rilis ini.

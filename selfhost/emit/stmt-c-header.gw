@@ -475,7 +475,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "static long long *gw_sandbox_net_ports = NULL;\n" +
         "static int gw_sandbox_net_count = 0;\n" +
         "static int gw_sandbox_os = 0;\n" +
-        "static int *gw_sandbox_fds = NULL;\n" +
+        "static long long *gw_sandbox_fds = NULL;\n" +
         "static int gw_sandbox_fd_count = 0;\n" +
         "static int gw_sandbox_fd_cap = 0;\n" +
         "static pthread_mutex_t gw_sandbox_fd_mutex =\n" +
@@ -1374,19 +1374,20 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    pthread_mutex_lock(&gw_sandbox_fd_mutex);\n" +
         "    int found = 0;\n" +
         "    for (int i = 0; i < gw_sandbox_fd_count; i++)\n" +
-        "        if (gw_sandbox_fds[i] == (int)fd) found = 1;\n" +
+        "        if (gw_sandbox_fds[i] == fd) found = 1;\n" +
         "    if (!found) {\n" +
         "        if (gw_sandbox_fd_count == gw_sandbox_fd_cap) {\n" +
         "            gw_sandbox_fd_cap =\n" +
         "                gw_sandbox_fd_cap ? gw_sandbox_fd_cap * 2\n" +
         "                                   : 32;\n" +
-        "            gw_sandbox_fds = (int *)realloc(\n" +
+        "            gw_sandbox_fds = (long long *)realloc(\n" +
         "                gw_sandbox_fds,\n" +
-        "                sizeof(int) * (size_t)gw_sandbox_fd_cap);\n" +
+        "                sizeof(long long) *\n" +
+                "                (size_t)gw_sandbox_fd_cap);\n" +
         "            if (!gw_sandbox_fds)\n" +
         "                gw_sandbox_die(\"R004 out of memory\");\n" +
         "        }\n" +
-        "        gw_sandbox_fds[gw_sandbox_fd_count++] = (int)fd;\n" +
+        "        gw_sandbox_fds[gw_sandbox_fd_count++] = fd;\n" +
         "    }\n" +
         "    pthread_mutex_unlock(&gw_sandbox_fd_mutex);\n" +
         "    return fd;\n" +
@@ -1403,7 +1404,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    int found = 0;\n" +
         "    pthread_mutex_lock(&gw_sandbox_fd_mutex);\n" +
         "    for (int i = 0; i < gw_sandbox_fd_count; i++)\n" +
-        "        if (gw_sandbox_fds[i] == (int)fd) found = 1;\n" +
+        "        if (gw_sandbox_fds[i] == fd) found = 1;\n" +
         "    pthread_mutex_unlock(&gw_sandbox_fd_mutex);\n" +
         "    return found;\n" +
         "}\n" +
@@ -1411,7 +1412,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "static __attribute__((unused)) void gw_sandbox_require_net_fd(long long fd) {\n" +
         "    gw_sandbox_require(2, \"net\");\n" +
         "    if (gw_sandbox_mask < 0) return;\n" +
-        "    if (fd < 0 || fd > 2147483647LL ||\n" +
+        "    if (fd < 0 ||\n" +
         "        !gw_sandbox_fd_registered(fd)) {\n" +
         "        fprintf(stderr,\n" +
         "                \"R012 sandbox: net fd %lld was not \"\n" +
@@ -1425,12 +1426,12 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "\n" +
         "static __attribute__((unused)) int gw_sandbox_close_fd(long long fd) {\n" +
         "    gw_sandbox_init();\n" +
-        "    if (fd < 0 || fd > 2147483647LL) return 0;\n" +
+        "    if (fd < 0) return 0;\n" +
         "    if (gw_sandbox_mask < 0) return 1;\n" +
         "    pthread_mutex_lock(&gw_sandbox_fd_mutex);\n" +
         "    int found = 0;\n" +
         "    for (int i = 0; i < gw_sandbox_fd_count; i++) {\n" +
-        "        if (gw_sandbox_fds[i] == (int)fd) {\n" +
+        "        if (gw_sandbox_fds[i] == fd) {\n" +
         "            gw_sandbox_fds[i] =\n" +
         "                gw_sandbox_fds[--gw_sandbox_fd_count];\n" +
         "            found = 1;\n" +

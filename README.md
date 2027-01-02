@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs on Android ARM64, Linux x86-64/ARM64, and macOS ARM64. One build produces one executable.**
 
-[![Version](https://img.shields.io/badge/version-2.1.6-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.1.7-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Linux%20%7C%20macOS-lightgrey)](#installation)
 
@@ -153,7 +153,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 2.1.6
+./gw --version  # Gwejh Code 2.1.7
 ```
 
 ## Quick start
@@ -391,7 +391,7 @@ repeat it on yours: `python3 benchmark/perf.py --runs 15
 
 ## Status and limitations
 
-Version 2.1.6 is an early release aimed at small CLI programs.
+Version 2.1.7 is an early release aimed at small CLI programs.
 Prebuilt `gw` binaries are published for Android arm64, Linux
 x86-64 (the reference platform), Linux arm64, and macOS arm64;
 Windows and 32-bit builds are not published yet, as described
@@ -526,6 +526,24 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **2.1.7** — Windows seed stages 1-3: the
+  self-host emitter's runtime builds and runs as
+  a Windows .exe — Winsock socket semantics,
+  RtlGenRandom, binary standard streams, and
+  run_cmd subprocesses through CreateProcess with
+  a kill-on-close job object, quoted argv, pipe
+  draining under one deadline, and the 127/-2/-1
+  result classes. gwc on Windows builds through a
+  system cc with a .exe default output. Proven by
+  MinGW-w64 cross-link and Wine runs with stdout
+  byte-identical to Linux, including the seed C
+  cross-linked into gwc.exe re-emitting gwc.gw
+  byte-identically; https/FFI on Windows remain
+  named unavailable (stage 4), and no Windows
+  release archive is claimed until a native
+  Windows CI leg is green. Seed refreshed once in
+  this release.
+
 - **2.1.6** — compile and runtime speed: race
   summaries are a worklist (only callers of a
   changed summary rewalk), chain memos are
@@ -610,30 +628,3 @@ stated plainly so you can decide whether the language fits your program.
   (internal name gwc) ships named `gw` in the
   selfhost and Android archives. Seed refreshed
   once in this release.
-
-- **2.1.2** — sandbox stage 2 and M:N scheduler
-  stage 2: `--allow-fs=DIR` grants fs only under
-  canonical roots (symlink and dangling-symlink
-  escapes refused), `--allow-net=HOST:PORT` grants
-  net only to those endpoints checked before DNS,
-  socket operations need an fd created by an allowed
-  tcp operation (forged handles are refused, closing
-  one is a no-op), and `--sandbox-os` adds Linux
-  Landlock confinement of fs roots and TCP ports at
-  kernel level, inherited by subprocesses and
-  fail-closed where Landlock cannot enforce it; the
-  builtin gate alone is still not OS isolation, and
-  the path check and open are not atomic against a
-  symlink swap without the Landlock layer. The
-  scheduler gains safe-point preemption
-  (`GW_TASK_SLICE_MS`, default 5, cooperative only),
-  blocking-call offload so tcp/file/input/run_cmd/
-  https builtins inside a task run on a helper
-  thread instead of holding a worker, and R013
-  deadlock detection instead of hanging when nothing
-  can wake the main thread (disabled once an
-  extern/foreign thread exists). Sandbox and
-  scheduler compose: endpoint and fd checks run
-  before offload, and the native runtime keeps the
-  platform layer spelling. Seed refreshed once in
-  this release.
