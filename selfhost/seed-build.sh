@@ -770,6 +770,7 @@ echo "fixed point ok: gwc-seed emit gwc.gw == seed C, byte for byte"
 echo "== self-build: gwc-seed builds gwc.gw into the new gwc"
 GW_NO_CACHE=1 GW_CACHE_DIR="$cache_native" \
     run_bounded "$seed_bin" build --compiler-entry \
+        selfhost/gwc.gw -o "$(native_path "$new_bin")" \
     || fail "gwc-seed cannot build selfhost/gwc.gw"
 [ -x "$new_bin" ] || fail "new gwc missing after self-build"
 run_bounded "$new_bin" check selfhost/gwc.gw > "$work/check2.out" 2>&1 \
@@ -785,7 +786,7 @@ echo "self-build ok: new gwc checks gwc.gw and re-emits the seed C"
 # program under --allow still is (check-driver/cli-diff).
 for marker in "" "fs" "bogus"; do
     got=$(GW_SANDBOX_ALLOW="$marker" \
-        run_bounded "$work/gwc-new" --version) \
+        run_bounded "$new_bin" --version) \
         || fail "new gwc --version failed under inherited GW_SANDBOX_ALLOW='$marker'"
     case $got in
         "Gwejh Code "*) ;;
