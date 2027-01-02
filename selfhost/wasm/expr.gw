@@ -1324,12 +1324,16 @@ want: str) -> str {
     }
     let acc_tmp = ""
     let seen_tmp = ""
+    let cap_tmp = ""
     if node.kind == "comprehension" {
         wasm_need_helper(ctx, "arr")
         acc_tmp = wasm_temp(ctx, "i32")
+        cap_tmp = wasm_temp(ctx, "i32")
         out += "    i32.const 0\n" +
             "    call $gw_arr_alloc\n" +
-            "    local.set " + acc_tmp + "\n"
+            "    local.set " + acc_tmp + "\n" +
+            "    i32.const 0\n" +
+            "    local.set " + cap_tmp + "\n"
     } else {
         acc_tmp = wasm_temp(ctx, wasm_wat_type(elem))
         seen_tmp = wasm_temp(ctx, "i32")
@@ -1369,10 +1373,15 @@ want: str) -> str {
         value_code)
     let body = ""
     if node.kind == "comprehension" {
+        // The accumulator is a fresh owned block, so it
+        // grows in place behind its capacity companion
+        // instead of copying per element.
         body = "        local.get " + acc_tmp + "\n" +
             wasm_expr(ctx, node.kids[0], elem) +
             wasm_slot_encode(elem) +
-            "        call $gw_arr_append\n" +
+            "        local.get " + cap_tmp + "\n" +
+            "        call $gw_arr_append_grow\n" +
+            "        local.set " + cap_tmp + "\n" +
             "        local.set " + acc_tmp + "\n"
     } else if op == "sum" {
         let instr = elem == "int" ? "i64.add" : "f64.add"

@@ -1,27 +1,33 @@
 // Part of the self-hosting Wasm backend (prelude group):
-// regex_match inlined as ordinary .gw source text, the
+// the regex family (regex_match, regex_find,
+// regex_find_all, regex_split, regex_replace,
+// regex_valid) inlined as ordinary .gw source text, the
 // parser half. The engine is a Thompson NFA over the
 // same syntax the native engine accepts (runtime/gw.c
-// gwre_*), simulated as a set of states since only the
-// boolean matters, so alternation and lazy/greedy
-// priority drop out. The parser mirrors the native one
-// rule for rule -- escapes, classes with POSIX forms,
-// inline flags, named groups, brace quantifiers, and
-// every rejection (backreferences, lookaround, double
-// quantifiers, quantified anchors, unknown escapes,
-// flags, and groups) -- and the native limits (pattern
-// 8192 bytes, text 16 MiB, flags 16, groups 32, nesting
-// 128, quantifier 1000, program 8192 instructions,
-// classes 1024, merged class ranges 512) answer false
-// exactly as natively. The step budget is the native
-// 32M magnitude, charged per closure visit instead of
-// per Pike thread, so its exact boundary is
+// gwre_*), run as a Pike VM (prelude-regex-vm.gw) so
+// captures, alternation, and lazy/greedy priority match
+// the native leftmost-first semantics. The parser
+// mirrors the native one rule for rule -- escapes,
+// classes with POSIX forms, inline flags, named
+// groups, brace quantifiers, and every rejection
+// (backreferences, lookaround, double quantifiers,
+// quantified anchors, unknown escapes, flags, and
+// groups) -- recording the first failure in the native
+// message form so regex_valid answers it verbatim, and
+// the native limits (pattern 8192 bytes, text 16 MiB,
+// flags 16, groups 32, nesting 128, quantifier 1000,
+// program 8192 instructions, classes 1024, merged
+// class ranges 512, matches 100000, split parts
+// 1000000, replacement 64 KiB, replace output 64 MiB)
+// answer the native invalid-pattern fallbacks (false,
+// [], [text], unchanged text). The step budget is the
+// native 32M magnitude, charged per closure visit and
+// thread instead of through the native prefilters and
+// sequence fast path, so its exact boundary is
 // approximated. Buffers are ptr blocks sized from the
-// pattern (arrays are immutable and append copies in
-// this backend); the program block doubles as repeat
-// expansion grows it toward the 8192 cap. The rest of
-// the regex family (find/find_all/split/replace/valid)
-// stays refused by name. Not a standalone program.
+// pattern; the program block doubles as repeat
+// expansion grows it toward the 8192 cap. Not a
+// standalone program.
 fn wasm_prelude_regex_source() -> str {
     let out = ""
     out += "record __GwRegex {\n" +
@@ -32,7 +38,6 @@ fn wasm_prelude_regex_source() -> str {
         "    depth: int = 0,\n" +
         "    ok: bool = true,\n" +
         "    over: bool = false,\n" +
-        "    found: bool = false,\n" +
         "    steps: int = 0,\n" +
         "    nnodes: int = 0,\n" +
         "    node_cap: int,\n" +
@@ -71,36 +76,77 @@ fn wasm_prelude_regex_source() -> str {
         "    head_directive: bool = false,\n" +
         "    qmin: int = 0,\n" +
         "    qmax: int = 0,\n" +
-        "    stack: ptr,\n" +
-        "    sim_list: ptr,\n" +
-        "    sim_count: int = 0,\n" +
-        "    sim_visited: ptr,\n" +
-        "    sim_gen: int = 0\n" +
+        "    err: str = \"\",\n" +
+        "    ncaps: int = 0,\n" +
+        "    early: bool = false,\n" +
+        "    vm_list: ptr,\n" +
+        "    vm_caps: ptr,\n" +
+        "    vm_count: int = 0,\n" +
+        "    vm_gen: int = 0,\n" +
+        "    vm_visited: ptr,\n" +
+        "    vm_stack: ptr,\n" +
+        "    vm_stack_caps: ptr,\n" +
+        "    vm_clist: ptr,\n" +
+        "    vm_nlist: ptr,\n" +
+        "    vm_ccaps: ptr,\n" +
+        "    vm_ncaps_buf: ptr,\n" +
+        "    vm_match: ptr,\n" +
+        "    vm_caps0: ptr\n" +
         "}\n"
     out += "\n"
     out += "fn __gw_regex_get(buf: ptr, i: int) -> int {\n" +
         "    return ptr_read_int(buf, i * 8)\n" +
         "}\n"
     out += "\n"
-    out += "fn __gw_regex_set(buf: ptr, i: int, v: int) {\n" +
+    out += "fn __gw_regex_set(buf: ptr, i: int, v: int) " +
+        "{\n" +
         "    ptr_write_int(buf, i * 8, v)\n" +
         "}\n"
     out += "\n"
+    out += "// Record the first failure in the native " +
+        "message form:\n" +
+        "// a parse failure at a byte position, or a " +
+        "limit note\n" +
+        "// with no position. regex_valid answers err " +
+        "verbatim.\n" +
+        "fn __gw_regex_fail(p: __GwRegex, pos: int, " +
+        "msg: str) {\n" +
+        "    if p.ok {\n" +
+        "        p.err = \"regex error at byte \" + " +
+        "str(pos) +\n" +
+        "            \": \" + msg\n" +
+        "    }\n" +
+        "    p.ok = false\n" +
+        "}\n"
+    out += "\n"
+    out += "fn __gw_regex_fail_limit(p: __GwRegex, msg: " +
+        "str) {\n" +
+        "    if p.ok { p.err = msg }\n" +
+        "    p.ok = false\n" +
+        "}\n"
+    out += "\n"
     out += "fn __gw_regex_peek(p: __GwRegex) -> int {\n" +
-        "    if p.pos < len(p.pat) { return p.pat[p.pos] }\n" +
+        "    if p.pos < len(p.pat) { return " +
+        "p.pat[p.pos] }\n" +
         "    return -1\n" +
         "}\n"
     out += "\n"
     out += "fn __gw_regex_peek2(p: __GwRegex) -> int {\n" +
-        "    if p.pos + 1 < len(p.pat) { return p.pat[p.pos + 1] }\n" +
+        "    if p.pos + 1 < len(p.pat) { return " +
+        "p.pat[p.pos + 1] }\n" +
         "    return -1\n" +
         "}\n"
     out += "\n"
-    out += "// One strict UTF-8 decode at data[pos], packed as\n" +
-        "// cp * 8 + (byte_len - 1) * 2 + valid. Invalid input\n" +
-        "// decodes to 0x110000 + byte with length 1, as natively,\n" +
-        "// so only dot, negated classes, and \\D\\W\\S match it.\n" +
-        "fn __gw_regex_decode(data: bytes, pos: int) -> int {\n" +
+    out += "// One strict UTF-8 decode at data[pos], " +
+        "packed as\n" +
+        "// cp * 8 + (byte_len - 1) * 2 + valid. " +
+        "Invalid input\n" +
+        "// decodes to 0x110000 + byte with length 1, " +
+        "as natively,\n" +
+        "// so only dot, negated classes, and \\D\\W\\S " +
+        "match it.\n" +
+        "fn __gw_regex_decode(data: bytes, pos: int) " +
+        "-> int {\n" +
         "    let c = data[pos]\n" +
         "    if c < 128 { return c * 8 + 1 }\n" +
         "    let n = 0\n" +
@@ -117,7 +163,8 @@ fn wasm_prelude_regex_source() -> str {
         "    } else {\n" +
         "        return (1114112 + c) * 8\n" +
         "    }\n" +
-        "    if pos + n > len(data) { return (1114112 + c) * 8 }\n" +
+        "    if pos + n > len(data) { return (1114112 " +
+        "+ c) * 8 }\n" +
         "    let i = 1\n" +
         "    while i < n {\n" +
         "        let d = data[pos + i]\n" +
@@ -127,9 +174,12 @@ fn wasm_prelude_regex_source() -> str {
         "        v = v * 64 + d % 64\n" +
         "        i += 1\n" +
         "    }\n" +
-        "    if n == 3 && v < 2048 { return (1114112 + c) * 8 }\n" +
-        "    if n == 4 && v < 65536 { return (1114112 + c) * 8 }\n" +
-        "    if v > 1114111 { return (1114112 + c) * 8 }\n" +
+        "    if n == 3 && v < 2048 { return (1114112 " +
+        "+ c) * 8 }\n" +
+        "    if n == 4 && v < 65536 { return (1114112 " +
+        "+ c) * 8 }\n" +
+        "    if v > 1114111 { return (1114112 + c) * " +
+        "8 }\n" +
         "    if v >= 55296 && v <= 57343 {\n" +
         "        return (1114112 + c) * 8\n" +
         "    }\n" +
@@ -137,7 +187,8 @@ fn wasm_prelude_regex_source() -> str {
         "}\n"
     out += "\n"
     out += "fn __gw_regex_fold(cp: int) -> int {\n" +
-        "    if cp >= 65 && cp <= 90 { return cp + 32 }\n" +
+        "    if cp >= 65 && cp <= 90 { return cp + 32 " +
+        "}\n" +
         "    if cp >= 192 && cp <= 222 && cp != 215 {\n" +
         "        return cp + 32\n" +
         "    }\n" +
@@ -146,7 +197,8 @@ fn wasm_prelude_regex_source() -> str {
         "}\n"
     out += "\n"
     out += "fn __gw_regex_unfold(cp: int) -> int {\n" +
-        "    if cp >= 97 && cp <= 122 { return cp - 32 }\n" +
+        "    if cp >= 97 && cp <= 122 { return cp - " +
+        "32 }\n" +
         "    if cp >= 224 && cp <= 254 && cp != 247 {\n" +
         "        return cp - 32\n" +
         "    }\n" +
@@ -161,10 +213,12 @@ fn wasm_prelude_regex_source() -> str {
         "    return cp == 95\n" +
         "}\n"
     out += "\n"
-    out += "fn __gw_regex_node(p: __GwRegex, kind: int, a: int,\n" +
+    out += "fn __gw_regex_node(p: __GwRegex, kind: int, " +
+        "a: int,\n" +
         "b: int) -> int {\n" +
         "    if p.nnodes >= p.node_cap {\n" +
-        "        p.ok = false\n" +
+        "        __gw_regex_fail_limit(p, \"regex: out " +
+        "of memory\")\n" +
         "        return -1\n" +
         "    }\n" +
         "    let idx = p.nnodes\n" +
@@ -178,20 +232,24 @@ fn wasm_prelude_regex_source() -> str {
         "    return idx\n" +
         "}\n"
     out += "\n"
-    out += "fn __gw_regex_add(p: __GwRegex, parent: int, kid: int) {\n" +
+    out += "fn __gw_regex_add(p: __GwRegex, parent: int, " +
+        "kid: int) {\n" +
         "    if __gw_regex_get(p.child, parent) < 0 {\n" +
         "        __gw_regex_set(p.child, parent, kid)\n" +
         "    } else {\n" +
-        "        let tail = __gw_regex_get(p.last, parent)\n" +
+        "        let tail = __gw_regex_get(p.last, " +
+        "parent)\n" +
         "        __gw_regex_set(p.next, tail, kid)\n" +
         "    }\n" +
         "    __gw_regex_set(p.last, parent, kid)\n" +
         "}\n"
     out += "\n"
-    out += "fn __gw_regex_push_range(p: __GwRegex, lo: int,\n" +
+    out += "fn __gw_regex_push_range(p: __GwRegex, lo: " +
+        "int,\n" +
         "hi: int) {\n" +
         "    if p.rv_n >= p.rv_cap {\n" +
-        "        p.ok = false\n" +
+        "        __gw_regex_fail_limit(p, \"regex: out " +
+        "of memory\")\n" +
         "        return\n" +
         "    }\n" +
         "    __gw_regex_set(p.rv_lo, p.rv_n, lo)\n" +
@@ -199,14 +257,18 @@ fn wasm_prelude_regex_source() -> str {
         "    p.rv_n += 1\n" +
         "}\n"
     out += "\n"
-    out += "// The \\d\\D\\w\\W\\s\\S range sets, complements reaching the\n" +
-        "// invalid-byte ceiling 0x1100FF as natively.\n" +
-        "fn __gw_regex_pred_ranges(p: __GwRegex, kind: int) {\n" +
+    out += "// The \\d\\D\\w\\W\\s\\S range sets, complements " +
+        "reaching the\n" +
+        "// invalid-byte ceiling 0x1100FF as " +
+        "natively.\n" +
+        "fn __gw_regex_pred_ranges(p: __GwRegex, " +
+        "kind: int) {\n" +
         "    if kind == 100 {\n" +
         "        __gw_regex_push_range(p, 48, 57)\n" +
         "    } else if kind == 68 {\n" +
         "        __gw_regex_push_range(p, 0, 47)\n" +
-        "        __gw_regex_push_range(p, 58, 1114367)\n" +
+        "        __gw_regex_push_range(p, 58, " +
+        "1114367)\n" +
         "    } else if kind == 119 {\n" +
         "        __gw_regex_push_range(p, 48, 57)\n" +
         "        __gw_regex_push_range(p, 65, 90)\n" +
@@ -217,20 +279,25 @@ fn wasm_prelude_regex_source() -> str {
         "        __gw_regex_push_range(p, 58, 64)\n" +
         "        __gw_regex_push_range(p, 91, 94)\n" +
         "        __gw_regex_push_range(p, 96, 96)\n" +
-        "        __gw_regex_push_range(p, 123, 1114367)\n" +
+        "        __gw_regex_push_range(p, 123, " +
+        "1114367)\n" +
         "    } else if kind == 115 {\n" +
         "        __gw_regex_push_range(p, 9, 13)\n" +
         "        __gw_regex_push_range(p, 32, 32)\n" +
         "    } else {\n" +
         "        __gw_regex_push_range(p, 0, 8)\n" +
         "        __gw_regex_push_range(p, 14, 31)\n" +
-        "        __gw_regex_push_range(p, 33, 1114367)\n" +
+        "        __gw_regex_push_range(p, 33, " +
+        "1114367)\n" +
         "    }\n" +
         "}\n"
     out += "\n"
-    out += "// Register the ranges in rv as one class; returns its\n" +
-        "// index or -1 with p.ok cleared. Ranges sort and merge\n" +
-        "// first, so the 512 limit counts merged ranges.\n" +
+    out += "// Register the ranges in rv as one class; " +
+        "returns its\n" +
+        "// index or -1 with p.ok cleared. Ranges " +
+        "sort and merge\n" +
+        "// first, so the 512 limit counts merged " +
+        "ranges.\n" +
         "fn __gw_regex_add_class(p: __GwRegex,\n" +
         "negate: int) -> int {\n" +
         "    let i = 1\n" +
@@ -239,13 +306,18 @@ fn wasm_prelude_regex_source() -> str {
         "        let hi = __gw_regex_get(p.rv_hi, i)\n" +
         "        let j = i - 1\n" +
         "        while j >= 0 {\n" +
-        "            let jlo = __gw_regex_get(p.rv_lo, j)\n" +
-        "            let jhi = __gw_regex_get(p.rv_hi, j)\n" +
-        "            if jlo < lo || jlo == lo && jhi <= hi {\n" +
+        "            let jlo = " +
+        "__gw_regex_get(p.rv_lo, j)\n" +
+        "            let jhi = " +
+        "__gw_regex_get(p.rv_hi, j)\n" +
+        "            if jlo < lo || jlo == lo && jhi " +
+        "<= hi {\n" +
         "                break\n" +
         "            }\n" +
-        "            __gw_regex_set(p.rv_lo, j + 1, jlo)\n" +
-        "            __gw_regex_set(p.rv_hi, j + 1, jhi)\n" +
+        "            __gw_regex_set(p.rv_lo, j + 1, " +
+        "jlo)\n" +
+        "            __gw_regex_set(p.rv_hi, j + 1, " +
+        "jhi)\n" +
         "            j -= 1\n" +
         "        }\n" +
         "        __gw_regex_set(p.rv_lo, j + 1, lo)\n" +
@@ -257,9 +329,12 @@ fn wasm_prelude_regex_source() -> str {
         "    while i < p.rv_n {\n" +
         "        let lo = __gw_regex_get(p.rv_lo, i)\n" +
         "        let hi = __gw_regex_get(p.rv_hi, i)\n" +
-        "        if m > 0 && lo <= __gw_regex_get(p.rv_hi, m - 1) + 1 {\n" +
-        "            if hi > __gw_regex_get(p.rv_hi, m - 1) {\n" +
-        "                __gw_regex_set(p.rv_hi, m - 1, hi)\n" +
+        "        if m > 0 && lo <= " +
+        "__gw_regex_get(p.rv_hi, m - 1) + 1 {\n" +
+        "            if hi > __gw_regex_get(p.rv_hi, " +
+        "m - 1) {\n" +
+        "                __gw_regex_set(p.rv_hi, m - " +
+        "1, hi)\n" +
         "            }\n" +
         "        } else {\n" +
         "            __gw_regex_set(p.rv_lo, m, lo)\n" +
@@ -269,24 +344,38 @@ fn wasm_prelude_regex_source() -> str {
         "        i += 1\n" +
         "    }\n" +
         "    p.rv_n = 0\n" +
-        "    if m > 512 || p.nclasses >= 1024 {\n" +
-        "        p.ok = false\n" +
+        "    if m > 512 {\n" +
+        "        __gw_regex_fail_limit(p,\n" +
+        "            \"regex: character class too " +
+        "large \" +\n" +
+        "            \"(limit 512 ranges)\")\n" +
+        "        return -1\n" +
+        "    }\n" +
+        "    if p.nclasses >= 1024 {\n" +
+        "        __gw_regex_fail_limit(p,\n" +
+        "            \"regex: too many character " +
+        "classes \" +\n" +
+        "            \"(limit 1024)\")\n" +
         "        return -1\n" +
         "    }\n" +
         "    if p.nranges + m > p.range_cap {\n" +
-        "        p.ok = false\n" +
+        "        __gw_regex_fail_limit(p, \"regex: out " +
+        "of memory\")\n" +
         "        return -1\n" +
         "    }\n" +
         "    let idx = p.nclasses\n" +
         "    p.nclasses += 1\n" +
-        "    __gw_regex_set(p.cls_start, idx, p.nranges)\n" +
+        "    __gw_regex_set(p.cls_start, idx, " +
+        "p.nranges)\n" +
         "    __gw_regex_set(p.cls_count, idx, m)\n" +
         "    __gw_regex_set(p.cls_neg, idx, negate)\n" +
         "    i = 0\n" +
         "    while i < m {\n" +
-        "        __gw_regex_set(p.range_lo, p.nranges,\n" +
+        "        __gw_regex_set(p.range_lo, " +
+        "p.nranges,\n" +
         "            __gw_regex_get(p.rv_lo, i))\n" +
-        "        __gw_regex_set(p.range_hi, p.nranges,\n" +
+        "        __gw_regex_set(p.range_hi, " +
+        "p.nranges,\n" +
         "            __gw_regex_get(p.rv_hi, i))\n" +
         "        p.nranges += 1\n" +
         "        i += 1\n" +
@@ -294,19 +383,22 @@ fn wasm_prelude_regex_source() -> str {
         "    return idx\n" +
         "}\n"
     out += "\n"
-    out += "fn __gw_regex_pred_class(p: __GwRegex, kind: int) -> int {\n" +
+    out += "fn __gw_regex_pred_class(p: __GwRegex, kind: " +
+        "int) -> int {\n" +
         "    let slot = 5\n" +
         "    if kind == 100 { slot = 0 }\n" +
         "    else if kind == 68 { slot = 1 }\n" +
         "    else if kind == 119 { slot = 2 }\n" +
         "    else if kind == 87 { slot = 3 }\n" +
         "    else if kind == 115 { slot = 4 }\n" +
-        "    let cached = __gw_regex_get(p.pred, slot)\n" +
+        "    let cached = __gw_regex_get(p.pred, " +
+        "slot)\n" +
         "    if cached >= 0 { return cached }\n" +
         "    p.rv_n = 0\n" +
         "    __gw_regex_pred_ranges(p, kind)\n" +
         "    let idx = __gw_regex_add_class(p, 0)\n" +
-        "    if idx >= 0 { __gw_regex_set(p.pred, slot, idx) }\n" +
+        "    if idx >= 0 { __gw_regex_set(p.pred, " +
+        "slot, idx) }\n" +
         "    return idx\n" +
         "}\n"
     out += "\n"
@@ -317,57 +409,79 @@ fn wasm_prelude_regex_source() -> str {
         "    return -1\n" +
         "}\n"
     out += "\n"
-    out += "// \\xHH, \\x{H...}, \\uHHHH, \\u{H...}; p.pos is just past\n" +
+    out += "// \\xHH, \\x{H...}, \\uHHHH, \\u{H...}; p.pos " +
+        "is just past\n" +
         "// the letter. Returns the codepoint or -1.\n" +
-        "fn __gw_regex_hex(p: __GwRegex, letter: int) -> int {\n" +
+        "fn __gw_regex_hex(p: __GwRegex, letter: int,\n" +
+        "esc_pos: int) -> int {\n" +
         "    let v = 0\n" +
         "    let digits = 0\n" +
         "    if __gw_regex_peek(p) == 123 {\n" +
         "        p.pos += 1\n" +
-        "        while __gw_regex_hex_val(__gw_regex_peek(p)) >= 0 {\n" +
+        "        while " +
+        "__gw_regex_hex_val(__gw_regex_peek(p)) >= 0 " +
+        "{\n" +
         "            v = v * 16 +\n" +
-        "                __gw_regex_hex_val(__gw_regex_peek(p))\n" +
+        "                " +
+        "__gw_regex_hex_val(__gw_regex_peek(p))\n" +
         "            p.pos += 1\n" +
         "            digits += 1\n" +
         "            if v > 1114111 {\n" +
-        "                p.ok = false\n" +
+        "                __gw_regex_fail(p, esc_pos,\n" +
+        "                    \"escape codepoint out of " +
+        "range\")\n" +
         "                return -1\n" +
         "            }\n" +
         "        }\n" +
-        "        if digits == 0 || __gw_regex_peek(p) != 125 {\n" +
-        "            p.ok = false\n" +
+        "        if digits == 0 || __gw_regex_peek(p) " +
+        "!= 125 {\n" +
+        "            __gw_regex_fail(p, esc_pos,\n" +
+        "                \"bad \\\\x{...} / \\\\u{...} " +
+        "escape\")\n" +
         "            return -1\n" +
         "        }\n" +
         "        p.pos += 1\n" +
         "    } else {\n" +
         "        let want = letter == 120 ? 2 : 4\n" +
         "        while digits < want &&\n" +
-        "            __gw_regex_hex_val(__gw_regex_peek(p)) >= 0 {\n" +
+        "            " +
+        "__gw_regex_hex_val(__gw_regex_peek(p)) >= 0 " +
+        "{\n" +
         "            v = v * 16 +\n" +
-        "                __gw_regex_hex_val(__gw_regex_peek(p))\n" +
+        "                " +
+        "__gw_regex_hex_val(__gw_regex_peek(p))\n" +
         "            p.pos += 1\n" +
         "            digits += 1\n" +
         "        }\n" +
         "        if digits != want {\n" +
-        "            p.ok = false\n" +
+        "            __gw_regex_fail(p, esc_pos, " +
+        "letter == 120 ?\n" +
+        "                \"bad \\\\xHH escape\" :\n" +
+        "                \"bad \\\\uHHHH escape\")\n" +
         "            return -1\n" +
         "        }\n" +
         "    }\n" +
         "    if v >= 55296 && v <= 57343 {\n" +
-        "        p.ok = false\n" +
+        "        __gw_regex_fail(p, esc_pos,\n" +
+        "            \"escape is a surrogate " +
+        "codepoint\")\n" +
         "        return -1\n" +
         "    }\n" +
         "    return v\n" +
         "}\n"
     out += "\n"
     out += "fn __gw_regex_is_pred(c: int) -> bool {\n" +
-        "    return c == 100 || c == 68 || c == 119 || c == 87 ||\n" +
+        "    return c == 100 || c == 68 || c == 119 " +
+        "|| c == 87 ||\n" +
         "        c == 115 || c == 83\n" +
         "}\n"
     out += "\n"
-    out += "// The single-codepoint escapes both contexts share, or\n" +
-        "// -1 when the letter is not one. \\b differs (assert\n" +
-        "// outside a class, backspace inside) and stays out.\n" +
+    out += "// The single-codepoint escapes both " +
+        "contexts share, or\n" +
+        "// -1 when the letter is not one. \\b differs " +
+        "(assert\n" +
+        "// outside a class, backspace inside) and " +
+        "stays out.\n" +
         "fn __gw_regex_escape_cp(c: int) -> int {\n" +
         "    if c == 110 { return 10 }\n" +
         "    if c == 114 { return 13 }\n" +
@@ -381,41 +495,65 @@ fn wasm_prelude_regex_source() -> str {
         "}\n"
     out += "\n"
     out += "fn __gw_regex_is_letter(c: int) -> bool {\n" +
-        "    return c >= 65 && c <= 90 || c >= 97 && c <= 122\n" +
+        "    return c >= 65 && c <= 90 || c >= 97 && " +
+        "c <= 122\n" +
         "}\n"
     out += "\n"
-    out += "// One escape outside a class; p.pos is just past the\n" +
-        "// backslash. Node kinds: 1 char, 3 class, 8 assert.\n" +
-        "fn __gw_regex_escape(p: __GwRegex) -> int {\n" +
+    out += "// One escape outside a class; p.pos is just " +
+        "past the\n" +
+        "// backslash. Node kinds: 1 char, 3 class, 8 " +
+        "assert.\n" +
+        "fn __gw_regex_escape(p: __GwRegex,\n" +
+        "esc_pos: int) -> int {\n" +
         "    let c = __gw_regex_peek(p)\n" +
         "    if c < 0 {\n" +
-        "        p.ok = false\n" +
+        "        __gw_regex_fail(p, esc_pos, " +
+        "\"trailing backslash\")\n" +
         "        return -1\n" +
         "    }\n" +
         "    p.pos += 1\n" +
         "    let fold = p.flags % 2\n" +
         "    if __gw_regex_is_pred(c) {\n" +
-        "        let idx = __gw_regex_pred_class(p, c)\n" +
+        "        let idx = __gw_regex_pred_class(p, " +
+        "c)\n" +
         "        if idx < 0 { return -1 }\n" +
-        "        return __gw_regex_node(p, 3, idx, fold)\n" +
+        "        return __gw_regex_node(p, 3, idx, " +
+        "fold)\n" +
         "    }\n" +
-        "    if c == 98 || c == 66 || c == 65 || c == 122 {\n" +
+        "    if c == 98 || c == 66 || c == 65 || c == " +
+        "122 {\n" +
         "        let kind = 5\n" +
         "        if c == 98 { kind = 4 }\n" +
         "        else if c == 66 { kind = 5 }\n" +
         "        else if c == 65 { kind = 2 }\n" +
         "        else { kind = 3 }\n" +
-        "        return __gw_regex_node(p, 8, kind, 0)\n" +
+        "        return __gw_regex_node(p, 8, kind, " +
+        "0)\n" +
         "    }\n" +
         "    let cp = __gw_regex_escape_cp(c)\n" +
         "    if cp < 0 && (c == 120 || c == 117) {\n" +
-        "        cp = __gw_regex_hex(p, c)\n" +
+        "        cp = __gw_regex_hex(p, c, esc_pos)\n" +
         "        if cp < 0 { return -1 }\n" +
         "    }\n" +
         "    if cp < 0 {\n" +
-        "        if c >= 49 && c <= 57 || c == 112 || c == 80 ||\n" +
-        "            __gw_regex_is_letter(c) {\n" +
-        "            p.ok = false\n" +
+        "        if c >= 49 && c <= 57 {\n" +
+        "            __gw_regex_fail(p, esc_pos,\n" +
+        "                \"backreferences are not " +
+        "supported \" +\n" +
+        "                \"(anti-ReDoS)\")\n" +
+        "            return -1\n" +
+        "        }\n" +
+        "        if c == 112 || c == 80 {\n" +
+        "            __gw_regex_fail(p, esc_pos,\n" +
+        "                \"unicode property escapes " +
+        "\\\\p{...} \" +\n" +
+        "                \"are not supported\")\n" +
+        "            return -1\n" +
+        "        }\n" +
+        "        if __gw_regex_is_letter(c) {\n" +
+        "            __gw_regex_fail(p, esc_pos,\n" +
+        "                \"unknown escape \\\\\" +\n" +
+        "                str(append(bytes(\"\"), c)))\n" +
         "            return -1\n" +
         "        }\n" +
         "        cp = c\n" +
@@ -423,16 +561,21 @@ fn wasm_prelude_regex_source() -> str {
         "    return __gw_regex_node(p, 1, cp, fold)\n" +
         "}\n"
     out += "\n"
-    out += "// One item inside [...]: sets item_cp, or item_pred with\n" +
-        "// the predicate ranges already pushed into rv.\n" +
+    out += "// One item inside [...]: sets item_cp, or " +
+        "item_pred with\n" +
+        "// the predicate ranges already pushed into " +
+        "rv.\n" +
         "fn __gw_regex_class_item(p: __GwRegex) {\n" +
         "    p.item_pred = false\n" +
+        "    let pos = p.pos\n" +
         "    let c = __gw_regex_peek(p)\n" +
         "    if c == 92 {\n" +
         "        p.pos += 1\n" +
         "        let e = __gw_regex_peek(p)\n" +
         "        if e < 0 {\n" +
-        "            p.ok = false\n" +
+        "            __gw_regex_fail(p, pos,\n" +
+        "                \"trailing backslash in " +
+        "class\")\n" +
         "            return\n" +
         "        }\n" +
         "        p.pos += 1\n" +
@@ -446,14 +589,33 @@ fn wasm_prelude_regex_source() -> str {
         "            return\n" +
         "        }\n" +
         "        let cp = __gw_regex_escape_cp(e)\n" +
-        "        if cp < 0 && (e == 120 || e == 117) {\n" +
-        "            cp = __gw_regex_hex(p, e)\n" +
+        "        if cp < 0 && (e == 120 || e == 117) " +
+        "{\n" +
+        "            cp = __gw_regex_hex(p, e, pos)\n" +
         "            if cp < 0 { return }\n" +
         "        }\n" +
         "        if cp < 0 {\n" +
-        "            if e >= 49 && e <= 57 || e == 112 ||\n" +
-        "                e == 80 || __gw_regex_is_letter(e) {\n" +
-        "                p.ok = false\n" +
+        "            if e >= 49 && e <= 57 {\n" +
+        "                __gw_regex_fail(p, pos,\n" +
+        "                    \"backreferences are not " +
+        "supported \" +\n" +
+        "                    \"(anti-ReDoS)\")\n" +
+        "                return\n" +
+        "            }\n" +
+        "            if e == 112 || e == 80 {\n" +
+        "                __gw_regex_fail(p, pos,\n" +
+        "                    \"unicode property " +
+        "escapes \" +\n" +
+        "                    \"\\\\p{...} are not " +
+        "supported\")\n" +
+        "                return\n" +
+        "            }\n" +
+        "            if __gw_regex_is_letter(e) {\n" +
+        "                __gw_regex_fail(p, pos,\n" +
+        "                    \"unknown escape \\\\\" +\n" +
+        "                    str(append(bytes(\"\"), " +
+        "e)) +\n" +
+        "                    \" in class\")\n" +
         "                return\n" +
         "            }\n" +
         "            cp = e\n" +
@@ -463,86 +625,114 @@ fn wasm_prelude_regex_source() -> str {
         "    }\n" +
         "    let v = __gw_regex_decode(p.pat, p.pos)\n" +
         "    if v % 2 == 0 {\n" +
-        "        p.ok = false\n" +
+        "        __gw_regex_fail(p, pos,\n" +
+        "            \"invalid UTF-8 in pattern\")\n" +
         "        return\n" +
         "    }\n" +
         "    p.item_cp = v / 8\n" +
         "    p.pos += v / 2 % 4 + 1\n" +
         "}\n"
     out += "\n"
-    out += "// Whether pat[start:i] spells name, byte for byte\n" +
-        "// (substr counts codepoints, pattern positions bytes).\n" +
-        "fn __gw_regex_name_is(p: __GwRegex, start: int, end: int,\n" +
+    out += "// Whether pat[start:i] spells name, byte " +
+        "for byte\n" +
+        "// (substr counts codepoints, pattern " +
+        "positions bytes).\n" +
+        "fn __gw_regex_name_is(p: __GwRegex, start: " +
+        "int, end: int,\n" +
         "name: str) -> bool {\n" +
         "    let data = bytes(name)\n" +
-        "    if end - start != len(data) { return false }\n" +
+        "    if end - start != len(data) { return " +
+        "false }\n" +
         "    let i = 0\n" +
         "    while i < len(data) {\n" +
-        "        if p.pat[start + i] != data[i] { return false }\n" +
+        "        if p.pat[start + i] != data[i] { " +
+        "return false }\n" +
         "        i += 1\n" +
         "    }\n" +
         "    return true\n" +
         "}\n"
     out += "\n"
-    out += "// POSIX [:name:] inside a class; p.pos at '['. Returns\n" +
-        "// 1 consumed, 0 not that form, -1 unknown name.\n" +
+    out += "// POSIX [:name:] inside a class; p.pos at " +
+        "'['. Returns\n" +
+        "// 1 consumed, 0 not that form, -1 unknown " +
+        "name.\n" +
         "fn __gw_regex_posix(p: __GwRegex) -> int {\n" +
-        "    if __gw_regex_peek2(p) != 58 { return 0 }\n" +
+        "    if __gw_regex_peek2(p) != 58 { return 0 " +
+        "}\n" +
+        "    let bracket = p.pos\n" +
         "    let start = p.pos + 2\n" +
         "    let i = start\n" +
-        "    while i < len(p.pat) && p.pat[i] >= 97 &&\n" +
+        "    while i < len(p.pat) && p.pat[i] >= 97 " +
+        "&&\n" +
         "        p.pat[i] <= 122 && i - start < 15 {\n" +
         "        i += 1\n" +
         "    }\n" +
-        "    if i + 1 >= len(p.pat) || p.pat[i] != 58 ||\n" +
+        "    if i + 1 >= len(p.pat) || p.pat[i] != 58 " +
+        "||\n" +
         "        p.pat[i + 1] != 93 {\n" +
         "        return 0\n" +
         "    }\n" +
         "    p.pos = i + 2\n" +
-        "    if __gw_regex_name_is(p, start, i, \"alpha\") {\n" +
+        "    if __gw_regex_name_is(p, start, i, " +
+        "\"alpha\") {\n" +
         "        __gw_regex_push_range(p, 65, 90)\n" +
         "        __gw_regex_push_range(p, 97, 122)\n" +
-        "    } else if __gw_regex_name_is(p, start, i, \"digit\") {\n" +
+        "    } else if __gw_regex_name_is(p, start, " +
+        "i, \"digit\") {\n" +
         "        __gw_regex_push_range(p, 48, 57)\n" +
-        "    } else if __gw_regex_name_is(p, start, i, \"alnum\") {\n" +
+        "    } else if __gw_regex_name_is(p, start, " +
+        "i, \"alnum\") {\n" +
         "        __gw_regex_push_range(p, 48, 57)\n" +
         "        __gw_regex_push_range(p, 65, 90)\n" +
         "        __gw_regex_push_range(p, 97, 122)\n" +
-        "    } else if __gw_regex_name_is(p, start, i, \"space\") {\n" +
+        "    } else if __gw_regex_name_is(p, start, " +
+        "i, \"space\") {\n" +
         "        __gw_regex_pred_ranges(p, 115)\n" +
-        "    } else if __gw_regex_name_is(p, start, i, \"upper\") {\n" +
+        "    } else if __gw_regex_name_is(p, start, " +
+        "i, \"upper\") {\n" +
         "        __gw_regex_push_range(p, 65, 90)\n" +
-        "    } else if __gw_regex_name_is(p, start, i, \"lower\") {\n" +
+        "    } else if __gw_regex_name_is(p, start, " +
+        "i, \"lower\") {\n" +
         "        __gw_regex_push_range(p, 97, 122)\n" +
-        "    } else if __gw_regex_name_is(p, start, i, \"xdigit\") {\n" +
+        "    } else if __gw_regex_name_is(p, start, " +
+        "i, \"xdigit\") {\n" +
         "        __gw_regex_push_range(p, 48, 57)\n" +
         "        __gw_regex_push_range(p, 65, 70)\n" +
         "        __gw_regex_push_range(p, 97, 102)\n" +
-        "    } else if __gw_regex_name_is(p, start, i, \"punct\") {\n" +
+        "    } else if __gw_regex_name_is(p, start, " +
+        "i, \"punct\") {\n" +
         "        __gw_regex_push_range(p, 33, 47)\n" +
         "        __gw_regex_push_range(p, 58, 64)\n" +
         "        __gw_regex_push_range(p, 91, 96)\n" +
         "        __gw_regex_push_range(p, 123, 126)\n" +
-        "    } else if __gw_regex_name_is(p, start, i, \"word\") {\n" +
+        "    } else if __gw_regex_name_is(p, start, " +
+        "i, \"word\") {\n" +
         "        __gw_regex_pred_ranges(p, 119)\n" +
-        "    } else if __gw_regex_name_is(p, start, i, \"blank\") {\n" +
+        "    } else if __gw_regex_name_is(p, start, " +
+        "i, \"blank\") {\n" +
         "        __gw_regex_push_range(p, 9, 9)\n" +
         "        __gw_regex_push_range(p, 32, 32)\n" +
-        "    } else if __gw_regex_name_is(p, start, i, \"cntrl\") {\n" +
+        "    } else if __gw_regex_name_is(p, start, " +
+        "i, \"cntrl\") {\n" +
         "        __gw_regex_push_range(p, 0, 31)\n" +
         "        __gw_regex_push_range(p, 127, 127)\n" +
-        "    } else if __gw_regex_name_is(p, start, i, \"print\") {\n" +
+        "    } else if __gw_regex_name_is(p, start, " +
+        "i, \"print\") {\n" +
         "        __gw_regex_push_range(p, 32, 126)\n" +
-        "    } else if __gw_regex_name_is(p, start, i, \"graph\") {\n" +
+        "    } else if __gw_regex_name_is(p, start, " +
+        "i, \"graph\") {\n" +
         "        __gw_regex_push_range(p, 33, 126)\n" +
         "    } else {\n" +
-        "        p.ok = false\n" +
+        "        __gw_regex_fail(p, bracket,\n" +
+        "            \"unknown POSIX class [:\" +\n" +
+        "            str(p.pat[start:i]) + \":]\")\n" +
         "        return -1\n" +
         "    }\n" +
         "    return 1\n" +
         "}\n"
     out += "\n"
     out += "fn __gw_regex_class(p: __GwRegex) -> int {\n" +
+        "    let start = p.pos\n" +
         "    p.pos += 1\n" +
         "    let negate = 0\n" +
         "    if __gw_regex_peek(p) == 94 {\n" +
@@ -553,10 +743,12 @@ fn wasm_prelude_regex_source() -> str {
         "    let first = true\n" +
         "    while true {\n" +
         "        if p.pos >= len(p.pat) {\n" +
-        "            p.ok = false\n" +
+        "            __gw_regex_fail(p, start,\n" +
+        "                \"unclosed character class\")\n" +
         "            return -1\n" +
         "        }\n" +
-        "        if __gw_regex_peek(p) == 93 && !first {\n" +
+        "        if __gw_regex_peek(p) == 93 && " +
+        "!first {\n" +
         "            p.pos += 1\n" +
         "            break\n" +
         "        }\n" +
@@ -573,30 +765,48 @@ fn wasm_prelude_regex_source() -> str {
         "        if __gw_regex_peek(p) == 45 &&\n" +
         "            __gw_regex_peek2(p) >= 0 &&\n" +
         "            __gw_regex_peek2(p) != 93 {\n" +
+        "            let dash = p.pos\n" +
         "            p.pos += 1\n" +
         "            __gw_regex_class_item(p)\n" +
         "            if !p.ok { return -1 }\n" +
-        "            if p.item_pred || lo > p.item_cp {\n" +
-        "                p.ok = false\n" +
+        "            if p.item_pred {\n" +
+        "                __gw_regex_fail(p, dash,\n" +
+        "                    \"bad character class " +
+        "range\")\n" +
         "                return -1\n" +
         "            }\n" +
-        "            __gw_regex_push_range(p, lo, p.item_cp)\n" +
+        "            if lo > p.item_cp {\n" +
+        "                __gw_regex_fail(p, dash,\n" +
+        "                    \"character class range " +
+        "out of order\")\n" +
+        "                return -1\n" +
+        "            }\n" +
+        "            __gw_regex_push_range(p, lo, " +
+        "p.item_cp)\n" +
         "        } else {\n" +
         "            __gw_regex_push_range(p, lo, lo)\n" +
         "        }\n" +
-        "        if !p.ok || p.rv_n > 4096 {\n" +
-        "            p.ok = false\n" +
+        "        if !p.ok { return -1 }\n" +
+        "        if p.rv_n > 4096 {\n" +
+        "            __gw_regex_fail_limit(p,\n" +
+        "                \"regex: character class too " +
+        "large\")\n" +
         "            return -1\n" +
         "        }\n" +
         "    }\n" +
-        "    let idx = __gw_regex_add_class(p, negate)\n" +
+        "    let idx = __gw_regex_add_class(p, " +
+        "negate)\n" +
         "    if idx < 0 { return -1 }\n" +
-        "    return __gw_regex_node(p, 3, idx, p.flags % 2)\n" +
+        "    return __gw_regex_node(p, 3, idx, " +
+        "p.flags % 2)\n" +
         "}\n"
     out += "\n"
-    out += "// The (?...) head after '(' and '?': sets head_group\n" +
-        "// (-1 non-capturing) and head_directive for (?i).\n" +
-        "fn __gw_regex_group_head(p: __GwRegex) -> bool {\n" +
+    out += "// The (?...) head after '(' and '?': sets " +
+        "head_group\n" +
+        "// (-1 non-capturing) and head_directive for " +
+        "(?i).\n" +
+        "fn __gw_regex_group_head(p: __GwRegex,\n" +
+        "start: int) -> bool {\n" +
         "    let c = __gw_regex_peek(p)\n" +
         "    p.head_group = -1\n" +
         "    p.head_directive = false\n" +
@@ -605,17 +815,23 @@ fn wasm_prelude_regex_source() -> str {
         "        return true\n" +
         "    }\n" +
         "    if c == 61 || c == 33 {\n" +
-        "        p.ok = false\n" +
+        "        __gw_regex_fail(p, start,\n" +
+        "            \"lookahead is not supported " +
+        "(anti-ReDoS)\")\n" +
         "        return false\n" +
         "    }\n" +
         "    let named = false\n" +
-        "    if c == 80 && __gw_regex_peek2(p) == 60 {\n" +
+        "    if c == 80 && __gw_regex_peek2(p) == 60 " +
+        "{\n" +
         "        p.pos += 2\n" +
         "        named = true\n" +
         "    } else if c == 60 {\n" +
         "        let d = __gw_regex_peek2(p)\n" +
         "        if d == 61 || d == 33 {\n" +
-        "            p.ok = false\n" +
+        "            __gw_regex_fail(p, start,\n" +
+        "                \"lookbehind is not supported " +
+        "\" +\n" +
+        "                \"(anti-ReDoS)\")\n" +
         "            return false\n" +
         "        }\n" +
         "        p.pos += 1\n" +
@@ -623,13 +839,16 @@ fn wasm_prelude_regex_source() -> str {
         "    }\n" +
         "    if named {\n" +
         "        let first = __gw_regex_peek(p)\n" +
-        "        if first != 95 && !__gw_regex_is_letter(first) {\n" +
-        "            p.ok = false\n" +
+        "        if first != 95 && " +
+        "!__gw_regex_is_letter(first) {\n" +
+        "            __gw_regex_fail(p, start, \"bad " +
+        "group name\")\n" +
         "            return false\n" +
         "        }\n" +
         "        while true {\n" +
         "            let d = __gw_regex_peek(p)\n" +
-        "            if d == 95 || __gw_regex_is_letter(d) ||\n" +
+        "            if d == 95 || " +
+        "__gw_regex_is_letter(d) ||\n" +
         "                d >= 48 && d <= 57 {\n" +
         "                p.pos += 1\n" +
         "            } else {\n" +
@@ -637,28 +856,35 @@ fn wasm_prelude_regex_source() -> str {
         "            }\n" +
         "        }\n" +
         "        if __gw_regex_peek(p) != 62 {\n" +
-        "            p.ok = false\n" +
+        "            __gw_regex_fail(p, start,\n" +
+        "                \"unclosed group name\")\n" +
         "            return false\n" +
         "        }\n" +
         "        p.pos += 1\n" +
         "        p.ngroups += 1\n" +
         "        if p.ngroups > 32 {\n" +
-        "            p.ok = false\n" +
+        "            __gw_regex_fail_limit(p,\n" +
+        "                \"regex: too many capture " +
+        "groups\")\n" +
         "            return false\n" +
         "        }\n" +
         "        p.head_group = p.ngroups\n" +
         "        return true\n" +
         "    }\n" +
-        "    if c == 105 || c == 109 || c == 115 || c == 45 {\n" +
+        "    if c == 105 || c == 109 || c == 115 || c " +
+        "== 45 {\n" +
         "        let set = 0\n" +
         "        let clear = 0\n" +
         "        let neg = false\n" +
         "        let seen = false\n" +
-        "        while c == 105 || c == 109 || c == 115 ||\n" +
+        "        while c == 105 || c == 109 || c == " +
+        "115 ||\n" +
         "            c == 45 {\n" +
         "            if c == 45 {\n" +
         "                if neg {\n" +
-        "                    p.ok = false\n" +
+        "                    __gw_regex_fail(p, " +
+        "start,\n" +
+        "                        \"bad inline flags\")\n" +
         "                    return false\n" +
         "                }\n" +
         "                neg = true\n" +
@@ -674,11 +900,14 @@ fn wasm_prelude_regex_source() -> str {
         "            c = __gw_regex_peek(p)\n" +
         "        }\n" +
         "        if !seen || c != 58 && c != 41 {\n" +
-        "            p.ok = false\n" +
+        "            __gw_regex_fail(p, start,\n" +
+        "                \"bad inline flags\")\n" +
         "            return false\n" +
         "        }\n" +
-        "        // flags is a 3-bit mask: set adds bits, clear\n" +
-        "        // removes them, duplicates included.\n" +
+        "        // flags is a 3-bit mask: set adds " +
+        "bits, clear\n" +
+        "        // removes them, duplicates " +
+        "included.\n" +
         "        let flags = p.flags\n" +
         "        let bit = 1\n" +
         "        while bit <= 4 {\n" +
@@ -697,11 +926,13 @@ fn wasm_prelude_regex_source() -> str {
         "        p.head_directive = c == 41\n" +
         "        return true\n" +
         "    }\n" +
-        "    p.ok = false\n" +
+        "    __gw_regex_fail(p, start,\n" +
+        "        \"unsupported group (?...)\")\n" +
         "    return false\n" +
         "}\n"
     out += "\n"
     out += "fn __gw_regex_atom(p: __GwRegex) -> int {\n" +
+        "    let start = p.pos\n" +
         "    let c = __gw_regex_peek(p)\n" +
         "    if c == 40 {\n" +
         "        let saved_flags = p.flags\n" +
@@ -709,22 +940,30 @@ fn wasm_prelude_regex_source() -> str {
         "        p.pos += 1\n" +
         "        if __gw_regex_peek(p) == 63 {\n" +
         "            p.pos += 1\n" +
-        "            if !__gw_regex_group_head(p) { return -1 }\n" +
+        "            if !__gw_regex_group_head(p, " +
+        "start) {\n" +
+        "                return -1\n" +
+        "            }\n" +
         "            if p.head_directive {\n" +
-        "                return __gw_regex_node(p, 0, 0, 0)\n" +
+        "                return __gw_regex_node(p, 0, " +
+        "0, 0)\n" +
         "            }\n" +
         "            group = p.head_group\n" +
         "        } else {\n" +
         "            p.ngroups += 1\n" +
         "            if p.ngroups > 32 {\n" +
-        "                p.ok = false\n" +
+        "                __gw_regex_fail_limit(p,\n" +
+        "                    \"regex: too many capture " +
+        "groups\")\n" +
         "                return -1\n" +
         "            }\n" +
         "            group = p.ngroups\n" +
         "        }\n" +
         "        p.depth += 1\n" +
         "        if p.depth > 128 {\n" +
-        "            p.ok = false\n" +
+        "            __gw_regex_fail_limit(p,\n" +
+        "                \"regex: groups nested too " +
+        "deeply\")\n" +
         "            return -1\n" +
         "        }\n" +
         "        let body = __gw_regex_alt(p)\n" +
@@ -732,20 +971,23 @@ fn wasm_prelude_regex_source() -> str {
         "        p.flags = saved_flags\n" +
         "        if body < 0 { return -1 }\n" +
         "        if __gw_regex_peek(p) != 41 {\n" +
-        "            p.ok = false\n" +
+        "            __gw_regex_fail(p, start, " +
+        "\"unclosed group\")\n" +
         "            return -1\n" +
         "        }\n" +
         "        p.pos += 1\n" +
-        "        let node = __gw_regex_node(p, 7, group, 0)\n" +
+        "        let node = __gw_regex_node(p, 7, " +
+        "group, 0)\n" +
         "        if node < 0 { return -1 }\n" +
         "        __gw_regex_set(p.child, node, body)\n" +
         "        __gw_regex_set(p.last, node, body)\n" +
         "        return node\n" +
         "    }\n" +
-        "    if c == 91 { return __gw_regex_class(p) }\n" +
+        "    if c == 91 { return __gw_regex_class(p) " +
+        "}\n" +
         "    if c == 92 {\n" +
         "        p.pos += 1\n" +
-        "        return __gw_regex_escape(p)\n" +
+        "        return __gw_regex_escape(p, start)\n" +
         "    }\n" +
         "    if c == 46 || c == 94 || c == 36 {\n" +
         "        p.pos += 1\n" +
@@ -758,29 +1000,40 @@ fn wasm_prelude_regex_source() -> str {
         "            p.flags / 2 % 2)\n" +
         "    }\n" +
         "    if c == 42 || c == 43 || c == 63 {\n" +
-        "        p.ok = false\n" +
+        "        __gw_regex_fail(p, start,\n" +
+        "            \"quantifier '\" +\n" +
+        "            str(append(bytes(\"\"), c)) +\n" +
+        "            \"' has nothing to repeat\")\n" +
         "        return -1\n" +
         "    }\n" +
         "    let v = __gw_regex_decode(p.pat, p.pos)\n" +
         "    if v % 2 == 0 {\n" +
-        "        p.ok = false\n" +
+        "        __gw_regex_fail(p, start,\n" +
+        "            \"invalid UTF-8 in pattern\")\n" +
         "        return -1\n" +
         "    }\n" +
         "    p.pos += v / 2 % 4 + 1\n" +
-        "    return __gw_regex_node(p, 1, v / 8, p.flags % 2)\n" +
+        "    return __gw_regex_node(p, 1, v / 8, " +
+        "p.flags % 2)\n" +
         "}\n"
     out += "\n"
-    out += "// {n} {n,} {n,m} at '{', called only when a digit\n" +
-        "// follows, so a malformed form is an error while a{,5}\n" +
+    out += "// {n} {n,} {n,m} at '{', called only when a " +
+        "digit\n" +
+        "// follows, so a malformed form is an error " +
+        "while a{,5}\n" +
         "// and a{x} keep '{' literal.\n" +
         "fn __gw_regex_brace(p: __GwRegex) -> bool {\n" +
+        "    let start = p.pos\n" +
         "    p.pos += 1\n" +
         "    let n = 0\n" +
         "    while __gw_regex_peek(p) >= 48 &&\n" +
         "        __gw_regex_peek(p) <= 57 {\n" +
         "        n = n * 10 + __gw_regex_peek(p) - 48\n" +
         "        if n > 1000 {\n" +
-        "            p.ok = false\n" +
+        "            __gw_regex_fail_limit(p,\n" +
+        "                \"regex: quantifier bound too " +
+        "large \" +\n" +
+        "                \"(limit 1000)\")\n" +
         "            return false\n" +
         "        }\n" +
         "        p.pos += 1\n" +
@@ -792,11 +1045,17 @@ fn wasm_prelude_regex_source() -> str {
         "        if __gw_regex_peek(p) >= 48 &&\n" +
         "            __gw_regex_peek(p) <= 57 {\n" +
         "            m = 0\n" +
-        "            while __gw_regex_peek(p) >= 48 &&\n" +
+        "            while __gw_regex_peek(p) >= 48 " +
+        "&&\n" +
         "                __gw_regex_peek(p) <= 57 {\n" +
-        "                m = m * 10 + __gw_regex_peek(p) - 48\n" +
+        "                m = m * 10 + " +
+        "__gw_regex_peek(p) - 48\n" +
         "                if m > 1000 {\n" +
-        "                    p.ok = false\n" +
+        "                    __gw_regex_fail_limit(p,\n" +
+        "                        \"regex: quantifier " +
+        "bound too \" +\n" +
+        "                        \"large (limit " +
+        "1000)\")\n" +
         "                    return false\n" +
         "                }\n" +
         "                p.pos += 1\n" +
@@ -804,12 +1063,15 @@ fn wasm_prelude_regex_source() -> str {
         "        }\n" +
         "    }\n" +
         "    if __gw_regex_peek(p) != 125 {\n" +
-        "        p.ok = false\n" +
+        "        __gw_regex_fail(p, start,\n" +
+        "            \"bad {n,m} quantifier\")\n" +
         "        return false\n" +
         "    }\n" +
         "    p.pos += 1\n" +
         "    if m >= 0 && n > m {\n" +
-        "        p.ok = false\n" +
+        "        __gw_regex_fail(p, start,\n" +
+        "            \"quantifier {n,m} with n greater " +
+        "than m\")\n" +
         "        return false\n" +
         "    }\n" +
         "    p.qmin = n\n" +
@@ -817,14 +1079,18 @@ fn wasm_prelude_regex_source() -> str {
         "    return true\n" +
         "}\n"
     out += "\n"
-    out += "fn __gw_regex_quant_start(p: __GwRegex) -> bool {\n" +
+    out += "fn __gw_regex_quant_start(p: __GwRegex) -> " +
+        "bool {\n" +
         "    let c = __gw_regex_peek(p)\n" +
-        "    if c == 42 || c == 43 || c == 63 { return true }\n" +
-        "    return c == 123 && __gw_regex_peek2(p) >= 48 &&\n" +
+        "    if c == 42 || c == 43 || c == 63 { " +
+        "return true }\n" +
+        "    return c == 123 && __gw_regex_peek2(p) " +
+        ">= 48 &&\n" +
         "        __gw_regex_peek2(p) <= 57\n" +
         "}\n"
     out += "\n"
     out += "fn __gw_regex_repeat(p: __GwRegex) -> int {\n" +
+        "    let start = p.pos\n" +
         "    let atom = __gw_regex_atom(p)\n" +
         "    if atom < 0 { return -1 }\n" +
         "    let c = __gw_regex_peek(p)\n" +
@@ -842,9 +1108,11 @@ fn wasm_prelude_regex_source() -> str {
         "        lo_bound = 0\n" +
         "        hi_bound = 1\n" +
         "        p.pos += 1\n" +
-        "    } else if c == 123 && __gw_regex_peek2(p) >= 48 &&\n" +
+        "    } else if c == 123 && " +
+        "__gw_regex_peek2(p) >= 48 &&\n" +
         "        __gw_regex_peek2(p) <= 57 {\n" +
-        "        if !__gw_regex_brace(p) { return -1 }\n" +
+        "        if !__gw_regex_brace(p) { return -1 " +
+        "}\n" +
         "        lo_bound = p.qmin\n" +
         "        hi_bound = p.qmax\n" +
         "    } else {\n" +
@@ -852,15 +1120,30 @@ fn wasm_prelude_regex_source() -> str {
         "    }\n" +
         "    let kind = __gw_regex_get(p.kind, atom)\n" +
         "    if kind == 8 || kind == 0 {\n" +
-        "        p.ok = false\n" +
+        "        __gw_regex_fail(p, start,\n" +
+        "            \"quantifier cannot follow an " +
+        "anchor\")\n" +
         "        return -1\n" +
         "    }\n" +
-        "    if __gw_regex_peek(p) == 63 { p.pos += 1 }\n" +
+        "    let greedy = 1\n" +
+        "    if __gw_regex_peek(p) == 63 {\n" +
+        "        greedy = 0\n" +
+        "        p.pos += 1\n" +
+        "    }\n" +
         "    if __gw_regex_quant_start(p) {\n" +
-        "        p.ok = false\n" +
+        "        __gw_regex_fail(p, p.pos,\n" +
+        "            \"double quantifier (possessive \" " +
+        "+\n" +
+        "            \"quantifiers are not " +
+        "supported)\")\n" +
         "        return -1\n" +
         "    }\n" +
-        "    let node = __gw_regex_node(p, 6, lo_bound, hi_bound)\n" +
+        "    // Repeat node a packs min and " +
+        "greediness: a / 2 is\n" +
+        "    // the minimum, a % 2 is 1 for greedy, 0 " +
+        "for lazy.\n" +
+        "    let node = __gw_regex_node(p, 6,\n" +
+        "        lo_bound * 2 + greedy, hi_bound)\n" +
         "    if node < 0 { return -1 }\n" +
         "    __gw_regex_set(p.child, node, atom)\n" +
         "    __gw_regex_set(p.last, node, atom)\n" +
@@ -877,8 +1160,10 @@ fn wasm_prelude_regex_source() -> str {
         "        if node < 0 {\n" +
         "            node = item\n" +
         "        } else {\n" +
-        "            if __gw_regex_get(p.kind, node) != 4 {\n" +
-        "                let cat = __gw_regex_node(p, 4, 0, 0)\n" +
+        "            if __gw_regex_get(p.kind, node) " +
+        "!= 4 {\n" +
+        "                let cat = __gw_regex_node(p, " +
+        "4, 0, 0)\n" +
         "                if cat < 0 { return -1 }\n" +
         "                __gw_regex_add(p, cat, node)\n" +
         "                node = cat\n" +
@@ -895,7 +1180,8 @@ fn wasm_prelude_regex_source() -> str {
     out += "fn __gw_regex_alt(p: __GwRegex) -> int {\n" +
         "    let first = __gw_regex_concat(p)\n" +
         "    if first < 0 { return -1 }\n" +
-        "    if __gw_regex_peek(p) != 124 { return first }\n" +
+        "    if __gw_regex_peek(p) != 124 { return " +
+        "first }\n" +
         "    let alt = __gw_regex_node(p, 5, 0, 0)\n" +
         "    if alt < 0 { return -1 }\n" +
         "    __gw_regex_add(p, alt, first)\n" +

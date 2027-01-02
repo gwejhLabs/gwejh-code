@@ -58,7 +58,15 @@ fn wasm_stmt_let(ctx: WasmCtx, node: Node) -> str {
     }
     let code = wasm_expr(ctx, node.kids[0], ty)
     let wat = wasm_declare(ctx, name, ty)
-    return wasm_store_declared(ctx, name, ty, wat, code)
+    code = wasm_store_declared(ctx, name, ty, wat, code)
+    let cap = wasm_builder_cap(ctx, name)
+    if cap != "" {
+        // A let inside a loop rebinds the builder to a
+        // foreign block each iteration.
+        code += "    i32.const 0\n" +
+            "    local.set " + cap + "\n"
+    }
+    return code
 }
 
 fn wasm_loop_push(ctx: WasmCtx, break_label: str,
@@ -529,6 +537,7 @@ fn wasm_function(ctx: WasmCtx, func: WasmFn) -> str {
     ctx.captured_names = []
     ctx.cell_names = wasm_cell_names(ctx, func)
     ctx.ret_type = func.ret
+    wasm_builder_prepare(ctx, func)
     let params = ""
     let prologue = ""
     if starts_with(func.name, "__lambda_") {

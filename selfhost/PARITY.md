@@ -151,6 +151,79 @@ are recorded in selfhost/seed/README.md. The pinned CI legs are
 runner-pending until their first green run on this
 tree.
 
+Lane gw212-wasmstd (2027-01-02, base ef468d7 / 2.0.8;
+lane commit only, not merged, seed not refreshed): the
+rest of the Wasm regex family and the quadratic Wasm
+append. regex_find, regex_find_all, regex_split,
+regex_replace, and regex_valid are inlined over the
+gw208 prelude engine, now a Pike VM with capture slots,
+greedy/lazy priority (the parser keeps the lazy bit it
+used to drop), leftmost-first thread order, native
+empty-match advance in find_all/split/replace, split
+separator capture groups, the native replacement
+template ($0, $1-$9, dollar-brace groups, $$, bad
+template and group-out-of-range fallbacks), the native
+limits (pattern/text/flags size, 32 groups, nesting,
+quantifier bound, program and class size, match and
+split-part counts, replacement and output size), and
+regex_valid messages byte-identical to the native
+compiler, positions included. A user declaration or
+local of any one family name still shadows only that
+name, and a family builtin taken as a value is refused
+(reject-invalid/regex-find-value). Proof: the plain
+prelude source differentially against gw run on a
+curated harness (about 90 patterns x 22 texts x flag
+sets, invalid patterns and flags, replacement
+templates, NUL and invalid UTF-8 text/pattern, 29,248
+output lines, empty diff) and a seeded grammar fuzz
+(2,500 patterns, 32,901 lines, empty diff; the fuzz
+caught the epsilon-closure visited marking, which must
+happen at visit time, not push time, or a lower-priority
+path steals a shared pc with the wrong captures).
+Honest remainder: the 32M step budget is charged per
+closure pop and thread step, but the native prefilters
+and deterministic-sequence fast path charge differently,
+so the exact step-limit boundary can differ on extreme
+patterns, and regex_match still exits at the first match
+thread where the native search keeps looking for the
+preferred match, which can differ only at that same
+boundary.
+
+Append: an alias-free local built by `x = append(x, v)`
+(array or bytes) now grows in place behind a capacity
+companion local ($gw_arr_append_grow /
+$gw_bytes_append_grow, doubling, first append always
+copies so a prior alias or a parameter's caller array is
+never mutated; any other assignment and the let reset
+the companion). A whole-function scan proves the local
+never escapes as an alias (no store into another local,
+container, record, user/extern call, closure, throw, or
+ternary; read-only builtin arguments, index/slice,
+binary operands, iteration, destructuring, template,
+spread-into-literal, plain append source, and return
+without finally are the allowed uses; cell-backed
+locals and non-let/parameter bindings disqualify).
+Comprehension accumulators and the split/split_ws
+runtime helpers grow the same way. A 200,000-element
+builder loop and 100,000-element comprehension run in
+the Wasm host matching gw run. Not optimized, still
+copying per append: escaped/captured/field/global
+builders, the channel send queue, and str concatenation
+(s += piece), which stays quadratic. The remaining std
+stubs are unchanged and intentional host-service gaps:
+std:sql (no sqlite3 in the host) and std:https/std:ai
+(no TLS in the host); no other std module is stubbed or
+refused by name after this lane. Cases
+84-regex-family and 85-append-builder join the superset
+corpus; sh selfhost/check-wasm.sh passes (18 positive
+cases match gw wasm byte for byte, 67 superset cases
+match gw run, 2 host-throw, 1 std stub, 10 host
+exit/assert/int/float/bounds, 1 https stub, 1
+record-callback host, 3 atexit host, 0 negative, 5
+invalid refused by both), bounded nice 19 on cores 0-6.
+The seed is stale by design in this lane; merging must
+refresh it.
+
 Lane gw208-errprefix (2027-01-02, base 8dbd9f9 / 2.0.6;
 lane commit only, not merged, seed not refreshed): a
 gwc-built program printed bare R-code runtime errors

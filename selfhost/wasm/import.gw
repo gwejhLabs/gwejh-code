@@ -225,7 +225,7 @@ fn wasm_decl_name(decl: Node) -> str {
 
 // Whether a referenced name is one the prelude provides:
 // the Json record and json_* builtins, base64/sha1/chr,
-// regex_match, and the https_request stub.
+// the regex family, and the https_request stub.
 fn wasm_prelude_name(name: str) -> bool {
     if starts_with(name, "json_") ||
         starts_with(name, "__gw_json") ||
@@ -244,13 +244,15 @@ fn wasm_prelude_name(name: str) -> bool {
         "trim_start", "trim_end", "count_substr",
         "map_keys", "array_index", "array_contains",
         "reverse", "unique", "first_opt", "last_opt",
-        "get_or", "gcd", "regex_match"]
+        "get_or", "gcd", "regex_match", "regex_find",
+        "regex_find_all", "regex_replace", "regex_split",
+        "regex_valid"]
     return wasm_list_has(names, name)
 }
 
 // Inline the prelude declarations (prelude-json.gw,
 // prelude-json-parse.gw, prelude-misc.gw, and for a
-// regex_match reference prelude-regex*.gw) when the loaded
+// regex family reference prelude-regex*.gw) when the loaded
 // program references one of their names, so a program
 // that uses none of them pays nothing. The declarations
 // join the imported pool: the reachability filter in
@@ -287,10 +289,20 @@ fn wasm_inject_prelude(loader: WasmLoader) -> void {
         wasm_prelude_json_parse_source() +
         wasm_prelude_misc_source()
     // The regex engine is the largest prelude text, so it
-    // joins only when regex_match itself is referenced
-    // and not shadowed by a declaration.
-    if wasm_list_has(refs, "regex_match") &&
-        !wasm_list_has(defined, "regex_match") {
+    // joins only when a regex family name is referenced
+    // and not shadowed by a declaration of that name; a
+    // shadowed family member is skipped declaration by
+    // declaration below, like every prelude name.
+    let regex_wanted = false
+    for name in ["regex_match", "regex_find",
+        "regex_find_all", "regex_replace", "regex_split",
+        "regex_valid"] {
+        if wasm_list_has(refs, name) &&
+            !wasm_list_has(defined, name) {
+            regex_wanted = true
+        }
+    }
+    if regex_wanted {
         source += wasm_prelude_regex_source() +
             wasm_prelude_regex_vm_source()
     }

@@ -234,6 +234,11 @@ fn wasm_program(entry_path: str) -> str {
         cb_types: empty_strs,
         infer_memo: empty_memo, infer_scope_key: "",
         chain_types: {}, chain_stack: {}, chain_level: false,
+        builder_names: empty_strs, builder_caps: empty_strs,
+        builder_scan_name: "", builder_scan_ok: true,
+        builder_scan_decls: 0, builder_scan_finally: false,
+        builder_scan_locals: empty_strs,
+        builder_scan_candidates: empty_strs,
         infer_scope_dirty: true}
     let toplevel: [Node] = []
     let has_toplevel = false

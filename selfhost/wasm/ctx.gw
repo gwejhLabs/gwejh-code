@@ -260,7 +260,19 @@ record WasmCtx {
     // quadratic in the runtime map), plus the one-level guard.
     chain_types: {str: str},
     chain_stack: {str: str},
-    chain_level: bool
+    chain_level: bool,
+    // Append builder optimization (stmt-assign.gw): the
+    // alias-free builder locals of the function being
+    // emitted and their capacity companion locals, plus
+    // the per-function scan state that proves them.
+    builder_names: [str],
+    builder_caps: [str],
+    builder_scan_name: str,
+    builder_scan_ok: bool,
+    builder_scan_decls: int,
+    builder_scan_finally: bool,
+    builder_scan_locals: [str],
+    builder_scan_candidates: [str]
 }
 
 fn wasm_fail(msg: str) -> str {

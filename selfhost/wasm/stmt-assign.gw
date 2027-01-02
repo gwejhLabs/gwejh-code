@@ -84,6 +84,50 @@ fn wasm_stmt_assign(ctx: WasmCtx, node: Node) -> str {
                 name + " (captures are by value in this " +
                 "subset)")
         }
+        let cap = wasm_builder_cap(ctx, name)
+        if cap != "" && op == "" &&
+            wasm_builder_append_self(node) == name &&
+            (wasm_is_array(ty) || ty == "bytes") {
+            let got = wasm_infer(ctx, node.kids[1], ty)
+            if !wasm_type_fits(ctx, got, ty) {
+                return wasm_fail("assign: expected " + ty +
+                    ", got " + got)
+            }
+            let elem_code = ""
+            if ty == "bytes" {
+                wasm_need_helper(ctx, "bytes_hex")
+                elem_code = wasm_expr(ctx,
+                    node.kids[1].kids[1], "int")
+                return "    local.get " + wat + "\n" +
+                    elem_code +
+                    "    local.get " + cap + "\n" +
+                    "    call $gw_bytes_append_grow\n" +
+                    "    local.set " + cap + "\n" +
+                    "    local.set " + wat + "\n"
+            }
+            let elem = wasm_elem_type(ty)
+            wasm_need_helper(ctx, "arr")
+            elem_code = wasm_expr(ctx, node.kids[1].kids[1],
+                elem) + wasm_slot_encode(elem)
+            if wasm_is_bare_container_type(ctx, ty) {
+                let src_tmp = wasm_temp(ctx, "i32")
+                let out_tmp = wasm_temp(ctx, "i32")
+                return "    local.get " + wat + "\n" +
+                    "    local.tee " + src_tmp + "\n" +
+                    elem_code +
+                    "    local.get " + cap + "\n" +
+                    "    call $gw_arr_append_grow\n" +
+                    "    local.set " + cap + "\n" +
+                    "    local.set " + out_tmp + "\n" +
+                    wasm_bare_preserve(ctx, src_tmp, out_tmp) +
+                    "    local.set " + wat + "\n"
+            }
+            return "    local.get " + wat + "\n" + elem_code +
+                "    local.get " + cap + "\n" +
+                "    call $gw_arr_append_grow\n" +
+                "    local.set " + cap + "\n" +
+                "    local.set " + wat + "\n"
+        }
         let before = len(ctx.captured_names)
         let code = wasm_assign_value(ctx, op, ty,
             "    local.get " + wat + "\n", node.kids[1])
@@ -92,6 +136,14 @@ fn wasm_stmt_assign(ctx: WasmCtx, node: Node) -> str {
             return wasm_fail("recursive closure capturing " +
                 name + " (captures are by value in this " +
                 "subset)")
+        }
+        if cap != "" {
+            // A foreign block: the next append-self must
+            // copy before it may grow in place.
+            code += "    local.set " + wat + "\n" +
+                "    i32.const 0\n" +
+                "    local.set " + cap + "\n"
+            return code
         }
         return code + "    local.set " + wat + "\n"
     }
@@ -216,3 +268,278 @@ fn wasm_stmt_let_pattern(ctx: WasmCtx, node: Node) -> str {
     return code
 }
 
+
+// ---- append builder optimization ----
+//
+// `x = append(x, v)` on a plain local whose value never
+// escapes as an alias grows in place with a capacity
+// companion local instead of copying the whole array (or
+// bytes) on every append, which made building a large
+// array in a loop quadratic in time and in bump-heap
+// memory. The companion starts at 0, so the first append
+// always allocates a fresh owned block and copies: an
+// alias taken before the loop (a parameter's caller, the
+// initializer's source) is never mutated. Later appends
+// store into the spare capacity; a full block grows to
+// twice the capacity. Any other assignment to the local
+// and its `let` reset the companion to 0, so a foreign
+// block is never written into.
+//
+// A local qualifies only when a whole-function scan proves
+// every use of its name is one of: the append-self target
+// or source, a plain append source (a copy), a read-only
+// builtin argument, an index/slice base, a binary operand
+// (compare/concat/in), a for/comprehension iterable, a
+// destructuring source, a template interpolation, a
+// discarded expression, a spread into an array literal,
+// or a return value in a function without finally (a
+// finally could append after the return value is taken).
+// Storing the value anywhere (another local, a record, an
+// array/map/tuple literal, a user or extern call, a
+// closure capture, a throw, a ternary branch, the element
+// of its own append) disqualifies it, as do cell-backed
+// (captured-and-mutated) locals and any declaration form
+// other than one parameter or one let. The scan is
+// name-based and conservative: a same-named lambda
+// parameter or match binding disqualifies too.
+
+fn wasm_builder_cap(ctx: WasmCtx, name: str) -> str {
+    let i = 0
+    while i < len(ctx.builder_names) {
+        if ctx.builder_names[i] == name {
+            return ctx.builder_caps[i]
+        }
+        i += 1
+    }
+    return ""
+}
+
+// The name an `x = append(x, v)` statement builds, or "".
+fn wasm_builder_append_self(node: Node) -> str {
+    if node.kind != "assign" || wasm_rest(node) != "" ||
+        len(node.kids) != 2 {
+        return ""
+    }
+    let target = node.kids[0]
+    let value = node.kids[1]
+    if target.kind != "var" || value.kind != "call" ||
+        wasm_rest(value) != "append" ||
+        len(value.kids) != 2 {
+        return ""
+    }
+    let source = value.kids[0]
+    if source.kind != "var" ||
+        wasm_rest(source) != wasm_rest(target) {
+        return ""
+    }
+    return wasm_rest(target)
+}
+
+// A builtin call argument position that only reads the
+// array/bytes. Core builtins cannot be shadowed; the
+// rest qualify only when no user function or local in
+// this function takes the name. get_or's fallback (index
+// 2) can return the value itself, so only its source
+// (index 0) reads.
+fn wasm_builder_readonly(ctx: WasmCtx, name: str,
+index: int) -> bool {
+    if name == "print" || name == "len" || name == "sum" ||
+        name == "min" || name == "max" || name == "cumsum" ||
+        name == "str" || name == "slice" {
+        return true
+    }
+    if wasm_find_fn(ctx, name) >= 0 ||
+        wasm_list_has(ctx.builder_scan_locals, name) {
+        return false
+    }
+    if name == "concat" || name == "assert_eq" ||
+        name == "assert" || name == "type_name" ||
+        name == "json_stringify" || name == "hex" {
+        return true
+    }
+    if index != 0 {
+        return false
+    }
+    return name == "sort" || name == "reverse" ||
+        name == "unique" || name == "shuffle" ||
+        name == "join" || name == "contains" ||
+        name == "index_of" || name == "array_contains" ||
+        name == "array_index" || name == "first_opt" ||
+        name == "last_opt" || name == "choice" ||
+        name == "get_or"
+}
+
+fn wasm_builder_var_allowed(ctx: WasmCtx, parent: Node,
+grand: Node, index: int) -> bool {
+    let pk = parent.kind
+    if pk == "assign" {
+        return index == 0
+    }
+    if pk == "call" {
+        let cname = wasm_rest(parent)
+        if cname == "append" {
+            return index == 0
+        }
+        return wasm_builder_readonly(ctx, cname, index)
+    }
+    if pk == "method" {
+        return index == 0 && wasm_rest(parent) == "len"
+    }
+    if pk == "index" || pk == "slice" {
+        return index == 0
+    }
+    if pk == "binary" || pk == "template" || pk == "expr" {
+        return true
+    }
+    if pk == "return" {
+        return !ctx.builder_scan_finally
+    }
+    if pk == "for" || pk == "for-pair" {
+        return index == 0
+    }
+    if pk == "comprehension" || pk == "reduce" {
+        return index == 1
+    }
+    if pk == "let-pattern" {
+        return index == 0
+    }
+    if pk == "spread" {
+        return grand.kind == "array"
+    }
+    return false
+}
+
+fn wasm_builder_first_word(text: str) -> str {
+    let space = index_of(text, " ")
+    return space < 0 ? text : substr(text, 0, space)
+}
+
+// A match arm pattern naming the candidate binds it to a
+// scrutinee element with no companion reset, so any
+// pattern text mentioning the name disqualifies.
+fn wasm_builder_match_check(ctx: WasmCtx, node: Node) -> void {
+    let words = split(node.text, " ")
+    for word in words {
+        if word == ctx.builder_scan_name {
+            ctx.builder_scan_ok = false
+        }
+    }
+    for kid in node.kids {
+        wasm_builder_match_check(ctx, kid)
+    }
+}
+
+fn wasm_builder_scan(ctx: WasmCtx, node: Node, parent: Node,
+grand: Node, index: int, in_lambda: bool) -> void {
+    let name = ctx.builder_scan_name
+    if node.kind == "var" && wasm_rest(node) == name {
+        if in_lambda ||
+            !wasm_builder_var_allowed(ctx, parent, grand,
+                index) {
+            ctx.builder_scan_ok = false
+        }
+        return
+    }
+    if node.kind == "match" {
+        wasm_builder_match_check(ctx, node)
+    }
+    if !in_lambda {
+        if node.kind == "let" &&
+            wasm_builder_first_word(wasm_rest(node)) == name {
+            ctx.builder_scan_decls += 1
+        } else if node.kind == "for" ||
+            node.kind == "for-pair" ||
+            node.kind == "comprehension" ||
+            node.kind == "reduce" || node.kind == "catch" ||
+            node.kind == "if-let" || node.kind == "if-ok" ||
+            node.kind == "let-pattern" {
+            // Any other binding form has no companion
+            // reset at its store, so it disqualifies.
+            let words = split(wasm_rest(node), " ")
+            for word in words {
+                if word == name {
+                    ctx.builder_scan_decls += 100
+                }
+            }
+        }
+    }
+    let child_lambda = in_lambda || node.kind == "fn"
+    let i = 0
+    while i < len(node.kids) {
+        wasm_builder_scan(ctx, node.kids[i], node, parent, i,
+            child_lambda)
+        i += 1
+    }
+}
+
+fn wasm_builder_note_local(ctx: WasmCtx, name: str) -> void {
+    if name != "" && name != "_" &&
+        !wasm_list_has(ctx.builder_scan_locals, name) {
+        ctx.builder_scan_locals = append(
+            ctx.builder_scan_locals, name)
+    }
+}
+
+fn wasm_builder_collect(ctx: WasmCtx, node: Node,
+in_lambda: bool) -> void {
+    if node.kind == "finally" && len(node.kids) > 0 {
+        ctx.builder_scan_finally = true
+    }
+    if node.kind == "let" || node.kind == "for" ||
+        node.kind == "for-pair" || node.kind == "catch" ||
+        node.kind == "if-let" || node.kind == "if-ok" ||
+        node.kind == "let-pattern" ||
+        node.kind == "comprehension" ||
+        node.kind == "reduce" || node.kind == "param" {
+        let words = split(wasm_rest(node), " ")
+        for word in words {
+            wasm_builder_note_local(ctx, word)
+        }
+    }
+    if !in_lambda {
+        let built = wasm_builder_append_self(node)
+        if built != "" &&
+            !wasm_list_has(ctx.builder_scan_candidates,
+                built) {
+            ctx.builder_scan_candidates = append(
+                ctx.builder_scan_candidates, built)
+        }
+    }
+    let child_lambda = in_lambda || node.kind == "fn"
+    for kid in node.kids {
+        wasm_builder_collect(ctx, kid, child_lambda)
+    }
+}
+
+// Prove the builder locals of one function and allocate
+// their capacity companions (Wasm locals, zero by
+// default). Runs before the body is emitted, after
+// cell_names is known.
+fn wasm_builder_prepare(ctx: WasmCtx, func: WasmFn) -> void {
+    ctx.builder_names = []
+    ctx.builder_caps = []
+    ctx.builder_scan_finally = false
+    ctx.builder_scan_locals = []
+    ctx.builder_scan_candidates = []
+    for param in func.param_names {
+        wasm_builder_note_local(ctx, param)
+    }
+    wasm_builder_collect(ctx, func.body, false)
+    let dummy = nd_at(0, "body", "body")
+    for name in ctx.builder_scan_candidates {
+        if wasm_list_has(ctx.cell_names, name) {
+            continue
+        }
+        ctx.builder_scan_name = name
+        ctx.builder_scan_ok = true
+        ctx.builder_scan_decls =
+            wasm_list_has(func.param_names, name) ? 1 : 0
+        wasm_builder_scan(ctx, func.body, dummy, dummy, -1,
+            false)
+        if ctx.builder_scan_ok && ctx.builder_scan_decls == 1 {
+            ctx.builder_names = append(ctx.builder_names, name)
+            ctx.builder_caps = append(ctx.builder_caps,
+                wasm_temp(ctx, "i32"))
+        }
+    }
+}

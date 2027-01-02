@@ -1,0 +1,91 @@
+// The regex family inlined as a prelude Pike VM with
+// the native captures, leftmost-first priority (greedy
+// and lazy), empty-match advance, split separator
+// groups, replacement templates, limits, and
+// regex_valid messages. Superset case: `gw wasm`
+// refuses the family. Prints are single-argument,
+// bools through str(...) (see check-wasm.sh).
+fn shadowed() {
+    let regex_find = fn(p: str, t: str) -> [str] {
+        return ["shadow"]
+    }
+    print(regex_find("a", "a"))
+    print(regex_split("a", "banana"))
+}
+
+fn shadowed_replace() {
+    let regex_replace = fn(p: str, t: str,
+        r: str) -> str {
+        return "shadow replace"
+    }
+    print(regex_replace("a", "aaa", "b"))
+    print(regex_find("b", "abc"))
+}
+
+fn main() {
+    print(regex_find("([0-9]+)-([a-z]*)", "ab 12-xy 34-"))
+    print(regex_find("z+", "abc"))
+    print(regex_find("(a)|(b)", "b"))
+    print(regex_find("a+?", "aaa"))
+    print(regex_find("a+", "aaa"))
+    print(regex_find("(a+?)(a*)", "aaa"))
+    print(regex_find("(a|ab)(c|bcd)(d*)", "abcd"))
+    print(regex_find("(a{0,2}){0,2}b?", "ab"))
+    print(regex_find("(a*){0,2}", "a"))
+    print(regex_find("(a?)*", "a"))
+    print(regex_find("A", "a", "i"))
+    print(regex_find("^b", "a\nb", "m"))
+    print(regex_find("a.b", "a\nb", "s"))
+    print(regex_find("a.b", "a\nb"))
+    print(regex_find("(?i:a)b", "Ab"))
+    print(regex_find("(?P<n>[0-9]+)", "42"))
+    print(regex_find_all("[0-9]+", "a1 b22 c333"))
+    print(regex_find_all("(.)(.)?", "abc"))
+    print(regex_find_all("x*", "abx"))
+    print(regex_find_all("", "ab"))
+    print(regex_find_all("(a*)", "baab"))
+    print(regex_find_all("[A-Z]+", "aBcD", "i"))
+    print(regex_split("[0-9]+", "a1b22c"))
+    print(regex_split(",", ",a,,b,"))
+    print(regex_split("x*", "abc"))
+    print(regex_split("", "ab"))
+    print(regex_split("(,)", "a,b,c"))
+    print(regex_split("([0-9]+)", "a1b2c"))
+    print(regex_split("z", "abc"))
+    print(regex_replace("[0-9]+", "a1b22", "#"))
+    print(regex_replace("a", "aaa", "$$"))
+    print(regex_replace("a*", "baab", "[$0]"))
+    print(regex_replace("", "ab", "-"))
+    print(regex_valid("[a-"))
+    print(regex_valid("a{2,1}"))
+    print(regex_valid("(?=a)b"))
+    print(regex_valid("(?<!a)b"))
+    print(regex_valid("(a)\\1"))
+    print(regex_valid("\\q"))
+    print(regex_valid("[\\q]"))
+    print(regex_valid("[[:foo:]]"))
+    print(regex_valid("*"))
+    print(regex_valid("a**"))
+    print(regex_valid("^*"))
+    print(regex_valid("(a"))
+    print(regex_valid("a)"))
+    print(regex_valid("a", "x"))
+    print(regex_valid("a", "i"))
+    print(regex_valid("a{1001}"))
+    print(regex_find("[", "abc"))
+    print(regex_find_all("[", "abc"))
+    print(regex_split("[", "abc"))
+    print(regex_replace("[", "abc", "X"))
+    print(str(regex_match("(a+)+$",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!")))
+    let nul = "a" + chr(0) + "b" + chr(0)
+    print(regex_find("a\\0b", nul))
+    print(regex_split("\\0", nul))
+    let bad = str(unhex("ff61fe62"))
+    print(hex(bytes(regex_find("^..", bad)[0])))
+    print(len(regex_find_all(".", bad)))
+    print(regex_replace(".", bad, "#"))
+    print(regex_valid(str(unhex("61ff"))))
+    shadowed()
+    shadowed_replace()
+}

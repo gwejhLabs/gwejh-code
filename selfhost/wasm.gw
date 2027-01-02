@@ -9,7 +9,11 @@
 // by-reference capture and inferred lambda returns, imports
 // (local files, pkg:, and the inlined pure std: modules),
 // string indexing and slicing, array slicing, spread,
-// comprehensions, and array concatenation, with functions,
+// comprehensions, and array concatenation (an alias-free
+// `x = append(x, v)` builder local grows in place behind a
+// capacity companion instead of copying per append, with
+// the native immutable semantics for every alias or escape
+// the scan cannot prove away), with functions,
 // recursion, defaults, consts, control flow, templates, and
 // the print / len / sum / append / str / int / float / abs /
 // sqrt / floor / ceil / trunc / ok / err / unwrap_or /
@@ -100,10 +104,11 @@
 // argument type, a bare float in the exact %.17g form
 // and a Json float keeping its trailing .0) are inlined
 // as ordinary declarations, as are base64_encode/decode,
-// sha1, chr, and regex_match (a prelude Thompson NFA
-// with the native syntax, flags, and limits, so the
-// std:money/semver/units/validate modules run; the rest
-// of the regex family stays refused by name); std:task
+// sha1, chr, and the regex family (a prelude Thompson
+// NFA run as a Pike VM with the native syntax, flags,
+// limits, captures, leftmost-first priority, and
+// regex_valid messages, so the std:money/semver/units/
+// validate modules run); std:task
 // is inlined verbatim, std:db
 // verbatim over the fs host imports and the
 // env.write_file_atomic host import (atomic rename with

@@ -1,0 +1,9 @@
+// A regex family builtin taken as a value: the backend
+// inlines regex_find as an ordinary declaration to call,
+// but both checkers refuse a builtin name as a value
+// (E205 unknown variable), so the backend must refuse it
+// too instead of building a closure over the inlined
+// declaration. Invalid for gw run; check-wasm.sh requires
+// both to reject it.
+let f = regex_find
+print(f("a", "a"))

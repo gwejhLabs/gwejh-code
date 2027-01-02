@@ -2,8 +2,8 @@
 // the native syntax, flags, limits, and invalid-pattern
 // false, plus the four std: modules that reach for it
 // (money, semver, units, validate) and were refused by
-// name before. The rest of the regex family stays
-// refused. Superset case: `gw wasm` refuses imports and
+// name before; the rest of the family is 84-regex-family.
+// Superset case: `gw wasm` refuses imports and
 // regex_match. Prints are single-argument, bools through
 // str(...) (see check-wasm.sh).
 import "std:money"

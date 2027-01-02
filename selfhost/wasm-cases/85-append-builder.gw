@@ -1,0 +1,132 @@
+// Append builder optimization: an alias-free local
+// built by `x = append(x, v)` grows in place behind a
+// capacity companion instead of copying per append, with
+// the native immutable semantics preserved: aliases
+// taken before the build, a parameter's caller array, an
+// escaped local, a closure capture, a finally append
+// after return, and a rebound local all keep their old
+// value. Bytes and bare Json containers build the same
+// way. Superset case: `gw wasm` refuses bytes, so output
+// compares against `gw run`; prints are single-argument.
+fn keep(xs: [int]) -> [int] {
+    return xs
+}
+
+fn build(n: int) -> [int] {
+    let xs: [int] = []
+    let i = 0
+    while i < n {
+        xs = append(xs, i * i)
+        i += 1
+    }
+    return xs
+}
+
+fn param_build(xs: [int]) -> [int] {
+    let i = 0
+    while i < 20 {
+        xs = append(xs, i)
+        i += 1
+    }
+    return xs
+}
+
+fn fin() -> [int] {
+    let xs = [1]
+    try {
+        return xs
+    } catch (e) {
+        print(e)
+    } finally {
+        xs = append(xs, 2)
+        print(xs)
+    }
+    return xs
+}
+
+fn main() {
+    let big = build(5000)
+    print(len(big))
+    print(big[4999])
+    print(sum(big))
+    let base = [1, 2, 3]
+    let grown = param_build(base)
+    print(base)
+    print(len(grown))
+    print(grown[22])
+    let esc: [int] = []
+    let held = keep(esc)
+    let j = 0
+    while j < 10 {
+        esc = append(esc, j)
+        j += 1
+    }
+    print(held)
+    print(esc)
+    print(fin())
+    let cap: [int] = []
+    let read_cap = fn() -> int {
+        return len(cap)
+    }
+    let k = 0
+    while k < 5 {
+        cap = append(cap, k)
+        k += 1
+    }
+    print(read_cap())
+    print(cap)
+    let b = bytes("ab")
+    let b_alias = b
+    let m = 0
+    while m < 100 {
+        b = append(b, 65 + m % 26)
+        m += 1
+    }
+    print(len(b))
+    print(hex(b_alias))
+    print(hex(slice(b, 0, 8)))
+    let rows: [[str]] = []
+    let r = 0
+    while r < 50 {
+        let row: [str] = []
+        let c = 0
+        while c < 30 {
+            row = append(row, str(r) + ":" + str(c))
+            c += 1
+        }
+        rows = append(rows, row)
+        r += 1
+    }
+    print(rows[49][29])
+    print(len(rows))
+    let rebind: [int] = []
+    let q = 0
+    while q < 3 {
+        rebind = append(rebind, q)
+        q += 1
+    }
+    rebind = [100]
+    rebind = append(rebind, 101)
+    rebind = append(rebind, 102)
+    print(rebind)
+    let nested: [[int]] = [[1]]
+    nested = append(nested, nested[0])
+    nested = append(nested, [2, 3])
+    print(nested)
+    let bare = json_parse("[1]")[0].arr
+    let t = 0
+    while t < 20 {
+        bare = append(bare, json_int(t))
+        t += 1
+    }
+    print(bare)
+    print(json_stringify(bare))
+    let strs: [str] = []
+    let u = 0
+    while u < 100 {
+        strs = append(strs, "s" + str(u))
+        u += 1
+    }
+    print(strs[99])
+    print(join(slice(strs, 0, 3), ","))
+}
