@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-2.0.9-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-2.1.0-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -138,7 +138,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 2.0.9
+./gw --version  # Gwejh Code 2.1.0
 ```
 
 ## Langsung coba
@@ -273,7 +273,7 @@ extern FFI, memori mentah `ptr_*`) berarti kepercayaan penuh.
 
 ## Status dan batasan
 
-Versi 2.0.9 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 2.1.0 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -373,6 +373,27 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **2.1.0** — margin performa dan Windows tahap 3:
+  lantai auto-collection GC turun dari 32 MiB ke
+  4 MiB sampah, kunci dan nilai map dipadatkan
+  (RSS map 18,1 ke 8,9 MiB dalam dua langkah, di
+  bawah pembanding Rust 9,9 MiB, waktu map sekitar
+  25% lebih baik), string tumbuh x8 dan array x16,
+  dan append 500k serta concat interleaved kini
+  mengalahkan pembanding Rust pada median terukur
+  lane, tanpa regresi fib/startup/regex yang
+  dilaporkan. Windows x86-64 mendapat context
+  switch coroutine Win64 (register callee-saved,
+  xmm6-xmm15, batas stack TEB), jalur backend cc
+  lewat MinGW-w64 gcc atau clang (MSVC cl tidak
+  didukung) yang menghasilkan .exe biasa, dan
+  pemuatan shim sqlite3.dll; ini terbukti melawan
+  header Win32 stub dan harness native saja --
+  belum ada bukti MinGW, Wine, atau .exe nyata,
+  Windows aarch64 tetap thread-per-future, dan
+  emitter/seed self-hosted tetap celah Windows
+  terbesar. Seed disegarkan sekali di rilis ini.
 
 - **2.0.9** — runtime Win32 tahap 2, exhaustiveness
   match, dan pengukuran ulang benchmark penuh:
@@ -528,34 +549,3 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   runtime-error, Wasm 18 positif dan 64 superset.
   Seed diperbarui sekali di rilis ini.
 
-- **2.0.5** — lubang unknown checker, panggilan
-  tertangkap spawn, penolakan nilai Wasm, paritas CLI
-  driver, dan benchmark jujur: checker .gw kini menolak
-  argumen tipe unknown pada instansiasi generik,
-  mem-parse tipe fn bersarang pada panah tingkat atas
-  (callback bersarang FFI ditolak), dan memeriksa
-  argumen panggilan generik terinferensi terhadap tipe
-  pola dengan laporan mismatch di daun, menyamai
-  `gw check` Rust. Emitter C menangkap variabel closure
-  yang dipanggil lewat spawn, menolak nama fn builtin
-  inti (E202) dan method record yang dipakai sebagai
-  nilai (E217) dengan nama. Backend Wasm menolak
-  builtin inline yang diambil sebagai nilai dan result
-  di kiri `??`, dan stub https_request-nya menjalankan
-  validasi skema/host native sebelum error stub. Driver
-  gwc menyamai gw pada path kosong dan bukan-direktori
-  (E_IO), snippet eval BOM, penolakan emit-c/wasm di
-  stderr, dan penjaga output build. Benchmark yang
-  diukur ulang pada 2.0.4 menunjukkan keluaran gwc DNF
-  lewat 20 detik pada append, concat, dan regex --
-  copy-on-append/concat kuadratik pada kode hasil
-  emit -- dan rilis ini menutupnya: append/concat
-  growable dengan alias terjaga, string builder owned,
-  dan cache pola regex membawa append 500k ke 18,0 ms,
-  concat 100k ke 11,5 ms, fib(32) ke 9,1 ms, dan regex
-  find-all dari 7,55 detik ke 214,5 ms (terukur di
-  lane; tabel benchmark adalah jalan 2.0.4 sebelum
-  perbaikan). Paritas checker 520 kasus, parser 171
-  berkas, korpus emit 166 positif dan 44 negatif, Wasm
-  18 positif dan 62 superset. Seed diperbarui sekali di
-  rilis ini.

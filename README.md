@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-2.0.9-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.1.0-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -134,7 +134,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 2.0.9
+./gw --version  # Gwejh Code 2.1.0
 ```
 
 ## Quick start
@@ -311,7 +311,7 @@ externs, raw `ptr_*` memory) is full trust.
 
 ## Status and limitations
 
-Version 2.0.9 is an early release aimed at small CLI programs, with
+Version 2.1.0 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -428,6 +428,26 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **2.1.0** — performance margin and Windows stage 3:
+  the GC auto-collection floor drops from 32 MiB to
+  4 MiB of garbage, map keys and values are packed
+  (map RSS 18.1 to 8.9 MiB across both steps, below
+  the Rust comparison at 9.9 MiB, with map time about
+  25% better), strings grow x8 and arrays x16, and
+  append 500k and interleaved concat now beat the
+  Rust comparison in lane-measured medians, with no
+  fib/startup/regex regression reported. Windows
+  x86-64 gains the Win64 coroutine context switch
+  (callee-saved registers, xmm6-xmm15, TEB stack
+  bounds), a backend cc route through MinGW-w64 gcc
+  or clang (MSVC cl unsupported) producing a normal
+  .exe, and an sqlite3.dll shim load; this is proven
+  against stub Win32 headers and a native harness
+  only -- still no MinGW, Wine, or real .exe proof,
+  Windows aarch64 keeps thread-per-future, and the
+  self-hosted emitter/seed remain the largest
+  Windows gap. Seed refreshed once in this release.
 
 - **2.0.9** — Win32 runtime stage 2, match
   exhaustiveness, and a full benchmark re-measure:
@@ -580,33 +600,3 @@ stated plainly so you can decide whether the language fits your program.
   positive and 64 superset. Seed refreshed once in
   this release.
 
-- **2.0.5** — checker unknown holes, spawn-captured
-  calls, Wasm value refusals, driver CLI parity, and
-  honest benchmarks: the .gw checker now rejects unknown
-  type arguments in generic instantiations, parses
-  nested fn types at the top-level arrow (FFI nested
-  callbacks refused), and checks inferred generic call
-  arguments against the pattern type with leaf-level
-  mismatch reports, matching Rust `gw check`. The C
-  emitter captures a called closure variable through
-  spawn, rejects core-builtin fn names (E202) and
-  record methods used as values (E217) by name. The
-  Wasm backend refuses inlined builtins taken as values
-  and a result on the left of `??`, and its
-  https_request stub runs the native scheme/host
-  validation before the stub error. The gwc driver
-  matches gw on empty and not-a-directory paths (E_IO),
-  eval BOM snippets, emit-c/wasm refusals on stderr,
-  and the build output guard. Benchmarks re-measured on
-  2.0.4 showed gwc output DNF past 20 seconds on
-  append, concatenation, and regex -- quadratic
-  copy-on-append/concatenate in the emitted code -- and
-  this release closes it: growable append/concat with
-  alias preservation, an owned string builder, and a
-  regex pattern cache bring append 500k to 18.0 ms,
-  concat 100k to 11.5 ms, fib(32) to 9.1 ms, and regex
-  find-all from 7.55 s to 214.5 ms (lane-measured;
-  benchmark tables are the pre-fix 2.0.4 run). Checker
-  parity is 520 cases, parser 171 files, emit corpus
-  166 positive and 44 negative, Wasm 18 positive and 62
-  superset. Seed refreshed once in this release.
