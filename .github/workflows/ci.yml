@@ -392,9 +392,12 @@ jobs:
           sed 's/gw_gc_next_collect = (size_t)32 \* 1024 \* 1024/gw_gc_next_collect = (size_t)32 * 1024 * 1024 * 1024/' /tmp/gwc-seed.c > /tmp/seed-nogc.c
           cc -O1 -w -DGW_COMPILER_ENTRY=1 -o /tmp/gwc-nogc /tmp/seed-nogc.c -pthread -lm
           /tmp/gwc-nogc check-internal selfhost/gwc.gw > /tmp/nogc.out 2>&1; echo "::error title=seed-macos probe::nogc internal exit $? $(head -c 120 /tmp/nogc.out)"
-          sed 's/GW_GC_SCAN(gw_sec, gw_sec + gw_sz);/\/\*no-data-scan*\//' /tmp/gwc-seed.c > /tmp/seed-nodata.c
-          cc -O1 -w -DGW_COMPILER_ENTRY=1 -o /tmp/gwc-nodata /tmp/seed-nodata.c -pthread -lm
+          python3 -c "import pathlib; p=pathlib.Path('/tmp/gwc-seed.c'); t=p.read_text(); t=t.replace('if (gw_sec && gw_sz) GW_GC_SCAN(gw_sec, gw_sec + gw_sz);','if (0) GW_GC_SCAN(gw_sec, gw_sec + gw_sz);'); pathlib.Path('/tmp/seed-nodata.c').write_text(t)"
+          cc -O1 -w -DGW_COMPILER_ENTRY=1 -o /tmp/gwc-nodata /tmp/seed-nodata.c -pthread -lm; echo "::error title=seed-macos probe::nodata cc exit $?"
           /tmp/gwc-nodata check-internal selfhost/gwc.gw > /tmp/nodata.out 2>&1; echo "::error title=seed-macos probe::nodata internal exit $? $(head -c 120 /tmp/nodata.out)"
+          python3 -c "import pathlib; p=pathlib.Path('/tmp/gwc-seed.c'); t=p.read_text(); t=t.replace('GW_GC_SCAN(lo_ & ~(uintptr_t)7, hi_);','/*no-stack-scan*/'); pathlib.Path('/tmp/seed-nostack.c').write_text(t)"
+          cc -O1 -w -DGW_COMPILER_ENTRY=1 -o /tmp/gwc-nostack /tmp/seed-nostack.c -pthread -lm; echo "::error title=seed-macos probe::nostack cc exit $?"
+          /tmp/gwc-nostack check-internal selfhost/gwc.gw > /tmp/nostack.out 2>&1; echo "::error title=seed-macos probe::nostack internal exit $? $(head -c 120 /tmp/nostack.out)"
           ulimit -s; ulimit -s 262144 2>/dev/null; ulimit -s
           python3 -c "import subprocess,sys; r=subprocess.run(['/tmp/gwc-seed','check-internal','selfhost/gwc.gw'],capture_output=True,text=True,timeout=600); print('::error title=seed-macos probe::gwc internal bigstack exit',r.returncode,repr(r.stdout[:200]),repr(r.stderr[:200]))"
       # seed-build.sh itself gates on the fixed point (the
