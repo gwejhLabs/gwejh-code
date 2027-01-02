@@ -448,29 +448,112 @@ jobs:
         run: |
           echo "::error title=seed-macos failed::the seed-macos job failed on macos-15; see the failed step above and the seed-macos-log artifact (seed build log)"
 
-  # Seed on Windows, honestly scoped: a full seed build is
-  # NOT claimed. The emitted runtime body is still POSIX
-  # (fork, poll, BSD sockets, dlopen), so neither MSVC nor
-  # MinGW can build the whole seed yet; that port is the
-  # remaining work. What this job proves is the part that
-  # used to be Linux-only inside the GC: the _WIN32 root
-  # scan (GetCurrentThreadStackLimits + writable PE
-  # sections), extracted verbatim from the checked-in seed
-  # and compiled, linked, and run with the runner's MinGW
-  # gcc and real windows.h/winpthreads. Added before any
-  # Windows runner had verified it.
+  # Seed on Windows, native leg (stage 5 in
+  # selfhost/WINDOWS.md): the same Rust-free fixed-point
+  # proof as the Linux/macOS seed jobs, through the
+  # runner's MinGW-w64 gcc under Git Bash. Stages 1-4
+  # ported the emitted runtime (shims, sockets, run_cmd
+  # subprocesses, LoadLibrary) and the seed C already
+  # cross-links into a gwc.exe that re-emits the seed
+  # byte-identically under Wine (windows-exe-cross); what
+  # only this job can prove is seed-build.sh itself on a
+  # real Windows runner: gcc builds the seed C, the
+  # seed-built gwc.exe re-emits it byte-identically twice
+  # (fixed point), builds itself, and checks/builds/runs
+  # the fixture through that same gcc. Plain gwc.exe only:
+  # there is no Windows payload (the TinyCC/musl payload
+  # is Linux x86-64; selfhost/WINDOWS.md records why a
+  # TinyCC Windows payload is not a drop-in), so
+  # --no-payload is explicit and build/run at use time
+  # need a system cc beside the user, MinGW gcc by
+  # default. Added before any Windows runner had verified
+  # it: runner-pending until this job's first green run,
+  # and the release workflow's windows-x86_64-selfhost
+  # archive is gated the same way -- packaging follows
+  # this proof on the release runner and the release job
+  # needs every leg, so a red leg publishes nothing.
   seed-windows:
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Toolchain evidence
+      - name: Toolchain evidence (MinGW gcc, no Rust)
         shell: bash
         run: |
+          set -eu
           uname -a
-          gcc --version
+          command -v gcc
+          gcc --version | head -1
+          command -v sh
+          command -v sha256sum
+          command -v gzip
+      # seed-build.sh gates on the fixed point itself and
+      # shims gw/cargo/rustc to fail loudly, so a green
+      # step is the no-Rust proof, not just a compile.
+      # Same visibility rule as the other seed jobs: tee
+      # the log, ::error with the tail on failure, upload
+      # the log below.
+      - name: Build gwc.exe from the C seed (gcc only, no Rust)
+        shell: bash
+        env:
+          CC: gcc
+        run: |
+          set +e
+          sh selfhost/seed-build.sh ./gwc.exe --no-payload 2>&1 \
+            | tee seed-windows.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=seed-windows build failed::sh selfhost/seed-build.sh ./gwc.exe --no-payload exited $status on windows-latest; last 100 log lines follow and seed-windows.log is uploaded as an artifact"
+            tail -n 100 seed-windows.log || true
+            exit "$status"
+          fi
+          echo "::notice title=seed-windows::seed-build.sh passed on windows-latest; fixture and example steps follow"
+      # The exact binary the fixed-point proof produced,
+      # used the way a Windows user would: check, run, and
+      # build the fixture plus the stock example program,
+      # all through the runner's gcc (CC names it; gwc's
+      # Windows default is gcc too). Exact stdout both
+      # times; a linked-but-not-run .exe is a failure.
+      - name: Fixture and example through the seed-built gwc.exe
+        shell: bash
+        env:
+          CC: gcc
+        run: |
+          set -eu
+          ./gwc.exe check selfhost/fixture.gw
+          test "$(GW_NO_CACHE=1 ./gwc.exe run selfhost/fixture.gw)" = "12503"
+          GW_NO_CACHE=1 ./gwc.exe build selfhost/fixture.gw -o fixture-bin.exe
+          test "$(./fixture-bin.exe)" = "12503"
+          ./gwc.exe check examples/stock.gw
+          want=$(printf 'Sold: 20\nRemaining stock: 6\nReorder: 14')
+          test "$(GW_NO_CACHE=1 ./gwc.exe run examples/stock.gw)" = "$want"
+          GW_NO_CACHE=1 ./gwc.exe build examples/stock.gw -o stock.exe
+          test "$(./stock.exe)" = "$want"
+          rm -f fixture-bin.exe stock.exe
+      # PE import evidence: winpthreads must be static (no
+      # libwinpthread DLL beside gwc.exe for a user to
+      # miss); the Winsock/advapi32 imports the runtime
+      # needs are printed, kernel32 asserted.
+      - name: PE imports of the seed-built gwc.exe
+        shell: bash
+        run: |
+          set -eu
+          python - <<'PYEOF'
+          import sys
+          data = open("gwc.exe", "rb").read().lower()
+          for dll in (b"kernel32.dll", b"ws2_32.dll",
+                      b"advapi32.dll", b"msvcrt.dll"):
+              print(dll.decode(), "imported" if dll in data
+                    else "not imported")
+          if b"kernel32.dll" not in data:
+              sys.exit("gwc.exe does not import kernel32.dll")
+          if b"libwinpthread-1.dll" in data:
+              sys.exit("libwinpthread-1.dll imported; "
+                       "winpthreads must link statically")
+          print("pe imports ok: no libwinpthread DLL needed")
+          PYEOF
       - name: Probe the Windows GC root scan from the seed
         shell: bash
         env:
@@ -482,16 +565,43 @@ jobs:
       # The POSIX surface in the seed C, counted from the
       # seed itself (guarded branches and the emitter's
       # template strings included; see selfhost/WINDOWS.md
-      # for what each group does on Windows now). This is
-      # an inventory, not a build claim: the build/run proof
-      # is check-windows-emit.sh in the windows-exe jobs.
-      - name: Inventory POSIX blockers in the seed C
-        if: ${{ !cancelled() }}
+      # for what each group does on Windows now). An
+      # inventory that must stay accounted for, not a
+      # blocker count: the build proof is the steps above.
+      - name: Inventory POSIX surface in the seed C
+        shell: bash
+        run: sh selfhost/check-seed-windows-inventory.sh
+      # Packaged only after every proof above passed in
+      # this job, so the artifact existing is itself
+      # runner evidence. Zip, the Windows-native archive;
+      # plain gw.exe, seed and sums included for audit.
+      - name: Package seed-built gw.exe artifact (plain, no payload)
         shell: bash
         run: |
-          set -o pipefail
-          sh selfhost/check-seed-windows-inventory.sh 2>&1 \
-            | tee -a seed-windows.log
+          set -eu
+          pkg="windows-x86_64-selfhost"
+          mkdir -p "dist-ci/$pkg"
+          cp ./gwc.exe "dist-ci/$pkg/gw.exe"
+          cp selfhost/seed/gwc-seed.c.gz \
+             selfhost/seed/gwc-seed.c.gz.sha256 \
+             selfhost/seed/gwc-seed.c.sha256 "dist-ci/$pkg/"
+          cp selfhost/seed/README.md "dist-ci/$pkg/SEED.md"
+          cp README.md LICENSE "dist-ci/$pkg/"
+          python -c "import shutil; shutil.make_archive('dist-ci/$pkg', 'zip', 'dist-ci', '$pkg')"
+          rm -rf "dist-ci/$pkg"
+          python - <<'PYEOF'
+          import glob, hashlib, os
+          for path in sorted(glob.glob("dist-ci/*.zip")):
+              digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
+              with open(path + ".sha256", "w") as fh:
+                  fh.write(f"{digest}  {os.path.basename(path)}\n")
+          PYEOF
+          ls -l dist-ci
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x86_64-selfhost
+          path: dist-ci/*
+          if-no-files-found: error
       - name: Upload seed-windows log on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -504,7 +614,7 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          echo "::error title=seed-windows failed::the seed-windows probe job failed; see the failed step above"
+          echo "::error title=seed-windows failed::the seed-windows job failed on windows-latest; see the failed step above and the seed-windows-log artifact (seed build log)"
 
   # Portable hosts: Linux arm64 and macOS compile and run
   # programs through the system cc (no embedded TinyCC/musl
@@ -566,9 +676,11 @@ jobs:
   # linked-but-not-run .exe a failure. This leg exists
   # because no .exe had ever been linked or run anywhere:
   # check-platform.sh stub-compiles the _WIN32 branch when
-  # MinGW is absent, and seed-windows only probes the GC
-  # root scan. Added before any runner had verified it; the
-  # first green run is the proof, not this file.
+  # MinGW is absent. The seed-windows job proves the
+  # native seed build; this leg proves the emitted C and
+  # the seed under Wine from Linux. Added before any
+  # runner had verified it; the first green run is the
+  # proof, not this file.
   windows-exe-cross:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

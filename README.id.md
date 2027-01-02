@@ -96,22 +96,26 @@ dibangun sekali dengan `cc`, atau diekstrak dari `gwc` rilis
 -- `seed-build.sh --no-cc` mem-bootstrap tanpa `cc` sistem
 sama sekali: TinyCC payload meng-compile seed dan `gwc`
 membangun ulang dirinya lewat payload itu (`make
-seed-no-cc-check` membuktikannya di `PATH` tanpa
-`cc`/`gzip`/`tar`). Jalur
-itu terbukti di Linux x86-64; job seed Linux arm64 dan macOS di
-CI menjalankan bukti yang sama dan mengunggah `gwc` polosnya
-sebagai artefak CI hanya sesudah buktinya lolos, tetapi belum
-terverifikasi di runner (lihat `selfhost/seed/README.md`).
+`seed-no-cc-check` membuktikannya di `PATH` tanpa
+`cc`/`gzip`/`tar`). Jalur itu terbukti di Linux x86-64, dan
+arsip self-host Linux arm64 plus berkas Android arm64 di rilis
+terbaru adalah build seed yang sama untuk platform itu. CI juga
+menjalankan job seed macOS dan Windows dengan bukti yang sama
+(Windows lewat `gcc` MinGW-w64 di runner, menghasilkan
+`gw.exe` polos); bukti Windows masih runner-pending sampai
+hijau pertamanya, dan arsip self-host macOS belum diterbitkan
+(lihat `selfhost/seed/README.md` dan `selfhost/WINDOWS.md`).
 `gw` self-host bukan pengganti langsung `gw` Rust
 (checker/emitter subset; nama perintah `emit`/`emit-wasm`), dan
-halaman rilis menerbitkannya, bernama `gw` di dalam arsip,
-sebagai arsip `linux-x86_64-selfhost` dan
-`linux-arm64-selfhost` plus berkas Android arm64 polos di
-samping arsip `gw` Rust -- masing-masing tergantung job
-runner-nya lolos, dan yang arm64 membawa `gw` self-host
-polos yang `build`/`run`-nya memakai `cc` sistem. Satu
-berkas `gw` self-host Linux x86-64 itu membawa payload TinyCC/musl
-tertanam di dalamnya
+halaman rilis menerbitkannya, bernama `gw`/`gw.exe` di dalam
+arsip, sebagai arsip `linux-x86_64-selfhost`,
+`linux-arm64-selfhost`, dan `windows-x86_64-selfhost` di
+samping arsip `gw` Rust plus berkas Android arm64 polos --
+masing-masing tergantung job runner-nya lolos, dan yang
+arm64/Windows membawa `gw` self-host polos yang `build`/`run`-nya
+memakai `cc` sistem (`gcc` MinGW-w64 atau `clang` di Windows;
+tidak ada payload Windows). Satu berkas `gw` self-host Linux
+x86-64 itu membawa payload TinyCC/musl tertanam di dalamnya
 (build seed menanamnya secara default di Linux x86-64 --
 `make seed`; `--payload` memaksa penanaman dan
 `--no-payload` memaksa gwc polos, yang juga hasil build

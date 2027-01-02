@@ -49,10 +49,12 @@ flags and a `.exe` default output; the Linux payload is
 skipped there): with a Windows cc in the Wine PATH the
 script builds and runs a program, and without one it
 asserts the named gcc/127 spawn failure instead of
-claiming the build. The remaining stage is the native
-seed release proof below; the Rust `gw` path remains the
-full Windows path meanwhile
-(`tools/check-windows-exe.sh`).
+claiming the build. Stage 5, the native seed release
+proof, is wired up below and runner-pending: until its
+first green run on a real Windows runner, the Rust `gw`
+path remains the proven full Windows path
+(`tools/check-windows-exe.sh`) and no Windows seed
+archive is claimed.
 
 Linking an emitted program on Windows needs
 `-pthread -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
@@ -87,7 +89,7 @@ as `poll(` and `closesocket(` as `socket(`.
 | Dynamic loading | dlopen 6, dlsym 3 | dlopen 2, dlsym 2 | One shim spelling (`gw_dl_open`/`gw_dl_sym`: dlopen/dlsym on POSIX, LoadLibraryA/GetProcAddress on Windows) for the sqlite FFI shim and the https libssl loader, each with its platform name list; a missing library gives the same named error on both. The two counted sites are the shim's POSIX branch, as template literal plus emitted runtime. |
 | Threads | pthread_create 4 | pthread_create 10 | winpthreads, linked statically; spawn is thread-per-future because coroutines are compiled out on Windows, and the Windows run_cmd drain/feed are three more threads (counted as template literal plus emitted runtime). The drain buffers use the real C allocator, so a reader thread never latches the GC foreign-thread flag. |
 | Headers | unistd/poll/dlfcn/sys-wait/sys-socket/arpa-inet/netdb, 2 each | same | All but unistd are behind `#ifndef _WIN32`; winsock2.h/ws2tcpip.h/windows.h are included first on Windows. MinGW provides unistd.h. |
-| **Total** | **89** | **87** | No counted site blocks a MinGW compile or link of the emitted runtime or the seed; the blocker left is functional (stage 4). The stage-3 threads raised the count from the stages 1-2 reading of 81. |
+| **Total** | **89** | **82** | No counted site blocks a MinGW compile or link of the emitted runtime or the seed, and no feature is guarded out on Windows any more; what remains is the stage-5 native release proof, wired up and runner-pending. The stage-3 threads raised the count from the stages 1-2 reading of 81 to 87; stage 4's one dl shim brought it to 82. |
 
 Also ported, from the previously uncounted list:
 `/dev/urandom` reads are now `gw_random_bytes`
@@ -120,23 +122,98 @@ splitting, and epoll as a Linux-only reactor branch
 (the reactor falls back to the shim poll elsewhere,
 WSAPoll on Windows).
 
-## Remaining stages, in order
+## Stage 5: native seed release proof (runner-pending)
 
-5. **Seed release proof**: the seed C already
-   cross-links and its `gwc.exe` already re-emits the
-   seed byte-identically and checks programs through its
-   checker subprocess under Wine
-   (`GW_WINDOWS_EMIT_SEED=1` in CI); build/run there
-   still need a Windows cc, which the cross Wine PATH
-   does not provide. What remains is the native leg: a
-   `seed-windows` CI job that builds the seed with the
-   runner's MinGW gcc, runs the fixture, checks the
-   fixed point and a build/run on a real Windows runner,
-   plus the payload question (the embedded TinyCC/musl
-   payload is Linux x86-64 only, so a Windows `gwc`
-   needs a system cc beside it until that is answered).
-   Only then is a Windows `gwc-seed` release archive
-   honest.
+The native leg is wired up; its first green run is the
+proof, not this file. `seed-build.sh` no longer refuses
+native Windows: under Git Bash/MSYS2 it builds the plain
+`gwc.exe` with a system cc (MinGW-w64 `gcc` by default,
+`clang` through `CC`, MSVC `cl` refused by name), links
+the seed with the same flags `gwc` passes for an emitted
+program (`-std=c99`, winpthreads static, `-lws2_32
+-ladvapi32`), and runs the same gates as on Linux: the
+seed-built `gwc.exe` checks `selfhost/gwc.gw` and
+re-emits the seed byte-identically, builds itself, the
+new `gwc.exe` re-emits byte-identically again, and the
+fixture checks, builds, and runs printing 12503, with
+failing `gw`/`cargo`/`rustc` shims first on `PATH` so no
+Rust can slip in. Paths handed to `gwc.exe` (its `-o`
+output, `GW_CACHE_DIR`) are spelled with `cygpath -w`,
+because a Git Bash `/tmp` path inside an environment
+variable is not a path a native `.exe` can open.
+
+The `seed-windows` CI job runs exactly that on
+`windows-latest` with the runner's MinGW gcc
+(`CC=gcc sh selfhost/seed-build.sh ./gwc.exe
+--no-payload`), then uses the produced `gwc.exe` the way
+a user would: check/run/build the fixture and
+`examples/stock.gw` through that gcc with exact stdout,
+assert the PE imports carry no `libwinpthread-1.dll`,
+probe the GC root scan, and recount this inventory. The
+plain `gwc.exe` is packaged as a CI artifact
+(`gwc-seed-windows-x86_64.zip`, seed and SHA-256 sums
+included) only after those steps pass in the same job.
+
+The release workflow carries the matching
+`windows-x86_64-gwc-seed` leg under the same gate as the
+arm64/macOS seed legs, fail-closed: packaging follows
+the fixed-point proof and fixture smoke on that
+release's Windows runner, and the release job needs
+every leg, so a red Windows leg blocks the release
+instead of publishing an unverified archive. An archive
+in a release is therefore the runner evidence; until
+the first green `seed-windows` run (and, for the
+archive, the first release whose Windows leg passed),
+Windows seed stays runner-pending and is not claimed.
+
+## Payload on Windows: system cc, for now
+
+There is no Windows payload, and `seed-build.sh` says so
+by name: `--payload`, `--no-cc`, and `--from-gwc` refuse
+on Windows, the default build there is the plain
+`gwc.exe`, and its `build`/`run` use a system cc at use
+time (MinGW-w64 `gcc` or `clang`). Do not read the Linux
+payload story across: the embedded/companion
+TinyCC/musl payload is Linux x86-64 only.
+
+The options were weighed, not assumed:
+
+- **System cc (chosen).** The runner and a typical
+  MinGW-w64 install already provide `gcc`; `gwc` spawns
+  it with the link flags above and produces a normal
+  dynamic `.exe` needing no extra DLL. The cost is real:
+  a Windows user must install MinGW-w64 or clang before
+  `gwc build`/`run` work, where the Linux x86-64 `gwc`
+  needs nothing beside itself.
+- **TinyCC Windows payload (not a drop-in).** TinyCC
+  itself targets Windows PE, but the emitted C includes
+  `windows.h`, `winsock2.h`, `pthread.h`, `unistd.h`,
+  and `dirent.h` and links winpthreads statically plus
+  `ws2_32`/`advapi32`. TinyCC's bundled Win32 headers
+  and import definitions cover only part of that
+  surface and none of winpthreads, so a payload would
+  have to ship MinGW headers, crt objects, import
+  libraries, and a static winpthreads beside `tcc.exe`
+  -- most of a MinGW sysroot, with its licensing and
+  size, driven by a compiler whose PE linker does not
+  take the `-Wl,-Bstatic` spelling the link relies on.
+  The vendored TinyCC is also an old snapshot
+  (0.9.27, see `vendor/README.md`). This becomes
+  plausible only after the emitted runtime drops
+  pthread on Windows (Win32 threads/locks instead) or a
+  maintained TinyCC fork proves the full emitted
+  surface; neither has happened, so no TinyCC Windows
+  payload is claimed or shipped.
+- **Bundled MinGW gcc subset (rejected for now).**
+  Shipping the compiler that already works means
+  redistributing GCC binaries and their sources under
+  the GPL, at a size that dwarfs `gwc.exe`, to save the
+  user one install. Not worth it while the system-cc
+  route is the documented one.
+
+So the honest Windows shape matches Linux arm64 and
+macOS: plain seed-built compiler, system cc for
+`build`/`run`, payload only on Linux x86-64.
 
 Each stage lands in the `selfhost/emit/*.gw` templates,
 then the seed is refreshed (`selfhost/update-seed.sh`)

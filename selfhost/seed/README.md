@@ -208,39 +208,44 @@ this document should not pretend otherwise:
   run by `selfhost/check-seed-xplat.sh`, which extracts
   the GC block verbatim from this seed (simulated with
   stub APIs on a non-matching host, native on a matching
-  one). What is not proven: any real macOS, Windows, or
-  Linux arm64 runner. CI carries `seed` (Linux x86-64 and
-  arm64; payload and no-cc steps x86-64 only, since the
-  payload is), `seed-macos` (the full seed build through
-  the system cc, fixed point and fixture included, then
-  the fixture again through the built `gwc`), and
-  `seed-windows` (the GC probe through MinGW gcc, plus
-  `selfhost/check-seed-windows-inventory.sh` counting the
-  POSIX sites -- fork, poll, BSD sockets, dlopen -- that
-  still block a full Windows seed build; that port, not
-  the GC roots, is the remaining work, and
-  `seed-build.sh` refuses native Windows early naming it
-  instead of failing inside the generated C). The
-  workflow can be dispatched manually
-  (`workflow_dispatch`) so those jobs can be verified on
-  real runners on demand; until a run is green, none of
-  them is claimed. Each seed job uploads its plain `gwc`
-  (tarball plus SHA-256, seed and sums included) as a CI
-  artifact only after its proof passes in that job. The
-  release workflow's seed matrix publishes
-  `linux-x86_64-gwc-seed` (embedded payload),
-  `linux-arm64-gwc-seed`, and `macos-arm64-gwc-seed`
-  (plain `gwc`, system `cc` at build/run time) under the
-  same gate: packaging follows the fixed-point proof and
-  fixture smoke on that platform's runner, and the
-  release job needs every leg, so a failing arm64/macOS
-  leg blocks the release instead of publishing an
-  unverified archive -- an archive's presence is the
-  runner evidence, and until the first such release the
-  arm64/macOS seed legs stay runner-pending, not
-  claimed. There is no Windows seed archive; Windows
-  `gw` still comes from the Rust build, which remains
-  the stage-0 bootstrap.
+  one). Stages 1-4 of the Windows port
+  (`selfhost/WINDOWS.md`) also made the emitted runtime
+  itself build and run on Windows, proven cross-linked
+  under Wine including this seed re-emitting itself
+  byte-identically as `gwc.exe`. What is not proven: any
+  real macOS, Windows, or Linux arm64 runner. CI carries
+  `seed` (Linux x86-64 and arm64; payload and no-cc steps
+  x86-64 only, since the payload is), `seed-macos` (the
+  full seed build through the system cc, fixed point and
+  fixture included, then the fixture again through the
+  built `gwc`), and `seed-windows` (the same full seed
+  build natively under Git Bash through the runner's
+  MinGW-w64 gcc, producing the plain `gwc.exe`, then the
+  fixture and the stock example through that gcc, the PE
+  import check, the GC probe, and the POSIX-surface
+  inventory). On Windows `seed-build.sh` builds plain
+  only: `--payload`/`--no-cc` refuse by name, because
+  there is no Windows payload and `gwc.exe` build/run use
+  a system cc (see `selfhost/WINDOWS.md` for the payload
+  options weighed). The workflow can be dispatched
+  manually (`workflow_dispatch`) so those jobs can be
+  verified on real runners on demand; until a run is
+  green, none of them is claimed. Each seed job uploads
+  its plain `gwc`/`gwc.exe` (archive plus SHA-256, seed
+  and sums included) as a CI artifact only after its
+  proof passes in that job. The release workflow's seed
+  matrix publishes `linux-x86_64-gwc-seed` (embedded
+  payload), `linux-arm64-gwc-seed`, `macos-arm64-gwc-seed`,
+  and `windows-x86_64-gwc-seed` (plain `gwc`/`gwc.exe`,
+  system `cc` at build/run time) under the same gate:
+  packaging follows the fixed-point proof and fixture
+  smoke on that platform's runner, and the release job
+  needs every leg, so a failing arm64/macOS/Windows leg
+  blocks the release instead of publishing an unverified
+  archive -- an archive's presence is the runner
+  evidence, and until the first such release those seed
+  legs stay runner-pending, not claimed. The Rust build
+  remains the stage-0 bootstrap.
 - `gwc` is not a drop-in `gw`: checker, emitter, and Wasm
   stages are the selfhost subsets, and the command surface
   differs (`emit`/`emit-wasm`, `check` prints `ok`, no

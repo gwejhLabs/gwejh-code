@@ -4,8 +4,8 @@ name: Release
 # archive per platform. The tag must match Cargo.toml's version.
 # Two build paths publish side by side: the Rust `gw` matrix
 # below (embedded TinyCC/musl on Linux x86-64, Linux arm64
-# and macOS via system cc; no Windows archive
-# until its native CI leg is green), and the
+# and macOS via system cc; the Windows self-host archive
+# is gated on its native seed proof), and the
 # seed-built `gwc` matrix, which uses
 # no Rust at all -- cc builds the checked-in C seed in
 # selfhost/seed/, and the result must re-emit that seed
@@ -144,18 +144,21 @@ jobs:
   # seed-build.sh enforces that itself with failing shims and
   # proves the fixed point (seed-built gwc re-emits the seed C
   # byte-identically, then builds itself) plus a fixture
-  # check/build/run before this job packages anything. Two
+  # check/build/run before this job packages anything. Three
   # legs: Linux x86-64 carries the embedded TinyCC/musl
-  # payload; Linux arm64 and macOS arm64 are the plain gwc
-  # (build/run through a system cc -- the payload is Linux
-  # x86-64 only). The arm64/macOS legs were added before any
-  # such runner had verified them, so they are
-  # runner-pending: packaging happens only after the proof
-  # and smoke pass on that runner, and the release job needs
-  # every leg, so a failing leg blocks the release instead
-  # of publishing an unverified archive. No Windows seed
-  # archive: the runtime body is still POSIX (ci.yml
-  # seed-windows inventories the blockers).
+  # payload; Linux arm64, macOS arm64, and Windows x86-64
+  # are the plain gwc/gwc.exe (build/run through a system
+  # cc -- the payload is Linux x86-64 only, and there is no
+  # Windows payload; see selfhost/WINDOWS.md). The
+  # arm64/macOS/Windows legs were added before any such
+  # runner had verified them, so they are runner-pending:
+  # packaging happens only after the proof and smoke pass
+  # on that runner, and the release job needs every leg, so
+  # a failing leg blocks the release instead of publishing
+  # an unverified archive. That gate is the whole claim for
+  # the Windows archive: it exists in a release only
+  # because the seed-windows proof passed on that release's
+  # Windows runner, fail-closed, never ahead of the proof.
   gwc-seed:
     strategy:
       fail-fast: false
@@ -165,13 +168,34 @@ jobs:
             os: ubuntu-24.04
             seed_args: --payload
             payload: "yes"
+            bin: gwc
+            pkg_bin: gw
+            fixture_bin: fixture-bin
+            archive: tar.gz
+            cc: cc
+            python: python3
           - name: linux-arm64-selfhost
             os: ubuntu-24.04-arm
             seed_args: --no-payload
             payload: "no"
-          # No macOS gwc-seed leg: seed-macos CI fails
-          # (run 53248914904); macOS ships the Rust gw only,
-          # whose portable leg is green.
+            bin: gwc
+            pkg_bin: gw
+            fixture_bin: fixture-bin
+            archive: tar.gz
+            cc: cc
+            python: python3
+          # No macOS self-host leg yet: seed-macos CI is
+          # not green; macOS ships the Rust gw only.
+          - name: windows-x86_64-selfhost
+            os: windows-2025
+            seed_args: --no-payload
+            payload: "no"
+            bin: gwc.exe
+            pkg_bin: gw.exe
+            fixture_bin: fixture-bin.exe
+            archive: zip
+            cc: gcc
+            python: python
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     permissions:
@@ -185,7 +209,7 @@ jobs:
       - name: Resolve release name (tag must match Cargo.toml)
         shell: bash
         run: |
-          version="$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['package']['version'])")"
+          version="$(${{ matrix.python }} -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['package']['version'])")"
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             if [ "v$version" != "$GITHUB_REF_NAME" ]; then
               echo "tag $GITHUB_REF_NAME != Cargo.toml version v$version" >&2
@@ -203,15 +227,17 @@ jobs:
       # so a failing seed leg is visible without raw logs.
       - name: Build gwc from the C seed (cc only, no Rust)
         shell: bash
+        env:
+          CC: ${{ matrix.cc }}
         run: |
           set -eu
           mkdir -p build-seed
           set +e
-          sh selfhost/seed-build.sh build-seed/gwc ${{ matrix.seed_args }} 2>&1 \
+          sh selfhost/seed-build.sh build-seed/${{ matrix.bin }} ${{ matrix.seed_args }} 2>&1 \
             | tee "seed-${{ matrix.name }}.log"
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
-            echo "::error title=gwc-seed ${{ matrix.name }} build failed::sh selfhost/seed-build.sh build-seed/gwc ${{ matrix.seed_args }} exited $status on ${{ matrix.os }}; last 100 log lines follow and seed-${{ matrix.name }}.log is uploaded as an artifact"
+            echo "::error title=gwc-seed ${{ matrix.name }} build failed::sh selfhost/seed-build.sh build-seed/${{ matrix.bin }} ${{ matrix.seed_args }} exited $status on ${{ matrix.os }}; last 100 log lines follow and seed-${{ matrix.name }}.log is uploaded as an artifact"
             tail -n 100 "seed-${{ matrix.name }}.log" || true
             { echo "### gwc-seed ${{ matrix.name }} build failure (log tail)"; echo '```'; tail -n 100 "seed-${{ matrix.name }}.log" || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             exit "$status"
@@ -236,34 +262,42 @@ jobs:
           env -u CC -u GW_MUSL_CC PATH="$PWD/cc-shim:$PATH" GW_NO_CACHE=1 GW_GWC_PAYLOAD_CACHE="$PWD/build-seed/payload-cache" ./build-seed/gwc build --static selfhost/fixture.gw -o build-seed/fixture-bin
           test "$(./build-seed/fixture-bin)" = "12503"
           rm -rf cc-shim build-seed/fixture-bin build-seed/payload-cache
-      # Plain legs (Linux arm64, macOS): no payload, so
-      # build/run go through the runner's system cc, the way
-      # a user of that archive would run them.
+      # Plain legs (Linux arm64, macOS, Windows): no
+      # payload, so build/run go through the runner's
+      # system cc (MinGW gcc on Windows), the way a user of
+      # that archive would run them.
       - name: Smoke (seed-built gwc, plain, system cc)
         if: matrix.payload == 'no'
+        shell: bash
+        env:
+          CC: ${{ matrix.cc }}
         run: |
           set -eu
-          ./build-seed/gwc --help
-          ./build-seed/gwc check selfhost/fixture.gw
-          test "$(GW_NO_CACHE=1 ./build-seed/gwc run selfhost/fixture.gw)" = "12503"
-          GW_NO_CACHE=1 ./build-seed/gwc build selfhost/fixture.gw -o build-seed/fixture-bin
-          test "$(./build-seed/fixture-bin)" = "12503"
-          rm -f build-seed/fixture-bin
+          ./build-seed/${{ matrix.bin }} --help
+          ./build-seed/${{ matrix.bin }} check selfhost/fixture.gw
+          test "$(GW_NO_CACHE=1 ./build-seed/${{ matrix.bin }} run selfhost/fixture.gw)" = "12503"
+          GW_NO_CACHE=1 ./build-seed/${{ matrix.bin }} build selfhost/fixture.gw -o build-seed/${{ matrix.fixture_bin }}
+          test "$(./build-seed/${{ matrix.fixture_bin }})" = "12503"
+          rm -f build-seed/${{ matrix.fixture_bin }}
       - name: Package
         shell: bash
         run: |
           set -eu
           pkg="gwejh-code-${RELEASE_NAME#v}-${{ matrix.name }}"
           mkdir -p "dist/$pkg"
-          cp build-seed/gwc "dist/$pkg/gw"
+          cp build-seed/${{ matrix.bin }} "dist/$pkg/${{ matrix.pkg_bin }}"
           cp selfhost/seed/gwc-seed.c.gz \
              selfhost/seed/gwc-seed.c.gz.sha256 \
              selfhost/seed/gwc-seed.c.sha256 "dist/$pkg/"
           cp selfhost/seed/README.md "dist/$pkg/SEED.md"
           cp README.md LICENSE "dist/$pkg/"
-          tar -czf "dist/$pkg.tar.gz" -C dist "$pkg"
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            ${{ matrix.python }} -c "import shutil; shutil.make_archive('dist/$pkg', 'zip', 'dist', '$pkg')"
+          else
+            tar -czf "dist/$pkg.tar.gz" -C dist "$pkg"
+          fi
           rm -rf "dist/$pkg"
-          python3 - <<'PYEOF'
+          ${{ matrix.python }} - <<'PYEOF'
           import glob, hashlib, os
           for path in sorted(glob.glob("dist/*")):
               digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
@@ -275,7 +309,7 @@ jobs:
         if: github.event_name == 'push'
         uses: actions/attest-build-provenance@v4
         with:
-          subject-path: dist/gwejh-code-${{ env.RELEASE_VERSION }}-${{ matrix.name }}.tar.gz
+          subject-path: dist/gwejh-code-${{ env.RELEASE_VERSION }}-${{ matrix.name }}.${{ matrix.archive }}
       - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.name }}
@@ -398,11 +432,11 @@ jobs:
           pattern: dist-*
           path: dist
           merge-multiple: true
-      # The release is exactly five archives plus the bare
+      # The release is exactly six archives plus the bare
       # Android arm64 binary, each with its .sha256, and
       # every sum must verify before anything is published;
       # a missing, extra, or corrupt file fails here instead
-      # of shipping. SHA256SUMS then covers all six assets
+      # of shipping. SHA256SUMS then covers all seven assets
       # in one file for download verification.
       - name: Verify archive inventory and checksums
         shell: bash
@@ -413,22 +447,23 @@ jobs:
               linux-arm64-musl.tar.gz macos-arm64.tar.gz \
               linux-x86_64-selfhost.tar.gz \
               linux-arm64-selfhost.tar.gz \
+              windows-x86_64-selfhost.zip \
               android-arm64; do
             archive="gwejh-code-${RELEASE_NAME#v}-$suffix"
             test -f "dist/$archive"
             test -f "dist/$archive.sha256"
           done
-          test "$(find dist -type f | wc -l)" -eq 12
+          test "$(find dist -type f | wc -l)" -eq 14
           (cd dist && sha256sum -c ./*.sha256)
-          (cd dist && sha256sum *.tar.gz \
+          (cd dist && sha256sum *.tar.gz *.zip \
             "gwejh-code-${RELEASE_NAME#v}-android-arm64" \
             > SHA256SUMS)
           cat dist/SHA256SUMS
       - name: Dry run complete (nothing published)
         if: github.event_name != 'push'
         run: |
-          echo "::notice title=release dry run::all five archives and the Android arm64 binary built, smoke-tested, packaged, and checksum-verified for $RELEASE_NAME; dispatch publishes nothing, push tag $RELEASE_NAME to release"
-          { echo "### Release dry run $RELEASE_NAME"; echo "All five archives and the Android arm64 binary verified; nothing published."; echo '```'; cat dist/SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=release dry run::all six archives and the Android arm64 binary built, smoke-tested, packaged, and checksum-verified for $RELEASE_NAME; dispatch publishes nothing, push tag $RELEASE_NAME to release"
+          { echo "### Release dry run $RELEASE_NAME"; echo "All six archives and the Android arm64 binary verified; nothing published."; echo '```'; cat dist/SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Publish GitHub release
         if: github.event_name == 'push'
         env:
@@ -440,7 +475,7 @@ jobs:
           Prebuilt binaries, smoke-tested in CI before
           packaging. The command is `gw` everywhere. The
           plain platform archives are the Rust `gw`; the
-          `*-gwc-seed` archives contain the self-host
+          `*-selfhost` archives contain the self-host
           compiler (built with no Rust at all, from the
           checked-in C seed in `selfhost/seed/`, cc only,
           fixed point verified on each platform's runner
@@ -451,8 +486,9 @@ jobs:
           Linux x86-64 the self-host `gw` file carries the
           TinyCC/musl payload embedded in it, so
           `gw build`/`gw run` need no system `cc` and
-          produce static musl executables. The Linux arm64
-          seed archive carries the plain self-host `gw`
+          produce static musl executables. The Linux arm64 and
+          Windows x86-64 seed archives carry the plain
+          self-host `gw`/`gw.exe`
           (no embedded payload -- that payload is Linux
           x86-64 only), so its `build`/`run` use a system
           `cc` and produce normal dynamic executables. The
@@ -477,10 +513,13 @@ jobs:
           | Linux x86-64, self-host `gw` (no Rust) | `linux-x86_64-selfhost.tar.gz` | Yes — via the TinyCC/musl payload embedded in the single `gw` file (static musl, no system `cc` needed), a companion payload directory, or a system `cc`; subset checker/emitter |
           | Linux arm64, self-host `gw` (no Rust) | `linux-arm64-selfhost.tar.gz` | Yes — plain `gw`, via the system `cc` (dynamic executables); subset checker/emitter |
           | Android arm64 (phone), self-host `gw` | `gwejh-code-<version>-android-arm64` (single file) | `mv gwejh-code-<version>-android-arm64 gw && chmod +x gw && ./gw --version` |
+          | Windows x86-64, self-host `gw` (no Rust) | `windows-x86_64-selfhost.zip` | Yes — plain `gw.exe`, via a system `cc` (MinGW-w64 `gcc` or `clang`; no Windows payload, dynamic `.exe`); subset checker/emitter |
 
-          Windows and a macOS self-host seed archive are
-          not published yet: their CI legs are not green,
-          so no archive is claimed for them.
+          A macOS self-host seed archive is not published
+          yet: its CI leg is not green, so no archive is
+          claimed for it. The Windows archive exists only
+          because the seed-windows proof passed on this
+          release's Windows runner.
 
           Verify downloads against the matching `.sha256`
           file or the combined `SHA256SUMS`. Each asset

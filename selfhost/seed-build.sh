@@ -132,12 +132,19 @@
 # (pthread_getattr_np + __data_start/_end on Linux,
 # pthread_get_stackaddr_np + getsectdata on macOS,
 # GetCurrentThreadStackLimits + writable PE sections on
-# Windows), so the seed is no longer Linux-only by
-# construction; it is still only proven on Linux, with CI
-# jobs for macOS (full seed-check) and Windows (GC root
-# probe only, the runtime body is still POSIX) awaiting
-# their first runner verification. The published seed
-# artifact remains Linux x86-64 until then. The --no-cc
+# Windows), and stages 1-4 of the Windows port
+# (selfhost/WINDOWS.md) made the emitted runtime itself
+# build and run on Windows: the seed C cross-links into
+# gwc.exe and re-emits itself byte-identically under Wine.
+# What is still runner-pending is the native leg: this
+# script under Git Bash/MSYS2 with the runner's MinGW gcc
+# (the seed-windows CI job), which is the proof a Windows
+# gwc-seed release archive waits for. On Windows the build
+# is always the plain gwc.exe -- no embedded or companion
+# payload, --payload and --no-cc refuse by name -- so its
+# build/run use a system cc (MinGW-w64 gcc by default,
+# clang through $CC; MSVC cl is not supported), at
+# bootstrap time and at use time alike. The --no-cc
 # payload pathway is Linux x86-64 only, like the payload.
 #
 # Bounds: every command runs under timeout + nice where
@@ -242,27 +249,58 @@ if [ "$payload_mode" = yes ] && [ -n "${GW_NO_PAYLOAD:-}" ]; then
         "unset GW_NO_PAYLOAD or pass --no-payload"
 fi
 
-# Native Windows (MinGW/MSYS2 targeting Win32) cannot build
-# the seed yet: the emitted runtime body is still POSIX
-# (fork, poll, BSD sockets, dlopen), so cc would fail deep
-# inside megabytes of generated C with errors that read like
-# seed corruption. Fail early and name the real blocker
-# instead. The guarded _WIN32 GC root scan is proven
-# separately (selfhost/check-seed-xplat.sh win32), and
-# selfhost/check-seed-windows-inventory.sh counts the POSIX
-# surface a port still has to replace. Cygwin is not gated:
-# its POSIX layer may well build the seed, unproven.
-# GW_SEED_ALLOW_WINDOWS=1 lifts the gate for porting work.
+# Native Windows (Git Bash/MSYS2, uname MINGW*/MSYS*):
+# stages 1-4 of the port (selfhost/WINDOWS.md) made the
+# emitted runtime build and run there, and the seed C
+# cross-links into a gwc.exe that re-emits the seed
+# byte-identically under Wine, so the plain seed build is
+# attempted natively instead of refused. It stays plain:
+# the TinyCC/musl payload is Linux x86-64, so --payload,
+# --no-cc, and --from-gwc refuse by name here rather than
+# failing deep inside a payload build, and the gwc.exe
+# produced builds/runs through a system cc (MinGW-w64 gcc
+# by default, clang through $CC) at use time too. There is
+# no Windows payload yet; selfhost/WINDOWS.md records why
+# a TinyCC one is not a drop-in. MSVC cl is not supported,
+# as everywhere in this project. The output gains the
+# .exe suffix Windows runs executables by, when the caller
+# did not spell it. Cygwin is not gated: its POSIX layer
+# may well build the seed, unproven, as a Cygwin binary.
+windows_host=0
+exe_suffix=""
 case $(uname -s 2>/dev/null || echo unknown) in
     MINGW*|MSYS*)
-        [ -n "${GW_SEED_ALLOW_WINDOWS:-}" ] || fail \
-            "native Windows seed build is not supported yet:" \
-            "the emitted runtime is POSIX (fork/poll/sockets/" \
-            "dlopen); see selfhost/seed/README.md and" \
-            "selfhost/check-seed-windows-inventory.sh" \
-            "(GW_SEED_ALLOW_WINDOWS=1 overrides for porting)"
-        echo "note: GW_SEED_ALLOW_WINDOWS set; attempting" >&2
-        echo "  the unproven native Windows seed build" >&2
+        windows_host=1
+        exe_suffix=.exe
+        [ "$payload_mode" != yes ] || fail \
+            "--payload embeds the TinyCC/musl payload," \
+            "which is Linux x86-64 only; on Windows build" \
+            "the plain gwc.exe (--no-payload, the default" \
+            "there), whose build/run use a system cc" \
+            "(MinGW-w64 gcc or clang)"
+        [ -z "$from_gwc" ] || fail \
+            "--from-gwc extracts the TinyCC/musl payload" \
+            "embedded in a Linux gwc; there is no Windows" \
+            "payload to extract or bootstrap through --" \
+            "build the plain gwc.exe with a system cc" \
+            "(MinGW-w64 gcc by default, or set CC)"
+        [ "$no_cc" = 0 ] || fail \
+            "--no-cc bootstraps through the TinyCC/musl" \
+            "payload, which is Linux x86-64 only; on" \
+            "Windows bootstrap with a system cc" \
+            "(MinGW-w64 gcc by default, or set CC)"
+        case $out in
+            *.exe) ;;
+            *)
+                echo "note: Windows output is $out.exe" >&2
+                out=$out.exe
+                ;;
+        esac
+        if [ -n "${GW_SEED_ALLOW_WINDOWS:-}" ]; then
+            echo "note: GW_SEED_ALLOW_WINDOWS is no longer" >&2
+            echo "  needed; the native Windows seed build" >&2
+            echo "  is attempted by default" >&2
+        fi
         ;;
     CYGWIN*)
         echo "note: Cygwin POSIX layer; a seed build there" >&2
@@ -412,6 +450,20 @@ validate_payload() {
 # no cc on PATH, a discoverable payload takes over, which
 # is the --no-cc path without the flag.
 cc=${CC:-cc}
+if [ "$windows_host" = 1 ] && [ -z "${CC:-}" ]; then
+    # Git Bash has no cc; MinGW-w64 provides gcc, the same
+    # default gwc itself picks on Windows.
+    cc=gcc
+fi
+if [ "$windows_host" = 1 ]; then
+    case $cc in
+        cl|cl.exe|*/cl|*/cl.exe)
+            fail "MSVC cl is not supported for the seed" \
+                "build; use MinGW-w64 gcc (the default) or" \
+                "clang through CC"
+            ;;
+    esac
+fi
 use_payload=0
 payload=""
 if [ "$no_cc" = 1 ]; then
@@ -465,6 +517,12 @@ case $payload_mode in
             echo "note: GW_NO_PAYLOAD is set; building the"
             echo "  plain gwc (companion gwc-payload/ or a"
             echo "  system cc at use time)"
+        elif [ "$windows_host" = 1 ]; then
+            want_payload=0
+            echo "note: no Windows payload exists yet (the"
+            echo "  TinyCC/musl payload is Linux x86-64);"
+            echo "  building the plain gwc.exe, whose"
+            echo "  build/run use a system cc at use time"
         elif [ "$(uname -s 2>/dev/null || echo unknown)" != Linux ] \
                 || { [ "$(uname -m 2>/dev/null || echo unknown)" != x86_64 ] \
                     && [ "$(uname -m 2>/dev/null || echo unknown)" != amd64 ]; }; then
@@ -514,6 +572,27 @@ fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/gw-seed.XXXXXX")
 trap 'rm -rf "$work"' EXIT INT TERM
+
+# Paths handed to the seed-built gwc as arguments or
+# environment (its -o output, GW_CACHE_DIR) must be paths
+# the native gwc.exe itself understands: a Git Bash /tmp
+# path is converted by the shell for arguments it passes
+# to a native program, but not reliably inside an
+# environment variable, and gwc passes its -o on to gcc.
+# cygpath -w spells the Windows form; off Windows (and
+# without cygpath) the shell form is already native.
+native_path() {
+    if [ "$windows_host" = 1 ] \
+            && command -v cygpath > /dev/null 2>&1; then
+        cygpath -w "$1"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+seed_bin="$work/gwc-seed$exe_suffix"
+new_bin="$work/gwc-new$exe_suffix"
+fixture_bin="$work/fixture-bin$exe_suffix"
+cache_native=$(native_path "$work/cache")
 
 if [ -n "$from_gwc" ]; then
     echo "== payload: extract the embedded payload from $from_gwc"
@@ -638,7 +717,7 @@ if [ "$use_payload" = 1 ]; then
         "-I$payload/lib/tcc/include" "-I$payload/include" \
         -include "$payload/include/gw-tcc-compat.h" \
         -DGW_COMPILER_ENTRY=1 \
-        -nostdlib -static -o "$work/gwc-seed" \
+        -nostdlib -static -o "$seed_bin" \
         "$payload/lib/crt1.o" "$payload/lib/crti.o" \
         "$work/gwc-seed.c" "-L$payload/lib" -lc -lm \
         "$payload/lib/crtn.o" \
@@ -655,34 +734,48 @@ else
     case $cc in
         *tcc*) pthread_flag="" ;;
     esac
-    # $cflags and $pthread_flag are intentionally word-split.
+    # Windows link surface, mirroring what gwc itself
+    # passes for an emitted program there and what
+    # check-windows-emit.sh cross-links the seed with:
+    # winpthreads static (no libwinpthread DLL beside the
+    # .exe), Winsock, and advapi32 for RtlGenRandom.
+    # -std=c99 is the spelling that cross-link proves.
+    win_cflags=""
+    win_link_flags=""
+    if [ "$windows_host" = 1 ]; then
+        win_cflags="-std=c99"
+        win_link_flags="-Wl,-Bstatic -lwinpthread"
+        win_link_flags="$win_link_flags -Wl,-Bdynamic"
+        win_link_flags="$win_link_flags -lws2_32 -ladvapi32"
+    fi
+    # $cflags, $win_cflags, $pthread_flag, and
+    # $win_link_flags are intentionally word-split.
     # shellcheck disable=SC2086
-    run_bounded "$cc" $cflags -w -DGW_COMPILER_ENTRY=1 \
-        -o "$work/gwc-seed" \
-        "$work/gwc-seed.c" $pthread_flag -lm \
+    run_bounded "$cc" $cflags $win_cflags -w -DGW_COMPILER_ENTRY=1 \
+        -o "$seed_bin" \
+        "$work/gwc-seed.c" $pthread_flag -lm $win_link_flags \
         || fail "cc failed to build the seed C"
 fi
 
 echo "== fixed point: gwc-seed checks and re-emits gwc.gw"
-run_bounded "$work/gwc-seed" check selfhost/gwc.gw > "$work/check.out" 2>&1 \
+run_bounded "$seed_bin" check selfhost/gwc.gw > "$work/check.out" 2>&1 \
     || { cat "$work/check.out" >&2; fail "gwc-seed rejects selfhost/gwc.gw"; }
 [ ! -s "$work/check.out" ] || fail "gwc-seed check gwc.gw was not silent"
-run_bounded "$work/gwc-seed" emit selfhost/gwc.gw > "$work/regen.c" 2> "$work/emit.err" \
+run_bounded "$seed_bin" emit selfhost/gwc.gw > "$work/regen.c" 2> "$work/emit.err" \
     || { cat "$work/emit.err" >&2; fail "gwc-seed failed to emit gwc.gw"; }
 cmp -s "$work/gwc-seed.c" "$work/regen.c" \
     || fail "gwc-seed emits different C than the seed: seed is stale for these sources (refresh with selfhost/update-seed.sh)"
 echo "fixed point ok: gwc-seed emit gwc.gw == seed C, byte for byte"
 
 echo "== self-build: gwc-seed builds gwc.gw into the new gwc"
-GW_NO_CACHE=1 GW_CACHE_DIR="$work/cache" \
-    run_bounded "$work/gwc-seed" build --compiler-entry \
-        selfhost/gwc.gw -o "$work/gwc-new" \
+GW_NO_CACHE=1 GW_CACHE_DIR="$cache_native" \
+    run_bounded "$seed_bin" build --compiler-entry \
     || fail "gwc-seed cannot build selfhost/gwc.gw"
-[ -x "$work/gwc-new" ] || fail "new gwc missing after self-build"
-run_bounded "$work/gwc-new" check selfhost/gwc.gw > "$work/check2.out" 2>&1 \
+[ -x "$new_bin" ] || fail "new gwc missing after self-build"
+run_bounded "$new_bin" check selfhost/gwc.gw > "$work/check2.out" 2>&1 \
     || { cat "$work/check2.out" >&2; fail "new gwc rejects selfhost/gwc.gw"; }
 [ ! -s "$work/check2.out" ] || fail "new gwc check gwc.gw was not silent"
-run_bounded "$work/gwc-new" emit selfhost/gwc.gw > "$work/regen2.c" 2> "$work/emit2.err" \
+run_bounded "$new_bin" emit selfhost/gwc.gw > "$work/regen2.c" 2> "$work/emit2.err" \
     || { cat "$work/emit2.err" >&2; fail "new gwc failed to emit gwc.gw"; }
 cmp -s "$work/gwc-seed.c" "$work/regen2.c" \
     || fail "new gwc emits different C than the seed: no fixed point"
@@ -702,21 +795,22 @@ done
 echo "compiler-entry ok: inherited sandbox marker does not sandbox gwc"
 
 echo "== fixture: new gwc checks, builds, and runs fixture.gw"
-run_bounded "$work/gwc-new" check selfhost/fixture.gw > "$work/fixture-check.out" 2>&1 \
+run_bounded "$new_bin" check selfhost/fixture.gw > "$work/fixture-check.out" 2>&1 \
     || { cat "$work/fixture-check.out" >&2; fail "new gwc rejects fixture.gw"; }
 [ ! -s "$work/fixture-check.out" ] || fail "new gwc check fixture.gw was not silent"
-GW_NO_CACHE=1 GW_CACHE_DIR="$work/cache" \
-    run_bounded "$work/gwc-new" build selfhost/fixture.gw -o "$work/fixture-bin" \
+GW_NO_CACHE=1 GW_CACHE_DIR="$cache_native" \
+    run_bounded "$new_bin" build selfhost/fixture.gw \
+        -o "$(native_path "$fixture_bin")" \
     || fail "new gwc cannot build fixture.gw"
-got=$(run_bounded "$work/fixture-bin") || fail "fixture binary exited non-zero"
+got=$(run_bounded "$fixture_bin") || fail "fixture binary exited non-zero"
 [ "$got" = "12503" ] || fail "fixture binary printed '$got', want 12503"
-got=$(GW_NO_CACHE=1 GW_CACHE_DIR="$work/cache" \
-    run_bounded "$work/gwc-new" run selfhost/fixture.gw) \
+got=$(GW_NO_CACHE=1 GW_CACHE_DIR="$cache_native" \
+    run_bounded "$new_bin" run selfhost/fixture.gw) \
     || fail "new gwc run fixture.gw exited non-zero"
 [ "$got" = "12503" ] || fail "gwc run fixture.gw printed '$got', want 12503"
 echo "fixture ok: check, build, and run all print 12503"
 
-publish="$work/gwc-new"
+publish="$new_bin"
 if [ "$want_payload" = 1 ]; then
     if [ "$use_payload" = 1 ]; then
         echo "== payload: embed the bootstrap payload itself"
@@ -730,7 +824,7 @@ if [ "$want_payload" = 1 ]; then
     fi
     GW_PAYLOAD_TIMEOUT_S=$timeout_s \
         run_bounded sh selfhost/payload-embed.sh \
-            "$work/gwc-new" "$embed_payload" \
+            "$new_bin" "$embed_payload" \
             "$work/gwc-embedded" \
         || fail "payload-embed.sh failed"
     publish="$work/gwc-embedded"

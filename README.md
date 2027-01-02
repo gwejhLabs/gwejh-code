@@ -95,20 +95,24 @@ system `cc` at all: the payload TinyCC compiles the seed and
 `gwc` self-builds through it (`make seed-no-cc-check` proves
 it in a `PATH` with no `cc`/`gzip`/`tar` present). That path is proven on Linux x86-64, and the
 Linux arm64 self-host archive plus the Android arm64 file in
-Release v2.1.6 are the same seed build published for those
-platforms. A macOS self-host seed archive and any Windows seed
-build are not published yet (see `selfhost/seed/README.md`);
-each seed job uploads its plain `gwc` as a CI artifact only
-after its proof passes. The self-host `gw` is not a
-drop-in Rust `gw` (subset checker/emitter; `emit`/`emit-wasm`
-command names), and the release page publishes it, named
-`gw` inside the archive, as the `linux-x86_64-selfhost` and
-`linux-arm64-selfhost` archives plus a bare Android arm64
-file next to the Rust `gw` archives --
-each gated on its own runner job passing, and the arm64 one
-carrying the plain self-host `gw` whose `build`/`run` use a
-system `cc`. The Linux x86-64 single self-host `gw` file
-carries the TinyCC/musl payload
+the latest release are the same seed build published for those
+platforms. CI also carries macOS and Windows seed jobs running
+the same proof (Windows through the runner's MinGW-w64 `gcc`,
+producing the plain `gw.exe`); the Windows proof is
+runner-pending until its first green run, and a macOS
+self-host archive is not published yet (see
+`selfhost/seed/README.md` and `selfhost/WINDOWS.md`). The
+self-host `gw` is not a drop-in Rust `gw` (subset
+checker/emitter; `emit`/`emit-wasm` command names), and the
+release page publishes it, named `gw`/`gw.exe` inside the
+archive, as the `linux-x86_64-selfhost`,
+`linux-arm64-selfhost`, and `windows-x86_64-selfhost`
+archives plus a bare Android arm64 file next to the Rust `gw`
+archives -- each gated on its own runner job passing, and the
+arm64/Windows ones carrying the plain self-host `gw` whose
+`build`/`run` use a system `cc` (MinGW-w64 `gcc` or `clang`
+on Windows; there is no Windows payload). The Linux x86-64
+single self-host `gw` file carries the TinyCC/musl payload
 embedded in it (the seed build embeds it by default on
 Linux x86-64 -- `make seed`; `--payload` forces the embed
 and `--no-payload` forces the plain gwc, which is also
