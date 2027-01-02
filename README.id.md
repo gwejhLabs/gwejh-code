@@ -44,10 +44,11 @@ halo Rina
 ## Instalasi
 
 Unduh binary `gw` jadi untuk platformmu dari
-[GitHub Release v2.1.6](https://github.com/gwejhLabs/gwejh-code/releases/tag/v2.1.6)
+[GitHub Release v2.1.7](https://github.com/gwejhLabs/gwejh-code/releases/tag/v2.1.7)
 (rilis terbaru: <https://github.com/gwejhLabs/gwejh-code/releases>),
-periksa terhadap berkas `.sha256` pasangannya atau `SHA256SUMS`
-gabungan, lalu cek dengan `./gw --version`. Perintahnya `gw` di
+periksa dengan satu berkas `SHA256SUMS`
+(`sha256sum -c SHA256SUMS` di samping unduhan), lalu cek
+dengan `./gw --version`. Perintahnya `gw` di
 semua platform. Binary dibangun dan di-smoke-test di CI
 (`tools/smoke.py`) sebelum dikemas. Dukungannya belum setara di
 semua platform — tabel ini keadaan sebenarnya:

@@ -43,10 +43,11 @@ hello Rina
 ## Installation
 
 Download the prebuilt `gw` binary for your platform from
-[GitHub Release v2.1.6](https://github.com/gwejhLabs/gwejh-code/releases/tag/v2.1.6)
+[GitHub Release v2.1.7](https://github.com/gwejhLabs/gwejh-code/releases/tag/v2.1.7)
 (latest releases: <https://github.com/gwejhLabs/gwejh-code/releases>),
-verify it against the matching `.sha256` file or the combined
-`SHA256SUMS`, and check it with `./gw --version`. The command is `gw`
+verify it with the single `SHA256SUMS` file
+(`sha256sum -c SHA256SUMS` beside the download), and check it
+with `./gw --version`. The command is `gw`
 on every platform. Binaries are built and smoke-tested in CI
 (`tools/smoke.py`) before packaging. Support is not equal on every
 platform yet — this table is the honest state:
