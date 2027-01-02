@@ -130,9 +130,12 @@ impl Scratch {
     fn new(parent: &Path) -> Result<Self, String> {
         for n in 0..1024 {
             let dir = parent.join(format!(".gw-{}-{n}", process::id()));
+            #[cfg(unix)]
             let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
             builder.mode(0o700);
+            #[cfg(not(unix))]
+            let builder = fs::DirBuilder::new();
             match builder.create(&dir) {
                 Ok(()) => return Ok(Self(dir)),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
