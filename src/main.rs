@@ -4966,56 +4966,75 @@ fn roman_decode(text: str) -> [int] {
 fn roman_valid(text: str) -> bool = len(roman_decode(text)) == 1
 "##;
 
+/// Every known std: module, in the order the unknown-module
+/// diagnostic lists them: the one module list on the Rust
+/// side. The STD_* constants above are the one authored
+/// copy of each module source; the self-hosted wrappers in
+/// selfhost/emit/std-*.gw are generated from them by
+/// tools/gen-std-gw.py and guarded by
+/// selfhost/check-std-table.sh.
+const STD_MODULES: &[(&str, &str)] = &[
+    ("std:queue", STD_QUEUE),
+    ("std:set", STD_SET),
+    ("std:http", STD_HTTP),
+    ("std:db", STD_DB),
+    ("std:https", STD_HTTPS),
+    ("std:task", STD_TASK),
+    ("std:csv", STD_CSV),
+    ("std:config", STD_CONFIG),
+    ("std:log", STD_LOG),
+    ("std:xml", STD_XML),
+    ("std:ws", STD_WS),
+    ("std:sql", STD_SQL),
+    ("std:ui", STD_UI),
+    ("std:ai", STD_AI),
+    ("std:image", STD_IMAGE),
+    ("std:audio", STD_AUDIO),
+    ("std:math", STD_MATH),
+    ("std:path", STD_PATH),
+    ("std:text", STD_TEXT),
+    ("std:time", STD_TIME),
+    ("std:uuid", STD_UUID),
+    ("std:base32", STD_BASE32),
+    ("std:jsonpath", STD_JSONPATH),
+    ("std:retry", STD_RETRY),
+    ("std:validate", STD_VALIDATE),
+    ("std:money", STD_MONEY),
+    ("std:geo", STD_GEO),
+    ("std:semver", STD_SEMVER),
+    ("std:units", STD_UNITS),
+    ("std:cache", STD_CACHE),
+    ("std:ratelimit", STD_RATELIMIT),
+    ("std:diff", STD_DIFF),
+    ("std:heap", STD_HEAP),
+    ("std:bloom", STD_BLOOM),
+    ("std:trie", STD_TRIE),
+    ("std:hash", STD_HASH),
+    ("std:color", STD_COLOR),
+    ("std:fuzzy", STD_FUZZY),
+    ("std:glob", STD_GLOB),
+    ("std:stack", STD_STACK),
+    ("std:graph", STD_GRAPH),
+    ("std:unionfind", STD_UNIONFIND),
+    ("std:deque", STD_DEQUE),
+    ("std:bitset", STD_BITSET),
+    ("std:dotenv", STD_DOTENV),
+    ("std:roman", STD_ROMAN),
+];
+
 fn std_module(path: &str) -> Option<&'static str> {
-    match path {
-        "std:queue" => Some(STD_QUEUE),
-        "std:set" => Some(STD_SET),
-        "std:http" => Some(STD_HTTP),
-        "std:db" => Some(STD_DB),
-        "std:https" => Some(STD_HTTPS),
-        "std:task" => Some(STD_TASK),
-        "std:csv" => Some(STD_CSV),
-        "std:config" => Some(STD_CONFIG),
-        "std:log" => Some(STD_LOG),
-        "std:xml" => Some(STD_XML),
-        "std:ws" => Some(STD_WS),
-        "std:sql" => Some(STD_SQL),
-        "std:ui" => Some(STD_UI),
-        "std:ai" => Some(STD_AI),
-        "std:image" => Some(STD_IMAGE),
-        "std:audio" => Some(STD_AUDIO),
-        "std:math" => Some(STD_MATH),
-        "std:path" => Some(STD_PATH),
-        "std:text" => Some(STD_TEXT),
-        "std:time" => Some(STD_TIME),
-        "std:uuid" => Some(STD_UUID),
-        "std:base32" => Some(STD_BASE32),
-        "std:jsonpath" => Some(STD_JSONPATH),
-        "std:retry" => Some(STD_RETRY),
-        "std:validate" => Some(STD_VALIDATE),
-        "std:money" => Some(STD_MONEY),
-        "std:geo" => Some(STD_GEO),
-        "std:semver" => Some(STD_SEMVER),
-        "std:units" => Some(STD_UNITS),
-        "std:cache" => Some(STD_CACHE),
-        "std:ratelimit" => Some(STD_RATELIMIT),
-        "std:diff" => Some(STD_DIFF),
-        "std:heap" => Some(STD_HEAP),
-        "std:bloom" => Some(STD_BLOOM),
-        "std:trie" => Some(STD_TRIE),
-        "std:hash" => Some(STD_HASH),
-        "std:color" => Some(STD_COLOR),
-        "std:fuzzy" => Some(STD_FUZZY),
-        "std:glob" => Some(STD_GLOB),
-        "std:stack" => Some(STD_STACK),
-        "std:graph" => Some(STD_GRAPH),
-        "std:unionfind" => Some(STD_UNIONFIND),
-        "std:deque" => Some(STD_DEQUE),
-        "std:bitset" => Some(STD_BITSET),
-        "std:dotenv" => Some(STD_DOTENV),
-        "std:roman" => Some(STD_ROMAN),
-        _ => None,
-    }
+    STD_MODULES
+        .iter()
+        .find(|(name, _)| *name == path)
+        .map(|(_, source)| *source)
+}
+
+fn std_module_list() -> String {
+    STD_MODULES
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Load the entry source plus every `import "path.gw"` transitively.
@@ -5125,7 +5144,7 @@ fn load_program(
                     syntax::Error::new(
                         base + import.pos,
                         "E_IMPORT",
-                        format!("unknown std module '{}'; available: std:queue, std:set, std:http, std:db, std:https, std:task, std:csv, std:config, std:log, std:xml, std:ws, std:sql, std:ui, std:ai, std:image, std:audio, std:math, std:path, std:text, std:time, std:uuid, std:base32, std:jsonpath, std:retry, std:validate, std:money, std:geo, std:semver, std:units, std:cache, std:ratelimit, std:diff, std:heap, std:bloom, std:trie, std:hash, std:color, std:fuzzy, std:glob, std:stack, std:graph, std:unionfind, std:deque, std:bitset, std:dotenv, std:roman", import.path),
+                        format!("unknown std module '{}'; available: {}", import.path, std_module_list()),
                     ),
                 ));
             }

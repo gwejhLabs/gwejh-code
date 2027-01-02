@@ -260,6 +260,71 @@ runtime-fail and 48 runtime-error cases, emitter fixed
 point stage2.c == stage3.c at 4,656,664 bytes), bounded
 nice 19 on cores 0-6. The seed is stale by design in
 this lane; merging must refresh it.
+Lane gw213-stdparity (2027-01-02, base e415510 / 2.1.1;
+lane commit only, not merged, seed not refreshed): std
+single-source, finished as far as the current language
+allows. Audit first: the checker already derives every
+std signature, record field, and declaration origin by
+parsing the one shared source copy (checker/std-register.gw
+over std-dispatch.gw), and the C emitter merges those same
+declarations, so no std signature table exists on either
+side; 46 modules, 213 top-level functions, 21 records,
+130 methods, 11 externs, 147,487 source bytes. What was
+still duplicated: the Rust STD_* constants against the
+self-hosted emit/std-*.gw wrappers (a hand-regenerated
+copy, guarded byte-identical but with no generator in the
+tree), the Rust module list twice (the std_module match
+and the unknown-module available string), the Wasm
+backend's own 46-branch route table duplicating
+std_source_for, and the hand-written std_effect_of summary
+with nothing checking its names still exist. The lane
+collapses each: tools/gen-std-gw.py regenerates the
+wrappers from src/main.rs in their historical byte-stable
+styles (a no-change regeneration is a no-op, proven by
+corrupting one wrapper and watching --check fail, then
+regenerating back to a clean tree), so the STD_* constants
+are the one authored copy and the wrappers are generated;
+src/main.rs lists the modules once in STD_MODULES, with
+the lookup and the available list both derived from it
+(the unknown-module diagnostic is byte-identical);
+wasm_std_source delegates to std_source_for, keeping only
+the std:sql stub, the std:jsonpath text, and the
+queue/time/uuid/base32 leading-newline strip, with
+wasm/import.gw importing std-dispatch.gw instead of the
+four wrapper files directly. check-std-table.sh now also
+runs the generator check, proves the dispatch branches
+are exactly the module list, fails on any Wasm copy or
+per-module Wasm route beyond sql/jsonpath or a changed
+strip set (proven by re-adding a copy and watching it
+fail by name), and fails when std_effect_of names a
+function or record no std module declares (proven the
+same way). New selfhost/check-std-differential.sh proves
+signature and origin registration for every module
+against the Rust oracle: per module a colliding function
+(origin module and line), a wrong-arity call (expected
+count), a wrong-type first argument (parameter name and
+expected type), and a colliding record where one exists,
+plus the unknown-module list; 151 probes over 46 modules,
+stdout, stderr, and exit code identical between gw and a
+gwc rebuilt from the lane sources, as they were on the
+base tree. A dump of wasm_std_source for all 46 modules
+plus an unknown module is byte-identical before and
+after the delegation, and the seven std Wasm corpus cases
+(27, 59, 60, 61, 64, 65, 82) match gw run through
+wat-run.py. cargo test --bin gw passes (58 tests), gw
+check passes on wasm.gw, and the rebuilt gwc checks
+gwc.gw and wasm.gw. What remains duplicated by design:
+the generated wrappers themselves (removing them needs a
+compile-time embed in the language), the gw-side module
+list in std-dispatch.gw against the Rust table (guarded
+for set, order, and branch coverage), the std_effect_of
+effect summary (names guarded, effects still hand-derived
+from the bodies), the two Wasm-specific std texts, and
+the module lists in user documentation (STDLIB.md,
+README, SKILL.md), which are docs, not compiler tables.
+Seed refresh is owed at integration: wasm/import.gw and
+std-dispatch.gw changed, so the checked-in seed no longer
+re-emits the tree.
 
 Lane gw208-errprefix (2027-01-02, base 8dbd9f9 / 2.0.6;
 lane commit only, not merged, seed not refreshed): a

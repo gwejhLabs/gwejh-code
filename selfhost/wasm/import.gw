@@ -23,10 +23,7 @@
 import "../parselib.gw"
 import "ctx.gw"
 import "types.gw"
-import "../emit/std-sources.gw"
-import "../emit/std-http.gw"
-import "../emit/std-extra.gw"
-import "../emit/std-db-task-ai.gw"
+import "../std-dispatch.gw"
 import "float-parse.gw"
 import "std-extra.gw"
 import "prelude-json.gw"
@@ -132,82 +129,31 @@ fn wasm_std_strip_leading_newline(source: str) -> str {
 }
 
 // The inline source of a std: module, or "" when the module
-// is not inlined. Every module routes to the single shared
-// copy in emit/std-*.gw except std:sql (the std-inline.gw
-// stub: the host has no libsqlite3) and std:jsonpath (the
-// std-extra.gw text over the Json record and parser it
-// carries). std:db and std:task run locally (db over the
-// fs host imports and the inlined json builtins), std:ws
-// runs over the tcp host imports with the inlined
-// base64/sha1 prelude, and std:https/std:ai validate as
-// natively in front of the https_request stub, since the
-// host has no TLS service.
+// is not inlined. Every module delegates to the single
+// shared dispatch the checker and the C emitter use
+// (std_source_for in selfhost/std-dispatch.gw, over the
+// generated emit/std-*.gw wrappers) except std:sql (the
+// std-inline.gw stub: the host has no libsqlite3) and
+// std:jsonpath (the std-extra.gw text over the Json record
+// and parser it carries). std:db and std:task run locally
+// (db over the fs host imports and the inlined json
+// builtins), std:ws runs over the tcp host imports with
+// the inlined base64/sha1 prelude, and std:https/std:ai
+// validate as natively in front of the https_request stub,
+// since the host has no TLS service. There is no per-module
+// route table here to keep in sync with the dispatch:
+// check-std-table.sh fails if one reappears.
 fn wasm_std_source(path: str) -> str {
-    if path == "std:queue" {
-        return wasm_std_strip_leading_newline(
-            std_source_queue())
-    }
-    if path == "std:http" { return std_source_http() }
-    if path == "std:https" { return std_source_https() }
-    if path == "std:time" {
-        return wasm_std_strip_leading_newline(
-            std_source_time())
-    }
-    if path == "std:uuid" {
-        return wasm_std_strip_leading_newline(
-            std_source_uuid())
-    }
-    if path == "std:base32" {
-        return wasm_std_strip_leading_newline(
-            std_source_base32())
-    }
+    if path == "std:sql" { return wasm_std_source_sql() }
     if path == "std:jsonpath" {
         return wasm_std_source_jsonpath()
     }
-    if path == "std:math" { return std_source_math() }
-    if path == "std:path" { return std_source_path() }
-    if path == "std:text" { return std_source_text() }
-    if path == "std:color" { return std_source_color() }
-    if path == "std:xml" { return std_source_xml() }
-    if path == "std:set" { return std_source_set() }
-    if path == "std:csv" { return std_source_csv() }
-    if path == "std:hash" { return std_source_hash() }
-    if path == "std:fuzzy" { return std_source_fuzzy() }
-    if path == "std:stack" { return std_source_stack() }
-    if path == "std:deque" { return std_source_deque() }
-    if path == "std:dotenv" { return std_source_dotenv() }
-    if path == "std:retry" { return std_source_retry() }
-    if path == "std:validate" { return std_source_validate() }
-    if path == "std:semver" { return std_source_semver() }
-    if path == "std:cache" { return std_source_cache() }
-    if path == "std:heap" { return std_source_heap() }
-    if path == "std:sql" { return wasm_std_source_sql() }
-    if path == "std:config" { return std_source_config() }
-    if path == "std:log" { return std_source_log() }
-    if path == "std:ui" { return std_source_ui() }
-    if path == "std:image" { return std_source_image() }
-    if path == "std:audio" { return std_source_audio() }
-    if path == "std:glob" { return std_source_glob() }
-    if path == "std:graph" { return std_source_graph() }
-    if path == "std:unionfind" {
-        return std_source_unionfind()
+    let source = std_source_for(path)
+    if path in ["std:queue", "std:time", "std:uuid",
+        "std:base32"] {
+        return wasm_std_strip_leading_newline(source)
     }
-    if path == "std:bitset" { return std_source_bitset() }
-    if path == "std:roman" { return std_source_roman() }
-    if path == "std:money" { return std_source_money() }
-    if path == "std:geo" { return std_source_geo() }
-    if path == "std:units" { return std_source_units() }
-    if path == "std:ratelimit" {
-        return std_source_ratelimit()
-    }
-    if path == "std:diff" { return std_source_diff() }
-    if path == "std:bloom" { return std_source_bloom() }
-    if path == "std:trie" { return std_source_trie() }
-    if path == "std:db" { return std_source_db() }
-    if path == "std:task" { return std_source_task() }
-    if path == "std:ai" { return std_source_ai() }
-    if path == "std:ws" { return std_source_ws() }
-    return ""
+    return source
 }
 
 // The declaration name of one loaded declaration, for the

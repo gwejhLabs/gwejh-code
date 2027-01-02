@@ -1,11 +1,12 @@
-// Shared std: module dispatch for the self-hosted checker
-// and C emitter: the one module list, and the one mapping
-// from a std: import path to its inline source text. The
-// sources in emit/std-*.gw are copied verbatim from the
-// STD_* constants in src/main.rs;
-// selfhost/check-std-table.sh proves the copy still
-// matches, so a native std change cannot drift from the
-// self-hosted one silently. The checker derives
+// Shared std: module dispatch for the self-hosted checker,
+// C emitter, and Wasm backend: the one module list, and
+// the one mapping from a std: import path to its inline
+// source text. The sources in emit/std-*.gw are generated
+// from the STD_* constants in src/main.rs (the one
+// authored copy) by tools/gen-std-gw.py;
+// selfhost/check-std-table.sh proves the generated copy
+// still matches, so a native std change cannot drift from
+// the self-hosted one silently. The checker derives
 // signatures, record fields, and declaration origins by
 // parsing these sources (checker/std-register.gw); the
 // emitter merges the same declarations. Not a standalone
