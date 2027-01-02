@@ -17,8 +17,11 @@
 #       sources yet.
 #
 # Either way the candidate is not trusted on arrival: cc
-# builds it, the built compiler must check gwc.gw and emit
-# C byte-identical to the candidate (the fixed point), and
+# builds it (with -DGW_COMPILER_ENTRY, as seed-build.sh
+# builds gwc-seed, so the candidate compiler scrubs an
+# inherited GW_SANDBOX_ALLOW marker instead of being
+# sandboxed by it), the built compiler must check
+# gwc.gw and emit C byte-identical to the candidate (the fixed point), and
 # only then are selfhost/seed/gwc-seed.c.gz, its two SHA-256
 # files, and the provenance numbers in selfhost/seed/README.md
 # replaced. A failure anywhere leaves the old seed untouched.
@@ -126,7 +129,8 @@ fi
 grep -q 'int main' "$work/candidate.c" || fail "candidate C has no main"
 
 echo "== candidate: cc builds it; it must re-emit itself exactly"
-run_bounded "$cc" -O1 -w -o "$work/gwc-candidate" "$work/candidate.c" -lm \
+run_bounded "$cc" -O1 -w -DGW_COMPILER_ENTRY=1 \
+    -o "$work/gwc-candidate" "$work/candidate.c" -lm \
     || fail "cc failed to build the candidate C"
 run_bounded "$work/gwc-candidate" check selfhost/gwc.gw > "$work/check.out" 2>&1 \
     || { cat "$work/check.out" >&2; fail "candidate gwc rejects gwc.gw"; }

@@ -45,6 +45,7 @@
 //   gwc --licenses                    TinyCC and musl notices
 //   gwc build [--no-check] [--release] [-g] [--static]
 //             [--target aarch64] [--strict-effects]
+//             [--compiler-entry]
 //             file.gw [-o output | output]
 //             (-g/--debug: DWARF debug build, below)
 //             (no output: the file name without its
@@ -109,9 +110,20 @@
 // unrestricted fs/net) is E_CLI before anything is
 // checked or built, and the flags on build are
 // unexpected, so a grant can never be silently dropped.
-// gwc clears inherited GW_SANDBOX_* markers at startup:
-// they sandbox the program gwc runs, never the compiler
-// itself.
+// The compiler itself is never sandboxed by an
+// inherited marker, like gw: gwc is built as a
+// compiler-entry binary (build --compiler-entry, which
+// seed-build.sh and check-gwc.sh use; the emitted
+// runtime then scrubs GW_SANDBOX_ALLOW in its sandbox
+// init, before main, and main clears it again so no
+// subprocess inherits it). That distinction is
+// build-time only, chosen by whoever builds the
+// binary: a plain build of any program -- this file
+// included, by a pre-flag gwc or by gw -- respects the
+// marker fail-closed, run has no --compiler-entry, and
+// no source can opt itself out, so a program under
+// --allow cannot widen its grant; the grant is set
+// again only around the program gwc runs.
 // The generic instantiation convergence check is the one
 // exception --no-check cannot skip: emit, emit-wasm/wasm,
 // and --no-check build/run still refuse a recursively
@@ -121,9 +133,9 @@
 // parselib.gw), so no path expands a generic until memory
 // runs out. CLI misuse in build/run is the gw shape too:
 // "E_CLI ..." on stderr, exit 1, no usage text; the gwc-only
-// --no-check/--static flags and the positional output form
-// are the remaining extensions. A build whose output already
-// exists is refused (E_IO, exit 1, after check and emit, as
+// --no-check/--static/--compiler-entry flags and the
+// positional output form are the remaining extensions.
+// A build whose output already exists is refused (E_IO, exit 1, after check and emit, as
 // in gw) when it is a directory, the source itself, or a
 // non-executable file, so a previous build can be replaced
 // but a source or text file cannot; an empty output and a
@@ -532,7 +544,7 @@ fn gwc_usage() -> str {
     return "usage: gwc <check|emit|emit-c|emit-wasm|wasm|ast|lex"
     + "|signatures|fuzz> file.gw\n"
     + "       gwc check file.gw [--json] [--lib] [--strict-effects]\n"
-    + "       gwc build [--no-check] [--release] [-g] [--static] [--target aarch64] [--strict-effects] file.gw [-o output | output]\n"
+    + "       gwc build [--no-check] [--release] [-g] [--static] [--target aarch64] [--strict-effects] [--compiler-entry] file.gw [-o output | output]\n"
     + "       gwc run [--no-check] [--static] [--strict-effects] [--allow=fs,net,env,process] [--allow-fs=DIR] [--allow-net=HOST:PORT] [--sandbox-os] file.gw [-- program-args...]\n"
     + "       gwc test file.gw [--strict-effects] [-- program-args...]\n"
     + "       gwc eval 'snippet' [--strict-effects] [-- program-args...]\n"
@@ -552,7 +564,7 @@ fn gwc_usage() -> str {
     + "  lex    print one token per line\n"
     + "  signatures  print function signatures as JSON lines\n"
     + "  fuzz   deterministic parse mutations, count parsed/rejected\n"
-    + "  build  check, emit, then payload/cc, silent on success (payload builds say so; -O2, --release -O3+gc+strip, -g DWARF debug -O0 unstripped, --static, --target aarch64; no -o: file name without extension)\n"
+    + "  build  check, emit, then payload/cc, silent on success (payload builds say so; -O2, --release -O3+gc+strip, -g DWARF debug -O0 unstripped, --static, --target aarch64, --compiler-entry for building gwc itself: the binary ignores an inherited sandbox marker; no -o: file name without extension)\n"
     + "  run    check, emit, payload/cc, then execute the program (the --allow flags sandbox it: ungranted capabilities, paths, and endpoints are refused, R012; --sandbox-os adds Linux Landlock confinement)\n"
     + "  test   run a test file, print ok FILE on success\n"
     + "  eval   run a snippet, print its last value\n"
@@ -2482,7 +2494,7 @@ fn gwc_compiler_identity() -> str {
 // the same way).
 fn gwc_cache_key(src: str, do_check: bool, release: bool,
 static_link: bool, cc: str, strict: bool,
-debug: bool) -> str {
+debug: bool, compiler_entry: bool) -> str {
     if gwc_cache_dir() == "" { return "" }
     let compiler = gwc_compiler_identity()
     if compiler == "" { return "" }
@@ -2510,6 +2522,8 @@ debug: bool) -> str {
         + chr(1) + "release" + chr(1) + (release ? "1" : "0")
         + chr(1) + "debug" + chr(1) + (debug ? "1" : "0")
         + chr(1) + "static" + chr(1) + (static_link ? "1" : "0")
+        + chr(1) + "compiler-entry" + chr(1)
+        + (compiler_entry ? "1" : "0")
         + chr(1) + "cc" + chr(1) + cc + mat.text
     return hex(sha256(bytes(material)))
 }
@@ -2816,7 +2830,7 @@ fn gwc_emit_cc(src: str, c_path: str, bin_path: str,
 label: str, do_check: bool, release: bool,
 static_link: bool, target: str,
 have_target: bool, out: str, strict: bool,
-debug: bool) -> int {
+debug: bool, compiler_entry: bool) -> int {
     let backend = gwc_cc_backend(static_link)
     if !have_target {
         backend = gwc_backend(static_link, release, debug)
@@ -2837,7 +2851,7 @@ debug: bool) -> int {
     if !do_check { gwc_convergence_check_or_exit(src) }
     let key = !have_target ? gwc_cache_key(src, do_check,
         release, static_link, backend.key_id, strict,
-        debug) : ""
+        debug, compiler_entry) : ""
     if gwc_cache_fetch(key, bin_path) {
         if backend.payload == "" { return -2 }
         if backend.opt_cc == "" { return -4 }
@@ -2887,7 +2901,8 @@ debug: bool) -> int {
             payload_declined = unsupported
             backend = gwc_cc_backend(static_link)
             key = gwc_cache_key(src, do_check, release,
-                static_link, backend.key_id, strict, debug)
+                static_link, backend.key_id, strict, debug,
+                compiler_entry)
             gwc_write_err("note: gwc " + label
             + ": the gwc-payload cannot provide '" + unsupported
             + "'; falling back to the system cc ('"
@@ -3093,6 +3108,18 @@ debug: bool) -> int {
             cc_args = append(cc_args, flag)
         }
     }
+    // --compiler-entry (build only; building gwc itself):
+    // the one build-time distinction between the compiler
+    // and a user program. The define makes the emitted
+    // runtime scrub an inherited GW_SANDBOX_ALLOW before
+    // main instead of sandboxing the compiler with its
+    // parent program's grant. Appended last so every
+    // pathway (cc, payload cc, payload tcc, aarch64)
+    // carries it; run/test/eval never pass it, and no
+    // source-level opt-out exists.
+    if compiler_entry {
+        cc_args = append(cc_args, "-DGW_COMPILER_ENTRY=1")
+    }
     let tool = backend.payload != ""
         ? (backend.opt_cc != ""
             ? "cc ('" + backend.opt_cc
@@ -3120,7 +3147,7 @@ debug: bool) -> int {
         backend.opt_cc = ""
         key = gwc_cache_key(src, do_check, release,
             static_link, backend.payload_key_id, strict,
-            debug)
+            debug, compiler_entry)
         if gwc_cache_fetch(key, bin_path) {
             delete_file(c_path)
             return -4
@@ -3157,6 +3184,10 @@ debug: bool) -> int {
         }
         cc_args = append(cc_args,
             path_join(path_join(pay, "lib"), "crtn.o"))
+        if compiler_entry {
+            cc_args = append(cc_args,
+                "-DGW_COMPILER_ENTRY=1")
+        }
         tool = "payload tcc ('" + cc_args[0] + "')"
         built = run_cmd(cc_args, timeout_ms, max_output)
     }
@@ -3270,7 +3301,8 @@ debug: bool) -> int {
 
 fn gwc_build(src: str, out: str, do_check: bool,
 release: bool, static_link: bool, target: str,
-have_target: bool, strict: bool, debug: bool) -> void {
+have_target: bool, strict: bool, debug: bool,
+compiler_entry: bool) -> void {
     if out == "" {
         // No temporary or cache path may be derived from
         // an empty output (they would land in the current
@@ -3299,7 +3331,7 @@ have_target: bool, strict: bool, debug: bool) -> void {
     }
     let code = gwc_emit_cc(src, c_path, bin_path, "build",
         do_check, release, static_link, target,
-        have_target, out, strict, debug)
+        have_target, out, strict, debug, compiler_entry)
     if code != 0 && code != -2 && code != -3 && code != -4
         && code != -5 && code != -6 && code != -7
         && code != -8 {
@@ -3357,7 +3389,7 @@ sandbox_os: bool) -> int {
     }
     let code = gwc_emit_cc(src, c_path, bin_path, "run",
         do_check, false, static_link, "", false, "",
-        strict, false)
+        strict, false, false)
     if code != 0 && code != -2 && code != -3 && code != -4
         && code != -5 && code != -6 {
         return code
@@ -3518,7 +3550,7 @@ sandbox_os: bool) -> void {
 fn gwc_build_stdin(out: str, have_out: bool,
 do_check: bool, release: bool, static_link: bool,
 target: str, have_target: bool, strict: bool,
-debug: bool) -> void {
+debug: bool, compiler_entry: bool) -> void {
     let path = gwc_temp_source("<stdin>",
         gwc_read_stdin_text())
     if !have_out {
@@ -3564,6 +3596,9 @@ debug: bool) -> void {
     if strict {
         sub_argv = append(sub_argv, "--strict-effects")
     }
+    if compiler_entry {
+        sub_argv = append(sub_argv, "--compiler-entry")
+    }
     sub_argv = append(sub_argv, path)
     sub_argv = append(sub_argv, "-o")
     sub_argv = append(sub_argv, out)
@@ -3573,10 +3608,12 @@ debug: bool) -> void {
 }
 
 fn main() {
-    // Inherited sandbox markers never sandbox the
-    // compiler itself; the --allow flags set them again,
-    // only around the program being run (see
-    // gwc_run_code).
+    // An inherited sandbox marker never sandboxes the
+    // compiler itself: a compiler-entry build (the
+    // official gwc) already scrubbed it in the runtime
+    // sandbox init, before main; clear it here too so no
+    // subprocess inherits it. --allow sets it again, only
+    // around the program being run (see gwc_run_code).
     unsetenv("GW_SANDBOX_ALLOW")
     unsetenv("GW_SANDBOX_FS")
     unsetenv("GW_SANDBOX_NET")
@@ -3676,7 +3713,8 @@ fn main() {
         // missing input is E_CLI missing input, -o/--target
         // without a value name the flag, all exit 1 with no
         // usage text. The gwc extensions are --no-check,
-        // --static, and a positional build output; run
+        // --static, --compiler-entry (build only), and a
+        // positional build output; run
         // program arguments come only after --, as in gw
         // (a bare extra argument is unexpected, not a
         // program argument).
@@ -3689,6 +3727,7 @@ fn main() {
         let have_debug = false
         let static_link = false
         let have_static = false
+        let compiler_entry = false
         let out_flag = ""
         let have_out = false
         let target = ""
@@ -3820,6 +3859,12 @@ fn main() {
             } else if arg == "--static" && !have_static {
                 static_link = true
                 have_static = true
+            } else if arg == "--compiler-entry" && is_build
+                && !compiler_entry {
+                // Build-only, like --release: on run it is
+                // unexpected, so a grant can never be
+                // silently dropped by a stray flag.
+                compiler_entry = true
             } else if arg == "--release" && is_build
                 && !release {
                 release = true
@@ -3885,14 +3930,15 @@ fn main() {
                 gwc_build_stdin(out,
                     have_out || have_positional, do_check,
                     release, static_link, target,
-                    have_target, strict, debug)
+                    have_target, strict, debug,
+                    compiler_entry)
             } else {
                 if !have_out && !have_positional {
                     out = gwc_default_output(input)
                 }
                 gwc_build(input, out, do_check, release,
                     static_link, target, have_target, strict,
-                    debug)
+                    debug, compiler_entry)
             }
         } else if input == "-" {
             gwc_run_stdin(prog_args, do_check, static_link,

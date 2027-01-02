@@ -34,6 +34,8 @@ FIXTURES = {
     "hdr.h": "int add(int a, int b);\n",
     "comp.wat": "(component)\n",
     "tri.gw": 'fn main() {\n    print("a??/b ??= c??(d")\n}\n',
+    "fs.gw": 'fn main() {\n    print(write_file("o.txt", "hi"))\n'
+             '    print(read_file("o.txt"))\n}\n',
 }
 
 # Checker programs: unknown-typed holes and match coverage.
@@ -352,6 +354,11 @@ CASES += [
      "gwc-only --no-check flag"),
     ("run-static", ["run", "--static", "{ok.gw}"], None,
      "gwc-only --static flag"),
+    ("build-compiler-entry",
+     ["build", "--compiler-entry", "{ok.gw}", "-o", "ce-bin"],
+     None, "gwc-only --compiler-entry flag"),
+    ("run-compiler-entry",
+     ["run", "--compiler-entry", "{ok.gw}"], None, None),
     ("build-o-missing", ["build", "{ok.gw}", "-o"], None, None),
     ("build-target-missing", ["build", "{ok.gw}", "--target"], None, None),
     ("build-target-bogus", ["build", "{ok.gw}", "--target", "bogus"], None, None),
@@ -394,15 +401,32 @@ CASES += [
 ]
 
 
+# An inherited GW_SANDBOX_ALLOW marker (the grant a parent
+# program was run under) must never sandbox the compiler
+# itself, empty, partial, or invalid -- gw ignores it and
+# a compiler-entry gwc scrubs it before main -- while the
+# program the compiler runs stays confined by exactly the
+# --allow grant (or unrestricted without one, the marker
+# cleared), never by the inherited value.
 ENV_CASES = [
     ("marker-empty-version", ["--version"],
-     {"GW_SANDBOX_ALLOW": ""},
-     "inherited marker sandboxes gwc itself (unfixed)"),
+     {"GW_SANDBOX_ALLOW": ""}, None),
     ("marker-fs-check", ["check", "ok.gw"],
-     {"GW_SANDBOX_ALLOW": "fs"},
-     "inherited marker sandboxes gwc itself (unfixed)"),
+     {"GW_SANDBOX_ALLOW": "fs"}, None),
+    ("marker-bogus-version", ["--version"],
+     {"GW_SANDBOX_ALLOW": "bogus"}, None),
+    ("marker-bogus-check", ["check", "ok.gw"],
+     {"GW_SANDBOX_ALLOW": "bogus"}, None),
     ("marker-full-check", ["check", "ok.gw"],
      {"GW_SANDBOX_ALLOW": "fs,net,env,process"}, None),
+    ("marker-empty-run-plain", ["run", "fs.gw"],
+     {"GW_SANDBOX_ALLOW": ""}, None),
+    ("marker-fs-run-allow-none",
+     ["run", "--allow=none", "fs.gw"],
+     {"GW_SANDBOX_ALLOW": "fs"}, None),
+    ("marker-empty-run-allow-fs",
+     ["run", "--allow=fs", "fs.gw"],
+     {"GW_SANDBOX_ALLOW": ""}, None),
 ]
 
 

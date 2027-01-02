@@ -40,7 +40,17 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         " * marker -- unknown, empty, or duplicated names, a list\n" +
         " * without its capability, a list with no grant at all --\n" +
         " * refuses to run at all (R012) rather than guessing a\n" +
-        " * wider grant. */\n" +
+        "   A compiler-entry binary (gwc itself, built\n" +
+        "   with GW_COMPILER_ENTRY; see gwc build\n" +
+        "   --compiler-entry) is the one exception: it\n" +
+        "   scrubs an inherited marker here, before main,\n" +
+        "   so the marker a parent program was granted\n" +
+        "   never sandboxes the compiler, matching gw.\n" +
+        "   The distinction is build-time only: a plain\n" +
+        "   build/run never defines it and no source-level\n" +
+        "   opt-out exists, so a sandboxed program cannot\n" +
+        "   widen its own grant; the grant gwc hands its\n" +
+        "   run child is set again around that child only. */\n" +
         "static int gw_sandbox_mask = -1;\n" +
         "static int gw_sandbox_ready = 0;\n" +
         "static char **gw_sandbox_fs_roots = NULL;\n" +
@@ -622,6 +632,10 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "static __attribute__((unused)) void gw_sandbox_init(void) {\n" +
         "    if (gw_sandbox_ready) return;\n" +
         "    gw_sandbox_ready = 1;\n" +
+        "#ifdef GW_COMPILER_ENTRY\n" +
+        "    unsetenv(\"GW_SANDBOX_ALLOW\");\n" +
+        "    return;\n" +
+        "#endif\n" +
         "    const char *spec = getenv(\"GW_SANDBOX_ALLOW\");\n" +
         "    const char *fs_spec = getenv(\"GW_SANDBOX_FS\");\n" +
         "    const char *net_spec = getenv(\"GW_SANDBOX_NET\");\n" +

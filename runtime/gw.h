@@ -143,7 +143,12 @@ void gc_init(int, char **);
  * exceptions) and TCP bind/connect to the granted ports
  * at kernel level, inherited by threads/subprocesses,
  * and refuses to run where Landlock cannot enforce it;
- * UDP/DNS itself and resource use stay ungoverned. */
+ * UDP/DNS itself and resource use stay ungoverned.
+ * A compiler-entry binary (gwc itself, built with
+ * GW_COMPILER_ENTRY) scrubs an inherited marker in
+ * gc_sandbox_init before user code, so the compiler
+ * is never sandboxed by its parent program's grant;
+ * plain builds never define it. */
 void gc_sandbox_init(void);
 void gc_sandbox_require_fs(void);
 void gc_sandbox_require_net(void);

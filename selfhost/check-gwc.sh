@@ -5,7 +5,10 @@
 # cc builds compiler A. Everything after that runs A/B/C only --
 # no ./gw invocation -- in a scratch directory:
 #   1. A checks gwc.gw itself (checker subset, in-process).
-#   2. A builds gwc.gw (check + emit + cc in one process) -> B.
+#   2. A builds gwc.gw (check + emit + cc in one process,
+#      --compiler-entry) -> B. A and C are cc-built with
+#      -DGW_COMPILER_ENTRY, so none of A/B/C is sandboxed
+#      by an inherited GW_SANDBOX_ALLOW marker, like gw.
 #   3. B emits gwc.gw to stage2.c; cc builds C; C emits gwc.gw
 #      to stage3.c; stage2.c == stage3.c byte for byte (the
 #      fixed point for the unified compiler).
@@ -57,7 +60,8 @@ echo "== stage 0: Rust bootstrap emits gwc.gw, cc builds compiler A"
 run_bounded ./gw run selfhost/emit.gw -- selfhost/gwc.gw \
     > "$work/stage1.c" 2> "$work/stage1.err" \
     || { cat "$work/stage1.err" >&2; fail "emit.gw rejects gwc.gw"; }
-run_bounded cc -O1 -o "$work/gwc-a" "$work/stage1.c" -lm \
+run_bounded cc -O1 -DGW_COMPILER_ENTRY=1 \
+    -o "$work/gwc-a" "$work/stage1.c" -lm \
     || fail "cc failed to build stage1.c (compiler A)"
 echo "compiler A built ($(wc -c < "$work/stage1.c") bytes of C)"
 
@@ -66,16 +70,24 @@ run_bounded "$work/gwc-a" check selfhost/gwc.gw \
     > "$work/check-self.out" 2>&1 \
     || { cat "$work/check-self.out" >&2; fail "A rejects gwc.gw"; }
 [ ! -s "$work/check-self.out" ] || fail "A check gwc.gw was not silent on success"
-run_bounded "$work/gwc-a" build selfhost/gwc.gw "$work/gwc-b" \
+run_bounded "$work/gwc-a" build --compiler-entry \
+    selfhost/gwc.gw "$work/gwc-b" \
     || fail "A build gwc.gw failed"
 [ -x "$work/gwc-b" ] || fail "compiler B missing after A build"
 echo "compiler B built by A (check + emit + cc, one process)"
+for marker in "" "fs" "bogus"; do
+    GW_SANDBOX_ALLOW="$marker" \
+        run_bounded "$work/gwc-b" --version > /dev/null \
+        || fail "B --version failed under inherited GW_SANDBOX_ALLOW='$marker'"
+done
+echo "compiler-entry ok: inherited sandbox marker does not sandbox B"
 
 echo "== stage 2: fixed point (B emits gwc.gw, C emits it again)"
 run_bounded "$work/gwc-b" emit selfhost/gwc.gw \
     > "$work/stage2.c" 2> "$work/stage2.err" \
     || { cat "$work/stage2.err" >&2; fail "B failed to emit gwc.gw"; }
-run_bounded cc -O1 -o "$work/gwc-c" "$work/stage2.c" -lm \
+run_bounded cc -O1 -DGW_COMPILER_ENTRY=1 \
+    -o "$work/gwc-c" "$work/stage2.c" -lm \
     || fail "cc failed to build stage2.c (compiler C)"
 run_bounded "$work/gwc-c" emit selfhost/gwc.gw \
     > "$work/stage3.c" 2> "$work/stage3.err" \

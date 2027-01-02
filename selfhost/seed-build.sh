@@ -98,8 +98,12 @@
 #      anything it imports without refreshing the seed (see
 #      update-seed.sh) and this step fails.
 #   4. gwc-seed builds selfhost/gwc.gw itself (check + emit +
-#      compile in one process) into the new gwc; the new gwc
-#      checks gwc.gw and emits it byte-identically to the
+#      compile in one process, --compiler-entry so the new
+#      gwc scrubs an inherited GW_SANDBOX_ALLOW marker
+#      instead of being sandboxed by its parent program's
+#      grant, like gw; the seed compile defines
+#      GW_COMPILER_ENTRY for gwc-seed the same way) into
+#      the new gwc; the new gwc checks gwc.gw and emits it byte-identically to the
 #      seed again.
 #   5. The new gwc checks, builds, and runs
 #      selfhost/fixture.gw (expected output 12503).
@@ -633,6 +637,7 @@ if [ "$use_payload" = 1 ]; then
         "-B$payload/lib/tcc" -nostdinc \
         "-I$payload/lib/tcc/include" "-I$payload/include" \
         -include "$payload/include/gw-tcc-compat.h" \
+        -DGW_COMPILER_ENTRY=1 \
         -nostdlib -static -o "$work/gwc-seed" \
         "$payload/lib/crt1.o" "$payload/lib/crti.o" \
         "$work/gwc-seed.c" "-L$payload/lib" -lc -lm \
@@ -652,7 +657,8 @@ else
     esac
     # $cflags and $pthread_flag are intentionally word-split.
     # shellcheck disable=SC2086
-    run_bounded "$cc" $cflags -w -o "$work/gwc-seed" \
+    run_bounded "$cc" $cflags -w -DGW_COMPILER_ENTRY=1 \
+        -o "$work/gwc-seed" \
         "$work/gwc-seed.c" $pthread_flag -lm \
         || fail "cc failed to build the seed C"
 fi
@@ -669,7 +675,8 @@ echo "fixed point ok: gwc-seed emit gwc.gw == seed C, byte for byte"
 
 echo "== self-build: gwc-seed builds gwc.gw into the new gwc"
 GW_NO_CACHE=1 GW_CACHE_DIR="$work/cache" \
-    run_bounded "$work/gwc-seed" build selfhost/gwc.gw -o "$work/gwc-new" \
+    run_bounded "$work/gwc-seed" build --compiler-entry \
+        selfhost/gwc.gw -o "$work/gwc-new" \
     || fail "gwc-seed cannot build selfhost/gwc.gw"
 [ -x "$work/gwc-new" ] || fail "new gwc missing after self-build"
 run_bounded "$work/gwc-new" check selfhost/gwc.gw > "$work/check2.out" 2>&1 \
@@ -680,6 +687,19 @@ run_bounded "$work/gwc-new" emit selfhost/gwc.gw > "$work/regen2.c" 2> "$work/em
 cmp -s "$work/gwc-seed.c" "$work/regen2.c" \
     || fail "new gwc emits different C than the seed: no fixed point"
 echo "self-build ok: new gwc checks gwc.gw and re-emits the seed C"
+# The compiler itself is never sandboxed by an inherited
+# marker (empty, partial, or invalid), like gw; a user
+# program under --allow still is (check-driver/cli-diff).
+for marker in "" "fs" "bogus"; do
+    got=$(GW_SANDBOX_ALLOW="$marker" \
+        run_bounded "$work/gwc-new" --version) \
+        || fail "new gwc --version failed under inherited GW_SANDBOX_ALLOW='$marker'"
+    case $got in
+        "Gwejh Code "*) ;;
+        *) fail "new gwc --version under marker '$marker' printed '$got'" ;;
+    esac
+done
+echo "compiler-entry ok: inherited sandbox marker does not sandbox gwc"
 
 echo "== fixture: new gwc checks, builds, and runs fixture.gw"
 run_bounded "$work/gwc-new" check selfhost/fixture.gw > "$work/fixture-check.out" 2>&1 \

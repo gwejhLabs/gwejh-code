@@ -74,7 +74,12 @@ static GW_NORETURN void fail(gc_int loc, const char *error) {
  * marker -- unknown, empty, or duplicated names, a list
  * without its capability, a list with no grant at all --
  * refuses to run at all (R012) rather than guessing a
- * wider grant. */
+ * wider grant. A compiler-entry binary (gwc itself,
+ * built with GW_COMPILER_ENTRY; see gwc build
+ * --compiler-entry) scrubs an inherited marker here,
+ * before user code, so it never sandboxes the
+ * compiler; plain builds never define it and no
+ * source-level opt-out exists. */
 static int gc_sandbox_mask = -1;
 static int gc_sandbox_ready = 0;
 static char **gc_sandbox_fs_roots = NULL;
@@ -656,6 +661,10 @@ static void gc_sandbox_apply_os(void) {
 void gc_sandbox_init(void) {
     if (gc_sandbox_ready) return;
     gc_sandbox_ready = 1;
+#ifdef GW_COMPILER_ENTRY
+    unsetenv("GW_SANDBOX_ALLOW");
+    return;
+#endif
     const char *spec = getenv("GW_SANDBOX_ALLOW");
     const char *fs_spec = getenv("GW_SANDBOX_FS");
     const char *net_spec = getenv("GW_SANDBOX_NET");
