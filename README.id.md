@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-2.1.7-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-2.1.8-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Linux%20%7C%20macOS-lightgrey)](#instalasi)
 
@@ -158,7 +158,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 2.1.7
+./gw --version  # Gwejh Code 2.1.8
 ```
 
 ## Langsung coba
@@ -354,7 +354,7 @@ mesinmu: `python3 benchmark/perf.py --runs 15 --timeout 20`.
 
 ## Status dan batasan
 
-Versi 2.1.7 adalah rilis awal untuk program CLI kecil. Binary
+Versi 2.1.8 adalah rilis awal untuk program CLI kecil. Binary
 `gw` jadi terbit untuk Android arm64, Linux x86-64 (platform
 acuan), Linux arm64, dan macOS arm64; build Windows dan 32-bit
 belum diterbitkan, seperti dijelaskan di bagian Instalasi.
@@ -472,6 +472,23 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **2.1.8** — seed Windows tahap 4-5: dynamic
+  loading lewat LoadLibrary/GetProcAddress,
+  sehingga loader sqlite dan https menjalankan
+  kode yang sama di Windows seperti di POSIX
+  (sqlite3.dll atau libssl di samping .exe
+  termuat; library yang hilang menjaga nilai
+  kegagalan yang sama), dan seed-build.sh
+  membangun `gw` self-host polos secara native di
+  Windows lewat cc sistem (MinGW gcc bawaan,
+  clang lewat CC, MSVC ditolak; tidak ada payload
+  Windows yang diklaim — jalur payload ditimbang
+  dan cc sistem yang dipilih). Job CI seed-windows
+  membuktikan titik tetap di runner Windows
+  native, dan leg release-nya fail-closed: arsip
+  Windows hanya ada bila bukti itu lulus di runner
+  release. Seed disegarkan sekali di rilis ini.
+
 - **2.1.7** — seed Windows tahap 1-3: runtime
   emitter self-host membangun dan berjalan sebagai
   .exe Windows — semantik socket Winsock,
@@ -551,31 +568,3 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   aset gwejh-code-<versi>-<platform>, termasuk
   berkas tunggal Android arm64. Seed disegarkan
   sekali di rilis ini.
-
-- **2.1.3** — keluarga regex Wasm, capture reader
-  E233, dan build self-host lebih cepat: backend
-  Wasm meng-inline regex_find, regex_find_all,
-  regex_split, regex_replace, dan regex_valid di
-  atas prelude Pike VM dengan slot capture,
-  prioritas greedy/lazy, advance empty-match native,
-  grup capture split, template replacement, dan
-  pesan regex_valid identik byte-per-byte dengan
-  native; deklarasi user membayangi hanya nama
-  regex-nya sendiri (kasus 86-regex-shadow), dan
-  builder append tanpa alias tumbuh di tempat
-  alih-alih menyalin per append, sehingga loop
-  builder 200.000 elemen jalan di host Wasm cocok
-  dengan `gw run`. Batas persis step-limit masih
-  bisa beda pada pola ekstrem. Kedua checker kini
-  menjaga capture reader spawn transitif dan handler
-  field tersimpan tetap hidup, sehingga tulisan
-  enclosing sesudah spawn adalah E233 yang menyebut
-  closure spawn, dan await menggabungkan reader.
-  Pruner payload `gw` self-host kini linear-time:
-  build hello 4,47 detik ke 1,18 detik median
-  dengan keluaran identik byte-per-byte, sisanya
-  kebanyakan re-hash manifest payload yang
-  disengaja. Perintahnya `gw` di mana-mana; compiler
-  self-host (nama internal gwc) dikirim bernama
-  `gw` di arsip selfhost dan Android. Seed
-  disegarkan sekali di rilis ini.

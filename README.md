@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs on Android ARM64, Linux x86-64/ARM64, and macOS ARM64. One build produces one executable.**
 
-[![Version](https://img.shields.io/badge/version-2.1.7-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.1.8-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Linux%20%7C%20macOS-lightgrey)](#installation)
 
@@ -157,7 +157,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 2.1.7
+./gw --version  # Gwejh Code 2.1.8
 ```
 
 ## Quick start
@@ -395,7 +395,7 @@ repeat it on yours: `python3 benchmark/perf.py --runs 15
 
 ## Status and limitations
 
-Version 2.1.7 is an early release aimed at small CLI programs.
+Version 2.1.8 is an early release aimed at small CLI programs.
 Prebuilt `gw` binaries are published for Android arm64, Linux
 x86-64 (the reference platform), Linux arm64, and macOS arm64;
 Windows and 32-bit builds are not published yet, as described
@@ -530,6 +530,23 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **2.1.8** — Windows seed stages 4-5: dynamic
+  loading through LoadLibrary/GetProcAddress, so
+  the sqlite and https loaders run the same code
+  on Windows as on POSIX (a bundled sqlite3.dll
+  or libssl beside the .exe loads; a missing
+  library keeps the same failure values), and
+  seed-build.sh builds the plain self-host `gw`
+  natively on Windows through a system cc (MinGW
+  gcc by default, clang via CC, MSVC refused; no
+  Windows payload is claimed — the payload route
+  was weighed and system cc chosen). The
+  seed-windows CI job proves the fixed point on a
+  native Windows runner, and the release leg is
+  fail-closed: a Windows archive exists only when
+  that proof passes on the release runner. Seed
+  refreshed once in this release.
+
 - **2.1.7** — Windows seed stages 1-3: the
   self-host emitter's runtime builds and runs as
   a Windows .exe — Winsock socket semantics,
@@ -605,30 +622,3 @@ stated plainly so you can decide whether the language fits your program.
   name with gwejh-code-<version>-<platform> asset
   names, including the Android arm64 single file.
   Seed refreshed once in this release.
-
-- **2.1.3** — Wasm regex family, E233 reader
-  captures, and faster self-host builds: the Wasm
-  backend inlines regex_find, regex_find_all,
-  regex_split, regex_replace, and regex_valid over a
-  Pike VM prelude with capture slots, greedy/lazy
-  priority, native empty-match advance, split
-  capture groups, replacement templates, and
-  regex_valid messages byte-identical to native; a
-  user declaration shadows only its own regex name
-  (case 86-regex-shadow), and an alias-free append
-  builder grows in place instead of copying per
-  append, so a 200,000-element builder loop runs in
-  the Wasm host matching `gw run`. The exact
-  step-limit boundary can still differ on extreme
-  patterns. Both checkers now keep transitive spawn
-  reader captures and stored field handlers live, so
-  an enclosing write after spawn is E233 naming the
-  spawn closure, and awaiting joins the reader. The
-  self-host `gw` payload pruner is linear-time:
-  hello build 4.47 s to 1.18 s median with
-  byte-identical output, the rest mostly the
-  deliberate payload manifest re-hash. The command
-  is `gw` everywhere; the self-host compiler
-  (internal name gwc) ships named `gw` in the
-  selfhost and Android archives. Seed refreshed
-  once in this release.

@@ -83,7 +83,7 @@ Requirements, system-cc route: `cc` (or `$CC`), `nice`,
 `timeout`/`gtimeout` where available (stock macOS has
 neither; commands then run under `nice` only, with a
 warning), and `sha256sum` or `shasum`. On Linux x86-64
-the default embed additionally builds the payload, which
+the default embed also builds the payload, which
 needs `make`, `tar`, `gzip`, `bzip2`, `timeout`,
 `sha256sum`, `find`, `sort`, and `xargs` once; if one is
 missing the build names it and produces the plain gwc
