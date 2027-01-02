@@ -82,9 +82,12 @@ still finds it) and exempts them from that guard;
 the payload fixture is 61,532 bytes and
 check-payload.sh passes on the refreshed seed-built
 gwc. The seed is refreshed once from
-the merged tree after this measurement; its
-provenance and sums are recorded in
-selfhost/seed/README.md. The pinned CI legs are
+the merged tree after this measurement (provenance
+04c87ba): 9,199,554 bytes, up from 8,698,501 at 2.0.7
+(1,422,742 gzipped against 1,346,806), the C-header
+bindgen tool and the scheduler/sandbox runtime
+outweighing the pruner fix; its provenance and sums
+are recorded in selfhost/seed/README.md. The pinned CI legs are
 runner-pending until their first green run on this
 tree.
 
