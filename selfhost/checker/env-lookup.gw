@@ -411,88 +411,59 @@ fn is_copy_ty(c: Checker, ty: str) -> bool {
         || map_has(c.enums, ty)
 }
 
-fn record_field_ty(c: Checker, record: str, field: str) -> str {
-    for name in concat([strip_generic(record)],
-        super_closure(c, strip_generic(record))) {
-        if map_has(c.records, name) {
-            for part in split(c.records[name], ";") {
-                let eq = index_of(part, "=")
-                if eq > 0 && substr(part, 0, eq) == field {
-                    let ty = substr(part, eq + 1, len(part))
-                    let tab = index_of(ty, "\t")
-                    if tab >= 0 { ty = substr(ty, 0, tab) }
-                    if map_has(c.record_params, name) {
-                        let params = split(c.record_params[name], " ")
-                        let args = type_params_of(record)
-                        if len(args) == len(params) {
-                            ty = subst_ty(ty, params, args)
-                        }
-                    }
-                    return ty
+fn record_field_ty_in(c: Checker, record: str, name: str,
+    field: str) -> str {
+    // Scan the "a=int;b=str" field list in place: splitting
+    // it allocated an array plus a string per field on every
+    // field access the checker and race pass typed.
+    let fields = c.records[name]
+    let needle = field + "="
+    let q_at = index_of(fields, needle)
+    while q_at >= 0 {
+        if q_at == 0 || substr(fields, q_at - 1, q_at) == ";" {
+            let ty = substr(fields, q_at + len(needle),
+                len(fields))
+            let semi = index_of(ty, ";")
+            if semi >= 0 { ty = substr(ty, 0, semi) }
+            let tab = index_of(ty, "\t")
+            if tab >= 0 { ty = substr(ty, 0, tab) }
+            if map_has(c.record_params, name) {
+                let params = split(c.record_params[name], " ")
+                let args = type_params_of(record)
+                if len(args) == len(params) {
+                    ty = subst_ty(ty, params, args)
                 }
             }
+            return ty
+        }
+        let rest = substr(fields, q_at + 1, len(fields))
+        let next = index_of(rest, needle)
+        q_at = next < 0 ? -1 : q_at + 1 + next
+    }
+    return ""
+}
+
+fn record_field_ty(c: Checker, record: str, field: str) -> str {
+    let base = strip_generic(record)
+    if map_has(c.records, base) {
+        let ty = record_field_ty_in(c, record, base, field)
+        if ty != "" { return ty }
+    }
+    if !map_has(c.supers, base) { return "" }
+    for name in super_closure(c, base) {
+        if map_has(c.records, name) {
+            let ty = record_field_ty_in(c, record, name, field)
+            if ty != "" { return ty }
         }
     }
     return ""
 }
 
 fn is_builtin(name: str) -> bool {
-    let names = ["print", "len", "sum", "min", "max", "cumsum", "range",
-        "str", "int", "float", "bool", "bytes", "hex", "unhex", "slice",
-        "append", "args", "input", "env", "exit", "now", "sleep_ms",
-        "yield_now", "select_recv",
-        "read_file", "write_file", "append_file", "read_bytes",
-        "write_bytes", "exists", "rand_bytes", "sha256", "sha512",
-        "hmac_sha256", "hkdf_sha256", "aes_gcm_encrypt",
-        "aes_gcm_decrypt", "aes_cbc_encrypt", "aes_cbc_decrypt",
-        "x25519_secret", "x25519_public", "x25519_shared", "tcp_connect",
-        "tcp_listen", "tcp_accept", "tcp_send", "tcp_recv", "tcp_close",
-        "contains", "starts_with", "ends_with", "index_of", "substr",
-        "map_has", "map_get", "map_keys", "map_values", "map_del",
-        "aes_gcm_decrypt_try", "aes_cbc_decrypt_try", "chmod_file",
-        "rename_file", "delete_file", "file_mode", "make_dir",
-        "write_file_atomic", "write_bytes_atomic", "now_ms",
-        "tcp_connect_timeout", "tcp_poll", "fd_poll", "fd_poll_write",
-        "tcp_recv_timeout", "tcp_send_nb", "tcp_set_nonblocking",
-        "tcp_port", "tcp_reactor_new", "tcp_reactor_add",
-        "tcp_reactor_mod", "tcp_reactor_del", "tcp_reactor_wait",
-        "tcp_reactor_close", "tcp_recv_nb", "zlib_compress", "zlib_decompress", "gzip_compress",
-        "gzip_decompress", "arena_mark", "arena_reset", "arena_used",
-        "term_raw", "read_key", "write_str", "regex_match", "regex_find",
-        "regex_find_all", "regex_replace", "regex_split", "regex_valid",
-        "split", "join", "trim", "trim_start", "trim_end", "lower",
-        "upper", "replace", "repeat", "pad_start", "pad_end", "sort",
-        "reverse", "array_contains", "array_index", "unique", "concat",
-        "first_opt", "last_opt", "get_or", "map_clear", "map_merge",
-        "floor", "ceil", "round", "trunc", "sqrt", "pow", "abs", "sign",
-        "clamp", "log", "exp", "sin", "cos", "tan", "asin", "acos",
-        "atan", "atan2", "pi", "e", "rand_int", "rand_float", "choice",
-        "shuffle", "wall_ms", "format_wib", "format_utc7", "date_parts", "parse_date",
-        "json_valid", "json_get_str", "json_get_int", "json_get_float",
-        "json_get_bool", "json_keys", "json_len", "json_stringify",
-        "json_escape", "base64_encode", "base64_decode", "url_encode",
-        "url_decode", "crc32", "sha1", "md5", "path_join",
-        "path_basename", "path_dirname", "path_extname", "list_dir",
-        "is_dir", "is_file", "file_size", "copy_file", "cwd", "home_dir",
-        "temp_dir", "env_get", "env_has", "env_set", "run_cmd",
-        "run_cmd_input", "assert", "assert_eq", "format", "type_name",
-        "is_none", "unwrap_or", "json_parse", "json_null", "json_bool",
-        "json_int", "json_float", "json_str", "json_array",
-        "json_object", "json_push", "json_set", "json_kind", "json_get",
-        "json_at", "json_as_str_or", "json_as_int_or",
-        "json_as_float_or", "json_as_bool_or", "log10", "hypot",
-        "is_nan", "is_inf", "is_finite", "gcd", "count_substr",
-        "split_ws", "parse_int_try", "parse_float_try", "path_stem",
-        "path_clean", "path_is_absolute", "path_is_within", "test_new",
-        "test_check", "test_done", "duration_str", "epoch_from_parts",
-        "iso8601", "ptr_alloc", "ptr_free", "ptr_from_int",
-        "ptr_is_null", "ptr_null", "ptr_read_byte", "ptr_read_float",
-        "ptr_read_int", "ptr_read_ptr", "ptr_str", "ptr_to_int",
-        "ptr_write_byte", "ptr_write_float", "ptr_write_int",
-        "ptr_write_ptr", "gc_collect", "gc_stats",
-        "gc_set_threshold", "chr", "ord", "channel", "https_request",
-        "spawn", "str_ptr"]
-    return name in names
+    // One padded literal: building the name array allocated
+    // ~200 strings on every call.
+    return contains(" print len sum min max cumsum range str int float bool bytes hex unhex slice append args input env exit now sleep_ms yield_now select_recv read_file write_file append_file read_bytes write_bytes exists rand_bytes sha256 sha512 hmac_sha256 hkdf_sha256 aes_gcm_encrypt aes_gcm_decrypt aes_cbc_encrypt aes_cbc_decrypt x25519_secret x25519_public x25519_shared tcp_connect tcp_listen tcp_accept tcp_send tcp_recv tcp_close contains starts_with ends_with index_of substr map_has map_get map_keys map_values map_del aes_gcm_decrypt_try aes_cbc_decrypt_try chmod_file rename_file delete_file file_mode make_dir write_file_atomic write_bytes_atomic now_ms tcp_connect_timeout tcp_poll fd_poll fd_poll_write tcp_recv_timeout tcp_send_nb tcp_set_nonblocking tcp_port tcp_reactor_new tcp_reactor_add tcp_reactor_mod tcp_reactor_del tcp_reactor_wait tcp_reactor_close tcp_recv_nb zlib_compress zlib_decompress gzip_compress gzip_decompress arena_mark arena_reset arena_used term_raw read_key write_str regex_match regex_find regex_find_all regex_replace regex_split regex_valid split join trim trim_start trim_end lower upper replace repeat pad_start pad_end sort reverse array_contains array_index unique concat first_opt last_opt get_or map_clear map_merge floor ceil round trunc sqrt pow abs sign clamp log exp sin cos tan asin acos atan atan2 pi e rand_int rand_float choice shuffle wall_ms format_wib format_utc7 date_parts parse_date json_valid json_get_str json_get_int json_get_float json_get_bool json_keys json_len json_stringify json_escape base64_encode base64_decode url_encode url_decode crc32 sha1 md5 path_join path_basename path_dirname path_extname list_dir is_dir is_file file_size copy_file cwd home_dir temp_dir env_get env_has env_set run_cmd run_cmd_input assert assert_eq format type_name is_none unwrap_or json_parse json_null json_bool json_int json_float json_str json_array json_object json_push json_set json_kind json_get json_at json_as_str_or json_as_int_or json_as_float_or json_as_bool_or log10 hypot is_nan is_inf is_finite gcd count_substr split_ws parse_int_try parse_float_try path_stem path_clean path_is_absolute path_is_within test_new test_check test_done duration_str epoch_from_parts iso8601 ptr_alloc ptr_free ptr_from_int ptr_is_null ptr_null ptr_read_byte ptr_read_float ptr_read_int ptr_read_ptr ptr_str ptr_to_int ptr_write_byte ptr_write_float ptr_write_int ptr_write_ptr gc_collect gc_stats gc_set_threshold chr ord channel https_request spawn str_ptr ",
+        " " + name + " ")
 }
 
 // All fields of a record, inherited first, as "name=type" with
@@ -1217,11 +1188,18 @@ fn expand_call_spreads(c: Checker, node: Node, start: int,
 // True when a statement tree contains a return with a value
 // (nested lambdas are hoisted out, so they never appear here).
 fn node_has_value_return(node: Node) -> bool {
-    if node.kind == "return" && len(node.kids) > 0 {
-        return true
-    }
-    for kid in node.kids {
-        if node_has_value_return(kid) { return true }
+    // Queue walk: recursing per link of a long flat chain
+    // in the body hit the recursion guard (binary chains
+    // lean left, ?? chains lean right).
+    let queue: [Node] = [node]
+    let q_at = 0
+    while q_at < len(queue) {
+        let cur = queue[q_at]
+        q_at += 1
+        if cur.kind == "return" && len(cur.kids) > 0 {
+            return true
+        }
+        for kid in cur.kids { queue = append(queue, kid) }
     }
     return false
 }

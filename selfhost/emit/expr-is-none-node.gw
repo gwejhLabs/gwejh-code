@@ -34,8 +34,12 @@ fn is_user_fn(ctx: EmitCtx, name: str) -> bool {
 fn literal_elem_type(kids: [Node], ctx: EmitCtx) -> str {
     let seen = ""
     let saw_none = false
+    let first_ty = ""
+    let first = true
     for kid in kids {
         let ty = node_type(kid, ctx)
+        if first { first_ty = ty }
+        first = false
         if kid.kind == "spread" && len(kid.kids) == 1 {
             let spread_ty = node_type(kid.kids[0], ctx)
             ty = is_array_type(spread_ty) ?
@@ -48,7 +52,7 @@ fn literal_elem_type(kids: [Node], ctx: EmitCtx) -> str {
             seen = ty
         }
     }
-    if seen == "" { return node_type(kids[0], ctx) }
+    if seen == "" { return first_ty }
     if saw_none && !is_any_optional_type(seen, ctx) {
         return opt_type_of(seen)
     }
@@ -194,7 +198,7 @@ fn node_type_inner(node: Node, ctx: EmitCtx) -> str {
         let snapshot = snapshot_scope(ctx)
         ctx.var_types[variable] = elem
         let proj = node_type(node.kids[0], ctx)
-        restore_scope(ctx, snapshot)
+        restore_scope_adopt(ctx, snapshot)
         if proj == "" || proj == "void" || proj == "none" {
             return ""
         }

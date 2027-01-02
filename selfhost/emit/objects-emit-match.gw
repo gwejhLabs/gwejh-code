@@ -139,7 +139,7 @@ fn copy_int_list(source: [int]) -> [int] {
 fn emit_scoped_block(node: Node, ctx: EmitCtx) -> str {
     let snapshot = snapshot_scope(ctx)
     let out = emit_block(node, ctx)
-    restore_scope(ctx, snapshot)
+    restore_scope_adopt(ctx, snapshot)
     return out
 }
 
@@ -153,7 +153,7 @@ fn emit_finally_block(node: Node, ctx: EmitCtx,
     restore_scope(ctx, snapshot)
     ctx.loop_depths = copy_int_list(loop_depths)
     let out = "{\n" + emit_block(node, ctx) + "}\n"
-    restore_scope(ctx, saved)
+    restore_scope_adopt(ctx, saved)
     ctx.loop_depths = saved_loops
     return out
 }

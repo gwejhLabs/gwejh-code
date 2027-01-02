@@ -66,19 +66,19 @@ fn emit_comprehension(node: Node, ctx: EmitCtx, want: str) -> str {
         !supported_type(result_ty, ctx) ||
         (!is_comp && proj_ty != "int" && proj_ty != "float") ||
         !kind_fits(proj_ty, proj, ctx) {
-        restore_scope(ctx, snapshot)
+        restore_scope_adopt(ctx, snapshot)
         return emit_fail(node.kind + " projection type " + proj_ty)
     }
     let filter_code = ""
     if node.kids[2].kind != "missing" {
         if node_type(node.kids[2], ctx) != "bool" {
-            restore_scope(ctx, snapshot)
+            restore_scope_adopt(ctx, snapshot)
             return emit_fail(node.kind + " filter needs bool")
         }
         filter_code = "if (" + emit_expr(node.kids[2], ctx) + ") "
     }
     let proj_code = emit_expr_want(proj, ctx, proj_ty)
-    restore_scope(ctx, snapshot)
+    restore_scope_adopt(ctx, snapshot)
     collect_signature(ctx, result_ty)
     let init_code = ""
     let update_code = ""

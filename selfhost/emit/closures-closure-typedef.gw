@@ -700,6 +700,19 @@ fn snapshot_scope(ctx: EmitCtx) -> [{str: str}] {
         copy_str_map(ctx.grow_state)]
 }
 
+// Adopt the snapshot maps instead of copying them again:
+// only where the snapshot is restored exactly once on
+// every path and never read afterwards.
+fn restore_scope_adopt(ctx: EmitCtx, snapshot: [{str: str}]) {
+    ctx.var_types = snapshot[0]
+    ctx.var_names = snapshot[1]
+    ctx.var_expr = snapshot[2]
+    ctx.cell_expr = snapshot[3]
+    if len(snapshot) > 4 {
+        ctx.grow_state = snapshot[4]
+    }
+}
+
 fn restore_scope(ctx: EmitCtx, snapshot: [{str: str}]) {
     ctx.var_types = copy_str_map(snapshot[0])
     ctx.var_names = copy_str_map(snapshot[1])

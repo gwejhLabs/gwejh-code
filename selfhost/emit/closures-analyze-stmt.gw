@@ -309,8 +309,16 @@ fn analyze_closures(fn_nodes: [Node], toplevel: [Node],
     let info = base.info
     let fn_rets = base.fn_rets
     let fn_params = base.fn_params
+    // Names once: node_rest allocates a substring, and the
+    // passes below asked for every name on every pass.
+    let fn_names: [str] = []
     for node in fn_nodes {
-        let name = node_rest(node)
+        fn_names = append(fn_names, node_rest(node))
+    }
+    let q_at = 0
+    for node in fn_nodes {
+        let name = fn_names[q_at]
+        q_at += 1
         if is_lambda_name(name) {
             let annotated = fn_annotated_return(node, info)
             if annotated != "" {
@@ -331,29 +339,35 @@ fn analyze_closures(fn_nodes: [Node], toplevel: [Node],
         let env = ScopeEnv{names: names, types: types,
             declared: declared}
         analyze_stmts(toplevel, env, "__toplevel", base, fn_nodes)
+        q_at = 0
         for node in fn_nodes {
-            if !is_lambda_name(node_rest(node)) {
+            if !is_lambda_name(fn_names[q_at]) {
                 analyze_fn_scope(node, base, fn_nodes)
             }
+            q_at += 1
         }
-        let done: [str] = []
+        let done: {str: bool} = {}
         let progress = true
         while progress {
             progress = false
+            q_at = 0
             for node in fn_nodes {
-                let name = node_rest(node)
+                let name = fn_names[q_at]
+                q_at += 1
                 if is_lambda_name(name) &&
-                    !contains_str(done, name) &&
+                    !map_has(done, name) &&
                     map_has(info.lambda_captures, name) {
                     analyze_fn_scope(node, base, fn_nodes)
-                    done = append(done, name)
+                    done[name] = true
                     progress = true
                 }
             }
         }
+        q_at = 0
         for node in fn_nodes {
-            let name = node_rest(node)
-            if is_lambda_name(name) && !contains_str(done, name) {
+            let name = fn_names[q_at]
+            q_at += 1
+            if is_lambda_name(name) && !map_has(done, name) {
                 emit_fail("lambda in an unsupported position")
                 return
             }

@@ -155,8 +155,33 @@ fn canon_path(path: str) -> str {
 fn emit_annotate_locs(node: Node, source: str) -> void {
     let data = bytes(source)
     let starts: [int] = [0]
+    let longest = 0
+    let line_start = 0
     for i in range(len(data)) {
-        if data[i] == 10 { starts = append(starts, i + 1) }
+        if data[i] == 10 {
+            if i - line_start > longest {
+                longest = i - line_start
+            }
+            line_start = i + 1
+            starts = append(starts, i + 1)
+        }
+    }
+    if len(data) - line_start > longest {
+        longest = len(data) - line_start
+    }
+    // Column counting scans from the line start per node,
+    // which is quadratic when a long flat chain sits on
+    // one line. For such sources precompute codepoint
+    // prefix counts once and answer columns in O(1).
+    let cp_prefix: [int] = []
+    if longest > 4096 {
+        cp_prefix = append(cp_prefix, 0)
+        for i in range(len(data)) {
+            let step = data[i] < 128 || data[i] >= 192
+                ? 1 : 0
+            cp_prefix = append(cp_prefix,
+                cp_prefix[i] + step)
+        }
     }
     let stack = node_stack_new()
     node_stack_push(stack, node, 0)
@@ -174,14 +199,19 @@ fn emit_annotate_locs(node: Node, source: str) -> void {
                 else { hi = mid - 1 }
             }
             let column = 1
-            let i = starts[lo]
-            while i < pos {
-                // Count code points: skip UTF-8
-                // continuation bytes.
-                if data[i] < 128 || data[i] >= 192 {
-                    column += 1
+            if len(cp_prefix) > 0 {
+                column = 1 + cp_prefix[pos]
+                    - cp_prefix[starts[lo]]
+            } else {
+                let i = starts[lo]
+                while i < pos {
+                    // Count code points: skip UTF-8
+                    // continuation bytes.
+                    if data[i] < 128 || data[i] >= 192 {
+                        column += 1
+                    }
+                    i += 1
                 }
-                i += 1
             }
             cur.raw = str((lo + 1) * 4294967296 + column)
         }

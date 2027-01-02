@@ -19,11 +19,13 @@ fn mark_var(ctx: EmitCtx, name: str, kind: str) {
 }
 
 fn emit_block(node: Node, ctx: EmitCtx) -> str {
-    let out = ""
+    // Chunk list joined once instead of a growing concat
+    // (and its grow-registry lookup) per statement.
+    let parts: [str] = []
     for kid in node.kids {
-        out = out + emit_stmt(kid, ctx)
+        parts = append(parts, emit_stmt(kid, ctx))
     }
-    return out
+    return join(parts, "")
 }
 
 // A type whose values ride the boxed exception payload (tag 5):
@@ -121,20 +123,28 @@ fn exc_boxed_type(ty: str, ctx: EmitCtx) -> bool {
 // is emitted instead.
 
 fn grow_contains_var(node: Node, name: str) -> bool {
-    if node.kind == "var" && node_rest(node) == name {
-        return true
-    }
-    for kid in node.kids {
-        if grow_contains_var(kid, name) { return true }
+    let queue: [Node] = [node]
+    let q_at = 0
+    while q_at < len(queue) {
+        let cur = queue[q_at]
+        q_at += 1
+        if cur.kind == "var" && node_rest(cur) == name {
+            return true
+        }
+        for kid in cur.kids { queue = append(queue, kid) }
     }
     return false
 }
 
 fn body_has_try(nodes: [Node]) -> bool {
-    for node in nodes {
-        if node.kind == "try" || body_has_try(node.kids) {
-            return true
-        }
+    let queue: [Node] = []
+    for node in nodes { queue = append(queue, node) }
+    let q_at = 0
+    while q_at < len(queue) {
+        let cur = queue[q_at]
+        q_at += 1
+        if cur.kind == "try" { return true }
+        for kid in cur.kids { queue = append(queue, kid) }
     }
     return false
 }
@@ -171,58 +181,83 @@ fn grow_readonly_method(name: str) -> bool {
 // element, stored assignment), where it would alias.
 fn grow_safe_expr(node: Node, name: str, ctx: EmitCtx,
     allow_bare: bool) -> bool {
-    if !grow_contains_var(node, name) { return true }
-    if node.kind == "var" { return allow_bare }
-    if node.kind == "binary" || node.kind == "unary" ||
-        node.kind == "index" || node.kind == "slice" ||
-        node.kind == "template" {
-        for kid in node.kids {
-            if !grow_safe_expr(kid, name, ctx, true) {
+    // One queue pass carrying each node's allow_bare flag.
+    // The recursive form re-ran grow_contains_var on every
+    // subtree, which is quadratic on a long chain that
+    // mentions the builder, and recursed per link besides.
+    let queue: [Node] = [node]
+    let flags: [bool] = [allow_bare]
+    let q_at = 0
+    while q_at < len(queue) {
+        let cur = queue[q_at]
+        let allow = flags[q_at]
+        q_at += 1
+        if cur.kind == "var" {
+            if node_rest(cur) == name && !allow {
                 return false
             }
+            continue
         }
-        return true
-    }
-    if node.kind == "call" {
-        if !grow_readonly_call(node_rest(node), ctx) {
-            return false
-        }
-        for kid in node.kids {
-            if !grow_safe_expr(kid, name, ctx, true) {
-                return false
+        if cur.kind == "binary" || cur.kind == "unary" ||
+            cur.kind == "index" || cur.kind == "slice" ||
+            cur.kind == "template" {
+            for kid in cur.kids {
+                queue = append(queue, kid)
+                flags = append(flags, true)
             }
+            continue
         }
-        return true
-    }
-    if node.kind == "method" || node.kind == "opt-method" {
-        if !grow_readonly_method(node_rest(node)) {
-            return false
-        }
-        for kid in node.kids {
-            if !grow_safe_expr(kid, name, ctx, true) {
-                return false
+        if cur.kind == "call" {
+            if !grow_readonly_call(node_rest(cur), ctx) {
+                // A non-readonly call mentioning the builder
+                // is unsafe; one that does not mention it is
+                // pruned whole, as the recursive form did.
+                if grow_contains_var(cur, name) {
+                    return false
+                }
+                continue
             }
-        }
-        return true
-    }
-    if node.kind == "choose" && len(node.kids) == 3 {
-        return grow_safe_expr(node.kids[0], name, ctx, true) &&
-            grow_safe_expr(node.kids[1], name, ctx,
-                allow_bare) &&
-            grow_safe_expr(node.kids[2], name, ctx, allow_bare)
-    }
-    if node.kind == "array" || node.kind == "tuple" ||
-        node.kind == "map" || node.kind == "record-lit" ||
-        node.kind == "some" || node.kind == "ok" ||
-        node.kind == "err" || node.kind == "spread" {
-        for kid in node.kids {
-            if !grow_safe_expr(kid, name, ctx, false) {
-                return false
+            for kid in cur.kids {
+                queue = append(queue, kid)
+                flags = append(flags, true)
             }
+            continue
         }
-        return true
+        if cur.kind == "method" || cur.kind == "opt-method" {
+            if !grow_readonly_method(node_rest(cur)) {
+                if grow_contains_var(cur, name) {
+                    return false
+                }
+                continue
+            }
+            for kid in cur.kids {
+                queue = append(queue, kid)
+                flags = append(flags, true)
+            }
+            continue
+        }
+        if cur.kind == "choose" && len(cur.kids) == 3 {
+            queue = append(queue, cur.kids[0])
+            flags = append(flags, true)
+            queue = append(queue, cur.kids[1])
+            flags = append(flags, allow)
+            queue = append(queue, cur.kids[2])
+            flags = append(flags, allow)
+            continue
+        }
+        if cur.kind == "array" || cur.kind == "tuple" ||
+            cur.kind == "map" || cur.kind == "record-lit" ||
+            cur.kind == "some" || cur.kind == "ok" ||
+            cur.kind == "err" || cur.kind == "spread" {
+            for kid in cur.kids {
+                queue = append(queue, kid)
+                flags = append(flags, false)
+            }
+            continue
+        }
+        if grow_contains_var(cur, name) { return false }
     }
-    return false
+    return true
 }
 
 // The right-hand parts of a concat-assign value
@@ -234,13 +269,25 @@ fn grow_concat_parts(node: Node, name: str) -> [Node] {
         len(node.kids) != 2 {
         return parts
     }
-    let left = node.kids[0]
-    if left.kind == "var" && node_rest(left) == name {
-        return append(parts, node.kids[1])
+    // Walk the left spine collecting right parts, then
+    // reverse: recursing per link hit the recursion guard
+    // on a long concat-assign chain.
+    let rights: [Node] = []
+    let cur = node
+    while cur.kind == "binary" && node_rest(cur) == "+"
+        && len(cur.kids) == 2 {
+        rights = append(rights, cur.kids[1])
+        cur = cur.kids[0]
     }
-    let inner = grow_concat_parts(left, name)
-    if len(inner) == 0 { return parts }
-    return append(inner, node.kids[1])
+    if cur.kind != "var" || node_rest(cur) != name {
+        return parts
+    }
+    let index = len(rights) - 1
+    while index >= 0 {
+        parts = append(parts, rights[index])
+        index -= 1
+    }
+    return parts
 }
 
 fn grow_safe_node(node: Node, name: str, ctx: EmitCtx) -> bool {
@@ -363,31 +410,42 @@ fn grow_safe_node(node: Node, name: str, ctx: EmitCtx) -> bool {
 
 fn grow_collect_names(node: Node, names: [str],
     in_loop: bool, loops: {str: bool}) -> [str] {
-    if node.kind == "assign" && len(node.kids) == 2 &&
-        node.kids[0].kind == "var" {
-        let name = node_rest(node.kids[0])
-        let hit = node_rest(node) == "+" ||
-            (node_rest(node) == "" &&
-                len(grow_concat_parts(node.kids[1], name)) > 0)
-        if hit && !list_has(names, name) {
-            names = append(names, name)
+    // Preorder with an explicit stack (depths carry the
+    // in-loop flag): recursing per link of a long flat
+    // chain hit the recursion guard. A loop body is every
+    // kid after the condition/source; a nested fn/lambda
+    // body is a new scope, so a builder there is not this
+    // function's loop builder.
+    let stack = node_stack_new()
+    node_stack_push(stack, node, in_loop ? 1 : 0)
+    while stack.top >= 0 {
+        let cur_loop = stack.depths[str(stack.top)] == 1
+        let cur = node_stack_pop(stack)
+        if cur.kind == "assign" && len(cur.kids) == 2 &&
+            cur.kids[0].kind == "var" {
+            let name = node_rest(cur.kids[0])
+            let hit = node_rest(cur) == "+" ||
+                (node_rest(cur) == "" &&
+                    len(grow_concat_parts(cur.kids[1], name)) > 0)
+            if hit && !list_has(names, name) {
+                names = append(names, name)
+            }
+            if hit && cur_loop {
+                loops[name] = true
+            }
         }
-        if hit && in_loop {
-            loops[name] = true
+        let is_loop = cur.kind == "while" ||
+            cur.kind == "for" || cur.kind == "for-pair"
+        let nested_fn = cur.kind == "fn" ||
+            cur.kind == "lambda"
+        let index = len(cur.kids) - 1
+        while index >= 0 {
+            let kid_loop = !nested_fn &&
+                (cur_loop || (is_loop && index > 0))
+            node_stack_push(stack, cur.kids[index],
+                kid_loop ? 1 : 0)
+            index -= 1
         }
-    }
-    // A loop body is every kid after the condition/source;
-    // a nested fn/lambda body is a new scope, so a builder
-    // there is not this function's loop builder.
-    let is_loop = node.kind == "while" ||
-        node.kind == "for" || node.kind == "for-pair"
-    let nested_fn = node.kind == "fn" ||
-        node.kind == "lambda"
-    for i in range(len(node.kids)) {
-        let kid_loop = !nested_fn &&
-            (in_loop || (is_loop && i > 0))
-        names = grow_collect_names(node.kids[i], names,
-            kid_loop, loops)
     }
     return names
 }
@@ -593,7 +651,7 @@ fn emit_stmt_inner(node: Node, ctx: EmitCtx) -> str {
         // in its own scope, like any other block.
         let snapshot = snapshot_scope(ctx)
         let inner = emit_block(node, ctx)
-        restore_scope(ctx, snapshot)
+        restore_scope_adopt(ctx, snapshot)
         return "{\n" + inner + "}\n"
     }
     if node.kind == "let-pattern" {
@@ -689,7 +747,7 @@ fn emit_stmt_inner(node: Node, ctx: EmitCtx) -> str {
         let bind_decl = declare_binding(ctx, name, bind_ty,
             bind_expr)
         let then_code = emit_block(node.kids[1], ctx)
-        restore_scope(ctx, snapshot)
+        restore_scope_adopt(ctx, snapshot)
         let out = "{ " + decl_of(ty, tmp, ctx) + " = " + emitted +
             "; if (" + cond + ") { " + bind_decl + then_code + "}"
         if len(node.kids) > 2 && len(node.kids[2].kids) > 0 {

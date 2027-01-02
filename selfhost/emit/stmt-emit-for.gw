@@ -69,7 +69,7 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
         }
         ctx.grow_depth -= 1
         ctx.loop_depths = ctx.loop_depths[0:len(ctx.loop_depths) - 1]
-        restore_scope(ctx, snapshot)
+        restore_scope_adopt(ctx, snapshot)
         return out
     }
     let ty = node_type(source, ctx)
@@ -141,7 +141,7 @@ fn emit_for(node: Node, ctx: EmitCtx) -> str {
     }
     ctx.grow_depth -= 1
     ctx.loop_depths = ctx.loop_depths[0:len(ctx.loop_depths) - 1]
-    restore_scope(ctx, snapshot)
+    restore_scope_adopt(ctx, snapshot)
     return out
 }
 
@@ -311,9 +311,11 @@ fn emit_fn_inner(node: Node, base: EmitCtx,
         "(" + (len(params) == 0 ? "void" : join(params, ", ")) +
         ") {\nGwExcState *_gw_st = gw_exc_state(); " +
         "(void)_gw_st; gw_enter(_gw_st);\n" + prologue
+    let body_parts: [str] = []
     for stmt in body {
-        out = out + emit_stmt(stmt, ctx)
+        body_parts = append(body_parts, emit_stmt(stmt, ctx))
     }
+    out = out + join(body_parts, "")
     if ctx.ret_type != "void" && ctx.ret_type != "" {
         out = out + "gw_leave(_gw_st);\n" +
             emit_default_return(ctx.ret_type, ctx)

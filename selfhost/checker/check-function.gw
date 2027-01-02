@@ -370,32 +370,43 @@ record CallWalk {
 // are separate function nodes, reached through their
 // __lambda_ variable reference, never entered here.
 fn collect_call_refs(node: Node, refs: [str]) -> [str] {
-    if node.kind == "call" {
-        refs = append(refs, strip_generic(header_rest(node)))
-    } else if node.kind == "method"
-        || node.kind == "opt-method" {
-        refs = append(refs, "." + word_at(node.text, 1))
-    } else if node.kind == "var" {
-        refs = append(refs, header_rest(node))
-    }
-    if node.kind == "comprehension" || node.kind == "reduce" {
-        // The Rust walk visits source, predicate, then the
-        // projection; the AST kids are projection, source,
-        // predicate.
-        if len(node.kids) > 1 {
-            refs = collect_call_refs(node.kids[1], refs)
+    // Preorder with an explicit stack: recursing per link
+    // of a long flat chain (a.b().b().b()...) hit the
+    // recursion guard, and the refs list it built held one
+    // duplicate edge per link for the graph walk below.
+    let stack = node_stack_new()
+    node_stack_push(stack, node, 0)
+    while stack.top >= 0 {
+        let cur = node_stack_pop(stack)
+        if cur.kind == "call" {
+            refs = append(refs, strip_generic(header_rest(cur)))
+        } else if cur.kind == "method"
+            || cur.kind == "opt-method" {
+            refs = append(refs, "." + word_at(cur.text, 1))
+        } else if cur.kind == "var" {
+            refs = append(refs, header_rest(cur))
         }
-        if len(node.kids) > 2
-            && node.kids[2].kind != "missing" {
-            refs = collect_call_refs(node.kids[2], refs)
+        if cur.kind == "comprehension" || cur.kind == "reduce" {
+            // The Rust walk visits source, predicate, then
+            // the projection; the AST kids are projection,
+            // source, predicate.
+            if len(cur.kids) > 0 {
+                node_stack_push(stack, cur.kids[0], 0)
+            }
+            if len(cur.kids) > 2
+                && cur.kids[2].kind != "missing" {
+                node_stack_push(stack, cur.kids[2], 0)
+            }
+            if len(cur.kids) > 1 {
+                node_stack_push(stack, cur.kids[1], 0)
+            }
+        } else {
+            let index = len(cur.kids) - 1
+            while index >= 0 {
+                node_stack_push(stack, cur.kids[index], 0)
+                index -= 1
+            }
         }
-        if len(node.kids) > 0 {
-            refs = collect_call_refs(node.kids[0], refs)
-        }
-        return refs
-    }
-    for kid in node.kids {
-        refs = collect_call_refs(kid, refs)
     }
     return refs
 }
@@ -492,7 +503,16 @@ functions: [Node]) -> void {
         let body = function.kind == "toplevel" ? function
             : function.kids[len(function.kids) - 1]
         let no_refs: [str] = []
+        let seen_refs: {str: bool} = {}
         for ref in collect_call_refs(body, no_refs) {
+            // One edge per distinct reference: a long chain
+            // naming the same method per link otherwise
+            // appended thousands of duplicate edges, and
+            // each append and each graph-walk pop copied
+            // the growing list (quadratic). First-occurrence
+            // order is kept, so the walk order is unchanged.
+            if map_has(seen_refs, ref) { continue }
+            seen_refs[ref] = true
             if starts_with(ref, ".") {
                 let method = substr(ref, 1, len(ref))
                 if map_has(method_index, method) {
