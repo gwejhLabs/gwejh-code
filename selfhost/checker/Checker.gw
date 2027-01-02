@@ -359,10 +359,17 @@ fn check_fn_name_of(node: Node) -> str {
     return header_rest(node)
 }
 
+// Text after the first space of the node header, cached on
+// the node: the checker asks for the same node's rest over
+// a million times on a compiler-sized file, and each answer
+// used to allocate a fresh substring feeding the GC.
 fn header_rest(node: Node) -> str {
+    if node.rest_set { return node.rest }
     let space = index_of(node.text, " ")
-    if space < 0 { return "" }
-    return substr(node.text, space + 1, len(node.text))
+    node.rest = space < 0 ? ""
+        : substr(node.text, space + 1, len(node.text))
+    node.rest_set = true
+    return node.rest
 }
 
 fn word_at(text: str, n: int) -> str {

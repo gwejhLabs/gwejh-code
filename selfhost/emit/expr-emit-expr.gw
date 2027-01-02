@@ -794,13 +794,15 @@ fn emit_method(node: Node, ctx: EmitCtx) -> str {
         ctx.var_types[tmp] = inner_base
         let kids: [Node] = [Node{kind: "var",
             text: "var " + tmp, kids: [], raw: "",
-            pos: node.pos, file: "", source: ""}]
+            pos: node.pos, file: "", source: "", rest: "",
+            rest_set: false}]
         for i in range(1, len(node.kids)) {
             kids = append(kids, node.kids[i])
         }
         let inner_node = Node{kind: "method",
             text: "method " + mname, kids: kids, raw: "",
-            pos: node.pos, file: "", source: ""}
+            pos: node.pos, file: "", source: "", rest: "",
+            rest_set: false}
         let call = emit_method(inner_node, ctx)
         if (mname == "try_recv" || mname == "recv_timeout") &&
             is_any_optional_type(inner_type(inner_base), ctx) {

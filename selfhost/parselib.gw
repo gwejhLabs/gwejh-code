@@ -35,7 +35,14 @@ import "lexlib.gw"
 // the node actually came from; they stay empty for a bare parse.
 record Node {
     kind: str, text: str, kids: [Node], raw: str, pos: int,
-    file: str, source: str
+    file: str, source: str,
+    // Lazy header_rest cache (checker/Checker.gw): rest is
+    // the text after the first space, computed on first use
+    // and reused after. text must not change once rest_set
+    // is true; every text mutation in the parser and the
+    // wasm cloner happens before any header_rest call on
+    // that node, and the checker never mutates text.
+    rest: str, rest_set: bool
 }
 
 // Explicit node stack for walks over a long flat chain, which
@@ -269,7 +276,8 @@ fn nd(p: Parser, kind: str, text: str) -> Node {
 fn nd_at(pos: int, kind: str, text: str) -> Node {
     let empty: [Node] = []
     return Node{kind: kind, text: text, kids: empty, raw: "",
-        pos: pos, file: "", source: ""}
+        pos: pos, file: "", source: "", rest: "",
+        rest_set: false}
 }
 
 // A binding match pattern, `case some(v)` / `case ok(v)` /

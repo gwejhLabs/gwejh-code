@@ -1146,7 +1146,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
     // is claimed or pinned in a trampoline pool (it has escaped
     // to foreign code and may be entered after the reset).
     // Every builtin here takes the
-    // GC mutex, so it cannot walk the block list while another
+    // GC mutex, so it cannot walk the block registry while another
     // thread allocates.
     out = out + "static __attribute__((unused)) long long " +
         "gw_arena_used(void) {\n" +
@@ -1173,9 +1173,12 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    gw_gc_note_thread();\n" +
         "    long long objects = 0, live = 0, garbage = 0;\n" +
         "    pthread_mutex_lock(&gw_gc_mutex);\n" +
-        "    for (GwGcBlock *b = gw_gc_blocks; b; b = b->next) {\n" +
+        "    for (size_t gw_i = 0; gw_i < gw_gc_blocks_len;\n" +
+        "         gw_i++) {\n" +
+        "        GwGcBlock *b = gw_gc_blocks[gw_i];\n" +
         "        objects++;\n" +
-        "        if (b->mark) live += (long long)b->size;\n" +
+        "        if (b->mark == gw_gc_gen)\n" +
+        "            live += (long long)b->size;\n" +
         "        else garbage += (long long)b->size;\n" +
         "    }\n" +
         "    pthread_mutex_unlock(&gw_gc_mutex);\n" +
@@ -1227,15 +1230,19 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "        return 0;\n" +
         "    }\n" +
         "    size_t seq = gw_arena_marks[at].seq;\n" +
-        "    GwGcBlock **link = &gw_gc_blocks;\n" +
-        "    while (*link) {\n" +
-        "        GwGcBlock *b = *link;\n" +
+        "    size_t gw_w = 0;\n" +
+        "    for (size_t gw_i = 0; gw_i < gw_gc_blocks_len;\n" +
+        "         gw_i++) {\n" +
+        "        GwGcBlock *b = gw_gc_blocks[gw_i];\n" +
         "        if (b->seq > seq) {\n" +
-        "            *link = b->next;\n" +
         "            gw_gc_live_bytes -= b->size;\n" +
         "            gw_gc_block_release(b);\n" +
-        "        } else link = &b->next;\n" +
+        "        } else {\n" +
+        "            b->index = gw_w;\n" +
+        "            gw_gc_blocks[gw_w++] = b;\n" +
+        "        }\n" +
         "    }\n" +
+        "    gw_gc_blocks_len = gw_w;\n" +
         "    gw_arena_marks_len = at;\n" +
         "    pthread_mutex_unlock(&gw_gc_mutex);\n" +
         "    return 1;\n}\n" +
