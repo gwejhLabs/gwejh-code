@@ -19,3 +19,29 @@ vendor/** linguist-vendored
 
 # Checked-in bootstrap seed: generated C, kept compressed.
 selfhost/seed/*.gz binary linguist-generated=true
+
+# Line endings are LF everywhere, Windows included: the
+# self-host fixed point compares emitted C byte for byte,
+# and CRLF .gw sources emit different C (proven by the
+# seed-windows CI failure), so checkout must not convert.
+*.gw text eol=lf
+*.txt text eol=lf
+*.sh text eol=lf
+*.md text eol=lf
+*.py text eol=lf
+*.rs text eol=lf
+*.json text eol=lf
+*.html text eol=lf
+*.yml text eol=lf
+*.svg text eol=lf
+*.sha256 text eol=lf
+*.h text eol=lf
+*.c text eol=lf
+*.wit text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.js text eol=lf
+Makefile text eol=lf
+LICENSE text eol=lf
+*.png binary
+*.bz2 binary
