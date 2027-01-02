@@ -33,6 +33,14 @@
 // the native runtime writes stdin first and only then reads,
 // so a child that fills its stdout pipe while still being
 // fed cannot stall this helper until the deadline.
+//
+// Windows: subprocesses are stage 3 of the port
+// (CreateProcess + anonymous pipes + job object, mirroring
+// runtime/gw_platform.h) and are not done. Until then the
+// emitted helper returns code -2 with a named error on
+// Windows instead of pretending to run anything, so a
+// Windows gwc can check and emit but its build/run (which
+// spawn a cc through run_cmd) fail with that message.
 
 import "../parselib.gw"
 
@@ -91,6 +99,12 @@ fn run_cmd_helpers() -> str {
         "    if (max_output < 0) max_output = 0;\n"
     out = out +
         "    if (max_output > 16777216) max_output = 16777216;\n" +
+        "#if defined(_WIN32)\n" +
+        "    (void)stdin_data; (void)timeout_ms; (void)max_output;\n" +
+        "    result.f2 = \"run_cmd unavailable on Windows yet \"\n" +
+        "        \"(subprocess port pending)\";\n" +
+        "    return result;\n" +
+        "#else\n" +
         "    char **cargv = (char **)malloc(\n" +
         "        sizeof(char *) * (size_t)(argv.len + 1));\n" +
         "    for (long long i = 0; i < argv.len; i++)\n" +
@@ -248,7 +262,9 @@ fn run_cmd_helpers() -> str {
         "        result.f2 = \"poll failed\";\n" +
         "    signal(SIGPIPE, old_sigpipe);\n" +
         "    free(cargv);\n" +
-        "    return result;\n}\n"
+        "    return result;\n" +
+        "#endif\n" +
+        "}\n"
     // The driver removes its temporaries and renames its
     // build output; both report success as bool, like native.
     out = out + "static __attribute__((unused)) int " +
@@ -260,6 +276,7 @@ fn run_cmd_helpers() -> str {
         "    gw_sandbox_require_fs_path(from);\n" +
         "    gw_sandbox_require_fs_path(to);\n" +
         "    return rename(from, to) == 0;\n}\n"
+        "    return gw_rename_replace(from, to) == 0;\n}\n" +
     // Non-overlapping occurrences, empty needle counts 0,
     // matching the native byte-oriented count_substr.
     out = out + "static __attribute__((unused)) long long " +

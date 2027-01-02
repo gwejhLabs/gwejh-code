@@ -479,11 +479,12 @@ jobs:
           set -o pipefail
           sh selfhost/check-seed-xplat.sh win32 2>&1 \
             | tee seed-windows.log
-      # The remaining port surface, counted from the seed C
-      # itself so the log shows exactly which POSIX calls a
-      # Windows runtime port still has to replace. This is
-      # an inventory, not a build claim: it passes while the
-      # blockers exist and shrinks as they are ported.
+      # The POSIX surface in the seed C, counted from the
+      # seed itself (guarded branches and the emitter's
+      # template strings included; see selfhost/WINDOWS.md
+      # for what each group does on Windows now). This is
+      # an inventory, not a build claim: the build/run proof
+      # is check-windows-emit.sh in the windows-exe jobs.
       - name: Inventory POSIX blockers in the seed C
         if: ${{ !cancelled() }}
         shell: bash
@@ -555,3 +556,95 @@ jobs:
           name: gw-${{ matrix.name }}
           path: ${{ matrix.bin }}
           if-no-files-found: error
+
+  # Real .exe proof, cross route: MinGW-w64 cross-links the
+  # emitted C plus runtime/gw.c (the exact flags backend.rs
+  # compile_cc uses on Windows), the PE import table is
+  # asserted (ws2_32/advapi32/kernel32), and Wine runs the
+  # .exe -- hello/GC, file, rand_bytes, TCP loopback echo,
+  # spawn/await -- with exact stdout. REQUIRE_RUN makes a
+  # linked-but-not-run .exe a failure. This leg exists
+  # because no .exe had ever been linked or run anywhere:
+  # check-platform.sh stub-compiles the _WIN32 branch when
+  # MinGW is absent, and seed-windows only probes the GC
+  # root scan. Added before any runner had verified it; the
+  # first green run is the proof, not this file.
+  windows-exe-cross:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install MinGW-w64 cross compiler and Wine
+        timeout-minutes: 10
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-mingw-w64-x86-64 wine64
+          x86_64-w64-mingw32-gcc --version | head -1
+          wine --version
+      - name: Build gw (for emit-c)
+        run: cargo build --release --locked
+      - name: Cross-link and Wine-run a real .exe
+        env:
+          GW_WINDOWS_EXE_REQUIRE_RUN: "1"
+          WINEDEBUG: "-all"
+        run: sh tools/check-windows-exe.sh target/release/gw
+      # The self-hosted emitter's C, same treatment: stages
+      # 1-2 of the seed port (shim/random/socket semantics)
+      # proven by an emitted probe under Wine, plus the seed
+      # C cross-linked into gwc.exe re-emitting gwc.gw
+      # byte-identically (the fixed point on Windows).
+      # run_cmd/https still return their named stage-3/4
+      # errors in the probe, asserted as such.
+      - name: Cross-link and Wine-run the emitted C and the seed
+        env:
+          GW_WINDOWS_EMIT_REQUIRE_RUN: "1"
+          GW_WINDOWS_EMIT_SEED: "1"
+          WINEDEBUG: "-all"
+        run: sh selfhost/check-windows-emit.sh target/release/gw
+
+  # Real .exe proof, native route: gw.exe itself (MSVC build)
+  # builds and runs a .gw program through the backend cc
+  # route with the runner's MinGW-w64 gcc -- the exact path
+  # a Windows user takes. The seed-windows job already
+  # relies on gcc being on PATH on this image; the locate
+  # step fails loudly with evidence if that stops being
+  # true instead of silently degrading to frontend-only.
+  # Added before any Windows runner had verified it.
+  windows-exe-native:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: MinGW-w64 gcc evidence (backend cc route needs it)
+        shell: bash
+        run: |
+          set -eu
+          uname -a
+          command -v gcc
+          gcc --version | head -1
+      - name: Build gw.exe
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - name: gw build/run a real .exe, PE imports asserted
+        shell: bash
+        env:
+          GW_WINDOWS_EXE_REQUIRE_RUN: "1"
+          CC: gcc
+        run: >-
+          sh tools/check-windows-exe.sh
+          target/x86_64-pc-windows-msvc/release/gw.exe
+      # The emitted C natively: gw.exe runs emit.gw, the
+      # runner's MinGW gcc links it, the .exe runs directly.
+      - name: Emit, link, and run the self-hosted runtime natively
+        shell: bash
+        env:
+          GW_WINDOWS_EMIT_REQUIRE_RUN: "1"
+          CC: gcc
+        run: >-
+          sh selfhost/check-windows-emit.sh
+          target/x86_64-pc-windows-msvc/release/gw.exe

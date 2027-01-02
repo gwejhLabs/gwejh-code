@@ -1,30 +1,40 @@
 // TCP socket helpers for the emitted C runtime, matching
 // the native tcp_* builtin semantics (error -1, empty
-// bytes on timeout or close).
+// bytes on timeout or close). Every OS call goes through
+// the gw_sock_* shim in stmt-c-header.gw (stage 2 of the
+// Windows port): handles are pointer-sized (SOCKET on
+// Windows), readiness is poll/WSAPoll, nonblocking is
+// fcntl/ioctlsocket, and errors read errno/WSAGetLastError
+// through the shim predicates. The reactor keeps epoll on
+// Linux and the shim poll everywhere else.
 fn c_header_tcp() -> str {
     let out = ""
     out = out +
         "static __attribute__((unused)) int gw_tcp_valid_fd(long long fd) {\n" +
+        "#if defined(_WIN32)\n" +
+        "    return fd >= 0;\n" +
+        "#else\n" +
         "    return fd >= 0 && fd <= 2147483647LL;\n" +
+        "#endif\n" +
         "}\n" +
         "static __attribute__((unused)) long long gw_tcp_listen(long long port) {\n    gw_sandbox_require_net();\n" +
         "    if (port < 0 || port > 65535) return -1;\n" +
         "    gw_sandbox_require_net_listen(port);\n" +
-        "    int fd = socket(AF_INET, SOCK_STREAM, 0);\n" +
-        "    if (fd < 0) return -1;\n" +
-        "    int yes = 1;\n" +
-        "    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));\n" +
+        "    GwSock fd = gw_sock_create(AF_INET, SOCK_STREAM, 0);\n" +
+        "    if (fd == GW_SOCK_INVALID) return -1;\n" +
+        "    gw_sock_setopt_int(fd, SOL_SOCKET, SO_REUSEADDR, 1);\n" +
         "    struct sockaddr_in addr;\n" +
         "    memset(&addr, 0, sizeof(addr));\n" +
         "    addr.sin_family = AF_INET;\n" +
         "    addr.sin_addr.s_addr = htonl(INADDR_ANY);\n" +
         "    addr.sin_port = htons((unsigned short)port);\n" +
-        "    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||\n" +
-        "        listen(fd, 4096) != 0) {\n" +
-        "        close(fd);\n" +
+        "    if (gw_sock_bind(fd, (struct sockaddr *)&addr,\n" +
+        "            (int)sizeof(addr)) != 0 ||\n" +
+        "        gw_sock_listen(fd, 4096) != 0) {\n" +
+        "        gw_sock_close(fd);\n" +
         "        return -1;\n" +
         "    }\n" +
-        "    return gw_sandbox_register_fd(fd);\n" +
+        "    return gw_sandbox_register_fd((long long)fd);\n" +
         "}\n" +
                 "static long long gw_tcp_accept_impl(long long);\n" +
         "struct GwTcpAcceptJob { long long fd; long long result; };\n" +
@@ -36,11 +46,13 @@ fn c_header_tcp() -> str {
         "}\n" +
         "static __attribute__((unused)) long long gw_tcp_accept_impl(long long fd) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
-        "    int client;\n" +
+        "    GwSock client;\n" +
         "    do {\n" +
-        "        client = accept((int)fd, NULL, NULL);\n" +
-        "    } while (client < 0 && errno == EINTR);\n" +
-        "    return gw_sandbox_register_fd(client);\n" +
+        "        client = gw_sock_accept((GwSock)fd);\n" +
+        "    } while (client == GW_SOCK_INVALID &&\n" +
+        "        gw_sock_interrupted(gw_sock_error()));\n" +
+        "    if (client == GW_SOCK_INVALID) return -1;\n" +
+        "    return gw_sandbox_register_fd((long long)client);\n" +
         "}\n" +
                 "static long long gw_tcp_send_impl(long long, GwBytes);\n" +
         "struct GwTcpSendJob { long long fd; GwBytes data; long long result; };\n" +
@@ -54,9 +66,10 @@ fn c_header_tcp() -> str {
         "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
         "    long long done = 0;\n" +
         "    while (done < data.len) {\n" +
-        "        ssize_t sent = send((int)fd, data.data + done,\n" +
-        "            (size_t)(data.len - done), MSG_NOSIGNAL);\n" +
-        "        if (sent < 0 && errno == EINTR) continue;\n" +
+        "        long long sent = gw_sock_send((GwSock)fd,\n" +
+        "            data.data + done, data.len - done);\n" +
+        "        if (sent < 0 && gw_sock_interrupted(gw_sock_error()))\n" +
+        "            continue;\n" +
         "        if (sent <= 0) return -1;\n" +
         "        done += sent;\n" +
         "    }\n" +
@@ -76,10 +89,10 @@ fn c_header_tcp() -> str {
         "    if (!gw_tcp_valid_fd(fd) || max <= 0) return out;\n" +
         "    if (max > 67108864) max = 67108864;\n" +
         "    unsigned char *buf = malloc((size_t)max);\n" +
-        "    ssize_t got;\n" +
+        "    long long got;\n" +
         "    do {\n" +
-        "        got = recv((int)fd, buf, (size_t)max, 0);\n" +
-        "    } while (got < 0 && errno == EINTR);\n" +
+        "        got = gw_sock_recv((GwSock)fd, buf, max);\n" +
+        "    } while (got < 0 && gw_sock_interrupted(gw_sock_error()));\n" +
         "    if (got <= 0) { free(buf); return out; }\n" +
         "    out.data = buf;\n" +
         "    out.len = got;\n" +
@@ -98,17 +111,18 @@ fn c_header_tcp() -> str {
         "}\n" +
         "static __attribute__((unused)) int gw_tcp_poll_impl(long long fd, long long timeout_ms) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
-        "    struct pollfd pfd;\n" +
-        "    pfd.fd = (int)fd;\n" +
-        "    pfd.events = POLLIN;\n" +
+        "    GwPollFd pfd;\n" +
+        "    pfd.fd = (GwSock)fd;\n" +
+        "    pfd.events = GW_POLLIN;\n" +
         "    pfd.revents = 0;\n" +
         "    int rc;\n" +
         "    do {\n" +
-        "        rc = poll(&pfd, 1, timeout_ms < 0 ? -1 : (int)timeout_ms);\n" +
-        "    } while (rc < 0 && errno == EINTR);\n" +
+        "        rc = gw_sock_poll(&pfd, 1,\n" +
+        "            timeout_ms < 0 ? -1 : (int)timeout_ms);\n" +
+        "    } while (rc < 0 && gw_sock_interrupted(gw_sock_error()));\n" +
         "    if (rc < 0) return -1;\n" +
         "    if (rc == 0) return 0;\n" +
-        "    return (pfd.revents & (POLLIN | POLLHUP | POLLERR)) ? 1 : 0;\n" +
+        "    return (pfd.revents & (GW_POLLIN | GW_POLLHUP | GW_POLLERR)) ? 1 : 0;\n" +
         "}\n" +
         "static __attribute__((unused)) GwBytes gw_tcp_recv_timeout(long long fd, long long max, long long timeout_ms) {\n" +
         "    GwBytes empty; empty.data = (unsigned char *)\"\"; empty.len = 0;\n" +
@@ -117,7 +131,7 @@ fn c_header_tcp() -> str {
         "    return gw_tcp_recv_exact(fd, max);\n" +
         "}\n" +
         "static __attribute__((unused)) void gw_tcp_close(long long fd) {\n" +
-        "    if (gw_tcp_valid_fd(fd) && gw_sandbox_close_fd(fd)) close((int)fd);\n"
+        "    if (gw_tcp_valid_fd(fd) && gw_sandbox_close_fd(fd)) gw_sock_close((GwSock)fd);\n"
     out = out +
         "}\n" +
                 "static long long gw_tcp_connect_timeout_impl(const char *, long long, long long);\n" +
@@ -138,6 +152,7 @@ fn c_header_tcp() -> str {
         "    hints.ai_socktype = SOCK_STREAM;\n" +
         "    hints.ai_family = AF_UNSPEC;\n" +
         "    struct addrinfo *result = NULL;\n" +
+        "    if (gw_sock_init() != 0) return -1;\n" +
         "    if (getaddrinfo(host, port_text, &hints, &result) != 0) return -1;\n" +
         "    struct timespec ts;\n" +
         "    clock_gettime(CLOCK_MONOTONIC, &ts);\n" +
@@ -145,35 +160,34 @@ fn c_header_tcp() -> str {
         "        timeout_ms;\n" +
         "    long long fd = -1;\n" +
         "    for (struct addrinfo *ai = result; ai && fd < 0; ai = ai->ai_next) {\n" +
-        "        int candidate = socket(ai->ai_family, ai->ai_socktype,\n" +
-        "            ai->ai_protocol);\n" +
-        "        if (candidate < 0) continue;\n" +
-        "        int flags = fcntl(candidate, F_GETFL, 0);\n" +
-        "        fcntl(candidate, F_SETFL, flags | O_NONBLOCK);\n" +
-        "        int connected = connect(candidate, ai->ai_addr,\n" +
-        "            ai->ai_addrlen) == 0;\n" +
-        "        if (!connected && errno == EINPROGRESS) {\n" +
+        "        GwSock candidate = gw_sock_create(ai->ai_family,\n" +
+        "            ai->ai_socktype, ai->ai_protocol);\n" +
+        "        if (candidate == GW_SOCK_INVALID) continue;\n" +
+        "        gw_sock_set_nonblocking(candidate, 1);\n" +
+        "        int connected = gw_sock_connect(candidate, ai->ai_addr,\n" +
+        "            (int)ai->ai_addrlen) == 0;\n" +
+        "        if (!connected &&\n" +
+        "            gw_sock_in_progress(gw_sock_error())) {\n" +
         "            clock_gettime(CLOCK_MONOTONIC, &ts);\n" +
         "            long long wait = deadline -\n" +
         "                (ts.tv_sec * 1000 + ts.tv_nsec / 1000000);\n" +
-        "            struct pollfd pfd;\n" +
+        "            GwPollFd pfd;\n" +
         "            pfd.fd = candidate;\n" +
-        "            pfd.events = POLLOUT;\n" +
+        "            pfd.events = GW_POLLOUT;\n" +
         "            pfd.revents = 0;\n" +
-        "            if (wait >= 0 && poll(&pfd, 1, (int)wait) > 0 &&\n" +
-        "                !(pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {\n" +
+        "            if (wait >= 0 && gw_sock_poll(&pfd, 1, (int)wait) > 0 &&\n" +
+        "                !(pfd.revents & (GW_POLLERR | GW_POLLHUP | GW_POLLNVAL))) {\n" +
         "                int error = 0;\n" +
-        "                socklen_t size = sizeof(error);\n" +
-        "                connected = getsockopt(candidate, SOL_SOCKET,\n" +
-        "                    SO_ERROR, &error, &size) == 0 && error == 0;\n" +
+        "                connected = gw_sock_getsockopt_int(candidate,\n" +
+        "                    SOL_SOCKET, SO_ERROR, &error) == 0 && error == 0;\n" +
         "            }\n" +
         "        }\n"
     out = out +
         "        if (connected) {\n" +
-        "            fcntl(candidate, F_SETFL, flags);\n" +
-        "            fd = candidate;\n" +
+        "            gw_sock_set_nonblocking(candidate, 0);\n" +
+        "            fd = (long long)candidate;\n" +
         "        } else {\n" +
-        "            close(candidate);\n" +
+        "            gw_sock_close(candidate);\n" +
         "        }\n" +
         "    }\n" +
         "    freeaddrinfo(result);\n" +
@@ -185,8 +199,9 @@ fn c_header_tcp() -> str {
         "static __attribute__((unused)) long long gw_tcp_port(long long fd) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
         "    struct sockaddr_in addr;\n" +
-        "    socklen_t size = sizeof(addr);\n" +
-        "    if (getsockname((int)fd, (struct sockaddr *)&addr, &size) != 0) {\n" +
+        "    int size = (int)sizeof(addr);\n" +
+        "    if (gw_sock_getsockname((GwSock)fd,\n" +
+        "            (struct sockaddr *)&addr, &size) != 0) {\n" +
         "        return -1;\n" +
         "    }\n" +
         "    return ntohs(addr.sin_port);\n" +
@@ -198,20 +213,17 @@ fn c_header_tcp() -> str {
         "static __attribute__((unused)) long long gw_tcp_send_nb(long long fd, GwBytes data) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
         "    if (!data.len) return 0;\n" +
-        "    ssize_t sent;\n" +
+        "    long long sent;\n" +
         "    do {\n" +
-        "        sent = send((int)fd, data.data, (size_t)data.len,\n" +
-        "            MSG_NOSIGNAL | MSG_DONTWAIT);\n" +
-        "    } while (sent < 0 && errno == EINTR);\n" +
-        "    if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;\n" +
+        "        sent = gw_sock_send_dontwait((GwSock)fd, data.data,\n" +
+        "            data.len);\n" +
+        "    } while (sent < 0 && gw_sock_interrupted(gw_sock_error()));\n" +
+        "    if (sent < 0 && gw_sock_would_block(gw_sock_error())) return 0;\n" +
         "    return sent < 0 ? -1 : sent;\n" +
         "}\n" +
         "static __attribute__((unused)) int gw_tcp_set_nonblocking(long long fd, int on) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    if (!gw_tcp_valid_fd(fd)) return 0;\n" +
-        "    int flags = fcntl((int)fd, F_GETFL, 0);\n" +
-        "    if (flags < 0) return 0;\n" +
-        "    flags = on ? flags | O_NONBLOCK : flags & ~O_NONBLOCK;\n" +
-        "    return fcntl((int)fd, F_SETFL, flags) == 0;\n" +
+        "    return gw_sock_set_nonblocking((GwSock)fd, on) == 0;\n" +
         "}\n" +
         "static __attribute__((unused)) GwArrBytes gw_tcp_recv_nb(long long fd, long long max) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    GwArrBytes out; out.data = NULL; out.len = 0;\n" +
@@ -223,12 +235,12 @@ fn c_header_tcp() -> str {
         "    }\n" +
         "    if (max > 67108864) max = 67108864;\n" +
         "    unsigned char *buf = malloc((size_t)max);\n" +
-        "    ssize_t got;\n"
+        "    long long got;\n"
     out = out +
         "    do {\n" +
-        "        got = recv((int)fd, buf, (size_t)max, MSG_DONTWAIT);\n" +
-        "    } while (got < 0 && errno == EINTR);\n" +
-        "    if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {\n" +
+        "        got = gw_sock_recv_dontwait((GwSock)fd, buf, max);\n" +
+        "    } while (got < 0 && gw_sock_interrupted(gw_sock_error()));\n" +
+        "    if (got < 0 && gw_sock_would_block(gw_sock_error())) {\n" +
         "        return out;\n" +
         "    }\n" +
         "    out.data = malloc(sizeof(GwBytes));\n" +
@@ -242,7 +254,7 @@ fn c_header_tcp() -> str {
         "    }\n" +
         "    return out;\n" +
         "}\n" +
-        "typedef struct { int fd; int want_write; } GwReactorEntry;\n" +
+        "typedef struct { long long fd; int want_write; } GwReactorEntry;\n" +
         "typedef struct {\n" +
         "    int used;\n" +
         "    int epfd;\n" +
@@ -262,7 +274,7 @@ fn c_header_tcp() -> str {
         "    GwReactor *reactor = &gw_reactors[handle - 1];\n" +
         "    return reactor->used ? reactor : NULL;\n" +
         "}\n" +
-        "static GwReactorEntry *gw_reactor_entry(GwReactor *reactor, int fd) {\n" +
+        "static GwReactorEntry *gw_reactor_entry(GwReactor *reactor, long long fd) {\n" +
         "    for (size_t i = 0; i < reactor->len; i++) {\n" +
         "        if (reactor->entries[i].fd == fd) return &reactor->entries[i];\n" +
         "    }\n" +
@@ -312,7 +324,7 @@ fn c_header_tcp() -> str {
         "        pthread_mutex_unlock(&gw_reactor_mutex);\n" +
         "        return 0;\n" +
         "    }\n" +
-        "    GwReactorEntry *entry = gw_reactor_entry(reactor, (int)fd);\n" +
+        "    GwReactorEntry *entry = gw_reactor_entry(reactor, fd);\n" +
         "    if ((op == 0 && entry) || (op != 0 && !entry)) {\n" +
         "        pthread_mutex_unlock(&gw_reactor_mutex);\n" +
         "        return 0;\n" +
@@ -341,7 +353,7 @@ fn c_header_tcp() -> str {
         "            reactor->entries = grown;\n" +
         "            reactor->cap = cap;\n" +
         "        }\n" +
-        "        reactor->entries[reactor->len].fd = (int)fd;\n" +
+        "        reactor->entries[reactor->len].fd = fd;\n" +
         "        reactor->entries[reactor->len].want_write = want_write != 0;\n" +
         "        reactor->len += 1;\n" +
         "    } else if (op == 1) {\n" +
@@ -370,7 +382,9 @@ fn c_header_tcp() -> str {
         "    pthread_mutex_lock(&gw_reactor_mutex);\n" +
         "    GwReactor *reactor = gw_reactor_of(handle);\n" +
         "    if (reactor) {\n" +
+        "#if defined(__linux__)\n" +
         "        if (reactor->epfd >= 0) close(reactor->epfd);\n" +
+        "#endif\n" +
         "        reactor->epfd = -1;\n" +
         "        reactor->used = 0;\n" +
         "        reactor->len = 0;\n" +
@@ -429,7 +443,7 @@ fn c_header_tcp() -> str {
         "        if (timeout_ms > 0) gw_sleep_ms(timeout_ms);\n" +
         "        return out;\n" +
         "    }\n" +
-        "    struct pollfd *pfds = malloc(count * sizeof(*pfds));\n" +
+        "    GwPollFd *pfds = malloc(count * sizeof(*pfds));\n" +
         "    pthread_mutex_lock(&gw_reactor_mutex);\n" +
         "    reactor = gw_reactor_of(handle);\n" +
         "    if (!reactor || reactor->len != count) {\n"
@@ -438,9 +452,9 @@ fn c_header_tcp() -> str {
         "        return out;\n" +
         "    }\n" +
         "    for (size_t i = 0; i < count; i++) {\n" +
-        "        pfds[i].fd = reactor->entries[i].fd;\n" +
-        "        pfds[i].events = POLLIN |\n" +
-        "            (reactor->entries[i].want_write ? POLLOUT : 0);\n" +
+        "        pfds[i].fd = (GwSock)reactor->entries[i].fd;\n" +
+        "        pfds[i].events = GW_POLLIN |\n" +
+        "            (reactor->entries[i].want_write ? GW_POLLOUT : 0);\n" +
         "        pfds[i].revents = 0;\n" +
         "    }\n" +
         "    pthread_mutex_unlock(&gw_reactor_mutex);\n" +
@@ -449,9 +463,10 @@ fn c_header_tcp() -> str {
         "    for (;;) {\n" +
         "        long long wait = timeout_ms < 0 ? -1 : deadline - gw_now_ms();\n" +
         "        if (timeout_ms >= 0 && wait < 0) wait = 0;\n" +
-        "        ready = poll(pfds, (int)count,\n" +
+        "        ready = gw_sock_poll(pfds, (int)count,\n" +
         "            wait > 2147483647LL ? 2147483647 : (int)wait);\n" +
-        "        if (ready >= 0 || errno != EINTR) break;\n" +
+        "        if (ready >= 0 ||\n" +
+        "            !gw_sock_interrupted(gw_sock_error())) break;\n" +
         "        if (timeout_ms >= 0 && gw_now_ms() >= deadline) {\n" +
         "            ready = 0;\n" +
         "            break;\n" +
@@ -463,11 +478,11 @@ fn c_header_tcp() -> str {
         "    for (size_t i = 0; i < count && at < ready * 2; i++) {\n" +
         "        if (!pfds[i].revents) continue;\n" +
         "        long long flags = 0;\n" +
-        "        if (pfds[i].revents & (POLLIN | POLLPRI | POLLHUP)) flags |= 1;\n" +
-        "        if (pfds[i].revents & POLLOUT) flags |= 2;\n" +
-        "        if (pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) flags |= 4;\n"
+        "        if (pfds[i].revents & (GW_POLLIN | GW_POLLPRI | GW_POLLHUP)) flags |= 1;\n" +
+        "        if (pfds[i].revents & GW_POLLOUT) flags |= 2;\n" +
+        "        if (pfds[i].revents & (GW_POLLERR | GW_POLLHUP | GW_POLLNVAL)) flags |= 4;\n"
     out = out +
-        "        out.data[at++] = pfds[i].fd;\n" +
+        "        out.data[at++] = (long long)pfds[i].fd;\n" +
         "        out.data[at++] = flags;\n" +
         "    }\n" +
         "    out.len = at;\n" +

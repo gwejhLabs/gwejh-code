@@ -309,12 +309,13 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "        if (wrote <= 0) { ok = 0; break; }\n" +
         "        done += wrote;\n" +
         "    }\n" +
-        "    if (ok && fchmod(fd, (mode_t)mode) != 0) ok = 0;\n" +
-        "    if (ok && fsync(fd) != 0) ok = 0;\n" +
+        "    if (ok && gw_fchmod_fd(fd, mode) != 0) ok = 0;\n" +
+        "    if (ok && gw_fsync_fd(fd) != 0) ok = 0;\n" +
         "    if (close(fd) != 0) ok = 0;\n" +
-        "    if (!ok || rename(temp, path) != 0) {\n" +
+        "    if (!ok || gw_rename_replace(temp, path) != 0) {\n" +
         "        unlink(temp); free(temp); return 0;\n" +
         "    }\n" +
+        "    gw_atomic_mode_after(path, mode);\n" +
         "    free(temp);\n" +
         "    char *copy = (char *)malloc(path_len + 1);\n" +
         "    memcpy(copy, path, path_len + 1);\n" +
@@ -322,8 +323,11 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    const char *dir = \".\";\n" +
         "    if (slash == copy) dir = \"/\";\n" +
         "    else if (slash) { *slash = 0; dir = copy; }\n" +
+        "    (void)dir;\n" +
+        "#if !defined(_WIN32)\n" +
         "    int dfd = open(dir, O_RDONLY);\n" +
         "    if (dfd >= 0) { fsync(dfd); close(dfd); }\n" +
+        "#endif\n" +
         "    free(copy);\n" +
         "    return 1;\n}\n"
     // File builtins mirroring the native runtime (runtime/gw.c
@@ -360,13 +364,17 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    char *copy = (char *)malloc(len + 1);\n" +
         "    memcpy(copy, path, len + 1);\n" +
         "    for (char *at = copy + 1; *at; ++at) {\n" +
+        "#if defined(_WIN32)\n" +
+        "        if (*at == '/' || *at == '\\\\') {\n" +
+        "#else\n" +
         "        if (*at == '/') {\n" +
+        "#endif\n" +
         "            *at = 0;\n" +
-        "            if (mkdir(copy, 0777) != 0 && errno != EEXIST) { free(copy); return 0; }\n" +
+        "            if (gw_mkdir_one(copy) != 0 && errno != EEXIST) { free(copy); return 0; }\n" +
         "            *at = '/';\n" +
         "        }\n" +
         "    }\n" +
-        "    if (mkdir(copy, 0777) != 0 && errno != EEXIST) { free(copy); return 0; }\n" +
+        "    if (gw_mkdir_one(copy) != 0 && errno != EEXIST) { free(copy); return 0; }\n" +
         "    struct stat st;\n" +
         "    int ok = stat(copy, &st) == 0 && S_ISDIR(st.st_mode);\n" +
         "    free(copy);\n" +
@@ -376,6 +384,9 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    return chmod(path, (mode_t)mode) == 0;\n}\n"
     out = out + "static __attribute__((unused)) const char *gw_home_dir(void) {\n    gw_sandbox_require_env();\n" +
         "    const char *home = getenv(\"HOME\");\n" +
+        "#if defined(_WIN32)\n" +
+        "    if (!home) home = getenv(\"USERPROFILE\");\n" +
+        "#endif\n" +
         "    return home ? home : \"\";\n}\n"
     // list_dir/file_size/file_mode/temp_dir mirror the native
     // runtime: list_dir is readdir order without . and .., []
@@ -389,7 +400,14 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     // it is unset, so an empty TMPDIR stays empty.
     out = out + "static __attribute__((unused)) const char *gw_temp_dir(void) {\n    gw_sandbox_require_env();\n" +
         "    const char *tmp = getenv(\"TMPDIR\");\n" +
-        "    return tmp ? tmp : \"/tmp\";\n}\n"
+        "#if defined(_WIN32)\n" +
+        "    if (!tmp) tmp = getenv(\"TEMP\");\n" +
+        "    if (!tmp) tmp = getenv(\"TMP\");\n" +
+        "    return tmp ? tmp : \"\";\n" +
+        "#else\n" +
+        "    return tmp ? tmp : \"/tmp\";\n" +
+        "#endif\n" +
+        "}\n"
     // Self-executable path for gwc's own subprocesses
     // and companion-payload lookup; see the C comment.
     out = out +
@@ -457,7 +475,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    }\n" +
         "#endif\n" +
         "    if (gw_raw[0]) {\n" +
-        "        if (realpath(gw_raw, gw_buf)) return gw_buf;\n" +
+        "        if (gw_realpath(gw_raw, gw_buf)) return gw_buf;\n" +
         "        strncpy(gw_buf, gw_raw, sizeof(gw_buf) - 1);\n" +
         "        gw_buf[sizeof(gw_buf) - 1] = 0;\n" +
         "        return gw_buf;\n" +
@@ -470,7 +488,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "            || strchr(gw_argv0, '\\\\')\n" +
         "#endif\n" +
         "        ) {\n" +
-        "            if (realpath(gw_argv0, gw_buf)) return gw_buf;\n" +
+        "            if (gw_realpath(gw_argv0, gw_buf)) return gw_buf;\n" +
         "        } else {\n" +
         "            const char *gw_path = getenv(\"PATH\");\n" +
         "#if defined(_WIN32)\n" +
@@ -502,11 +520,11 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "                        memcpy(gw_raw + gw_dir_len + 1,\n" +
         "                               gw_argv0, gw_name_len + 1);\n" +
         "#if defined(_WIN32)\n" +
-        "                        if (realpath(gw_raw, gw_buf))\n" +
+        "                        if (gw_realpath(gw_raw, gw_buf))\n" +
         "                            return gw_buf;\n" +
         "#else\n" +
         "                        if (access(gw_raw, X_OK) == 0\n" +
-        "                            && realpath(gw_raw, gw_buf))\n" +
+        "                            && gw_realpath(gw_raw, gw_buf))\n" +
         "                            return gw_buf;\n" +
         "#endif\n" +
         "                    }\n" +
@@ -608,10 +626,11 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "        if (wrote <= 0) { ok = 0; break; }\n" +
         "        done += wrote;\n" +
         "    }\n" +
-        "    if (ok && fchmod(fd, (mode_t)mode) != 0) ok = 0;\n" +
-        "    if (ok && fsync(fd) != 0) ok = 0;\n" +
+        "    if (ok && gw_fchmod_fd(fd, mode) != 0) ok = 0;\n" +
+        "    if (ok && gw_fsync_fd(fd) != 0) ok = 0;\n" +
         "    if (close(fd) != 0) ok = 0;\n" +
-        "    if (!ok || rename(temp, path) != 0) { unlink(temp); free(temp); return 0; }\n" +
+        "    if (!ok || gw_rename_replace(temp, path) != 0) { unlink(temp); free(temp); return 0; }\n" +
+        "    gw_atomic_mode_after(path, mode);\n" +
         "    free(temp);\n" +
         "    char *copy = (char *)malloc(plen + 1);\n" +
         "    if (copy) {\n" +
@@ -620,8 +639,11 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "        const char *dir = \".\";\n" +
         "        if (slash == copy) dir = \"/\";\n" +
         "        else if (slash) { *slash = 0; dir = copy; }\n" +
+        "        (void)dir;\n" +
+        "#if !defined(_WIN32)\n" +
         "        int dfd = open(dir, O_RDONLY);\n" +
         "        if (dfd >= 0) { fsync(dfd); close(dfd); }\n" +
+        "#endif\n" +
         "        free(copy);\n" +
         "    }\n" +
         "    return 1;\n}\n"

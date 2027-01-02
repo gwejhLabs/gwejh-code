@@ -1,5 +1,8 @@
 // Encoding, hash, and date (WIB) helpers for the emitted
-// C runtime.
+// C runtime. Random bytes go through gw_random_bytes in
+// stmt-c-header.gw (RtlGenRandom on Windows, /dev/urandom
+// elsewhere); the failure text keeps the POSIX spelling
+// only where it is true.
 // gw_rand_float casts through long long: the 53-bit value
 // fits signed, and an unsigned 64-bit to double cast needs
 // __floatundidf, which the payload TinyCC/musl link lacks
@@ -12,15 +15,12 @@ fn c_header_enc() -> str {
         "    if (n < 0) gw_fail(loc, \"R008 negative length\");\n" +
         "    if (n == 0) return out;\n" +
         "    unsigned char *buf = malloc((size_t)n);\n" +
-        "    int fd = open(\"/dev/urandom\", O_RDONLY);\n" +
-        "    if (fd < 0) gw_fail(loc, \"R007 cannot open /dev/urandom\");\n" +
-        "    long long done = 0;\n" +
-        "    while (done < n) {\n" +
-        "        ssize_t got = read(fd, buf + done, (size_t)(n - done));\n" +
-        "        if (got <= 0) { close(fd); gw_fail(loc, \"R007 cannot read /dev/urandom\"); }\n" +
-        "        done += got;\n" +
-        "    }\n" +
-        "    close(fd);\n" +
+        "    if (gw_random_bytes(buf, n) != 0)\n" +
+        "#if defined(_WIN32)\n" +
+        "        gw_fail(loc, \"R007 cannot read random bytes\");\n" +
+        "#else\n" +
+        "        gw_fail(loc, \"R007 cannot read /dev/urandom\");\n" +
+        "#endif\n" +
         "    out.data = buf; out.len = n;\n" +
         "    return out;\n" +
         "}\n"
@@ -28,15 +28,13 @@ fn c_header_enc() -> str {
     out = out +
         "static __attribute__((unused)) unsigned long long gw_rand_u64(void) {\n" +
         "    unsigned char buf[8];\n" +
-        "    int fd = open(\"/dev/urandom\", O_RDONLY);\n" +
-        "    if (fd < 0) { gw_fail(0, \"R007 cannot open /dev/urandom\"); }\n" +
-        "    long long done = 0;\n" +
-        "    while (done < 8) {\n" +
-        "        ssize_t got = read(fd, buf + done, (size_t)(8 - done));\n" +
-        "        if (got <= 0) { close(fd); gw_fail(0, \"R007 cannot read /dev/urandom\"); }\n" +
-        "        done += got;\n" +
+        "    if (gw_random_bytes(buf, 8) != 0) {\n" +
+        "#if defined(_WIN32)\n" +
+        "        gw_fail(0, \"R007 cannot read random bytes\");\n" +
+        "#else\n" +
+        "        gw_fail(0, \"R007 cannot read /dev/urandom\");\n" +
+        "#endif\n" +
         "    }\n" +
-        "    close(fd);\n" +
         "    unsigned long long v = 0;\n" +
         "    for (int i = 0; i < 8; i++) v = (v << 8) | buf[i];\n" +
         "    return v;\n" +

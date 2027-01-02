@@ -1020,6 +1020,12 @@ debug_lines: bool) -> str {
     prototypes = append(prototypes, join(extern_code, ""))
     prototypes = append(prototypes, emit_prototypes(loader.fns, ctx))
     prototypes = append(prototypes, emit_wrappers(loader.fns, ctx))
+    // The Windows main first switches the standard streams
+    // to binary mode: the CRT default text mode would turn
+    // every printed newline into CRLF, so gwc emit redirected
+    // to a file would not be byte-identical to the POSIX
+    // emit (the seed fixed point) and print would not match
+    // the native runtime's byte-exact stdout.
     // Chunk lists joined once: accumulating these sections with
     // string + recopied the whole output per function (quadratic
     // bytes allocated, which also kept the GC collecting).
@@ -1028,6 +1034,11 @@ debug_lines: bool) -> str {
         join(plain_defs, ""),
         emit_line_reset(ctx) +
         "int main(int _gw_argc, char **_gw_argv) {\n" +
+        "#if defined(_WIN32)\n" +
+        "_setmode(_fileno(stdin), _O_BINARY);\n" +
+        "_setmode(_fileno(stdout), _O_BINARY);\n" +
+        "_setmode(_fileno(stderr), _O_BINARY);\n" +
+        "#endif\n" +
         "gw_gc_set_stack_base((void *)&_gw_argc);\n" +
         "gw_main_state = gw_exc_state(); " +
         "gw_main_tid = pthread_self(); gw_main_ready = 1;\n" +

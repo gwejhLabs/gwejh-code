@@ -1,12 +1,18 @@
 #!/bin/sh
-# Inventory of the POSIX surface that still blocks a native
-# Windows (MinGW/MSVC) seed build, counted from the checked-in
-# seed C itself. This is a measuring tool, not a build claim:
-# it passes while the blockers exist, and the counts shrink as
-# the emitted runtime is ported behind _WIN32 guards. CI runs
-# it in the seed-windows job so every run logs exactly what a
-# Windows port still has to replace; seed-build.sh refuses
-# native Windows early and points here.
+# Inventory of the POSIX surface in the checked-in seed C,
+# counted from the seed itself. This is a measuring tool, not
+# a build claim. Read the counts with selfhost/WINDOWS.md:
+# roughly half of every count is the emitter's own template
+# strings inside gwc (the runtime spelled again as text), and
+# a site behind a _WIN32 guard still counts, because the
+# POSIX branch is still in the file for POSIX builds. So the
+# total is the surface a reader has to account for, not the
+# number of Windows blockers: since stages 1-2 the emitted C
+# and the seed C both cross-link with MinGW and run under
+# Wine (selfhost/check-windows-emit.sh), and what remains
+# unported is functional, named there and in WINDOWS.md
+# (run_cmd subprocesses, dlopen FFI/libssl). CI runs this in
+# the seed-windows job so every run logs the surface.
 #
 # What is already guarded for Windows is asserted, not just
 # counted: the _WIN32 GC root scan
@@ -54,26 +60,37 @@ echo "guarded branches present: _WIN32 GC root scan," \
      "windows.h include, __APPLE__ GC root scan"
 
 count() {
-    # Fixed-string occurrences; grep exits 1 on zero matches,
-    # which is a fine count here, not an error.
-    grep -o -F "$1" "$work/seed.c" | wc -l | tr -d ' '
+    # Call/include sites. Call tokens match only at a word
+    # boundary, so gw_tcp_poll( and closesocket( are not
+    # counted as poll( and socket( calls; the earlier
+    # fixed-string count read 95 where this one reads the
+    # same seed as 89. grep exits 1 on zero matches, which
+    # is a fine count here, not an error.
+    case $1 in
+    '#include'*)
+        grep -o -F "$1" "$work/seed.c" | wc -l | tr -d ' ' ;;
+    *)
+        grep -o -E "(^|[^A-Za-z0-9_])$1" "$work/seed.c" |
+            wc -l | tr -d ' ' ;;
+    esac
 }
 
-echo "POSIX blockers in the seed C (sites, not runtime calls):"
+echo "POSIX surface in the seed C (sites, not runtime calls;" \
+     "guarded branches and template strings included):"
 total=0
 for spec in \
-    'fork(:process fork' \
-    'execvp(:process exec' \
-    'waitpid(:process wait' \
-    'poll(:poll readiness' \
-    'dlopen(:dynamic loading' \
-    'dlsym(:dynamic symbols' \
-    'socket(:BSD sockets' \
-    'setsockopt(:socket options' \
-    'fcntl(:fd flags' \
-    'pipe(:pipes' \
-    'kill(:signals to processes' \
-    'sigaction(:signal handlers' \
+    'fork\(:process fork' \
+    'execvp\(:process exec' \
+    'waitpid\(:process wait' \
+    'poll\(:poll readiness' \
+    'dlopen\(:dynamic loading' \
+    'dlsym\(:dynamic symbols' \
+    'socket\(:BSD sockets' \
+    'setsockopt\(:socket options' \
+    'fcntl\(:fd flags' \
+    'pipe\(:pipes' \
+    'kill\(:signals to processes' \
+    'sigaction\(:signal handlers' \
     '#include <unistd.h>:unistd header' \
     '#include <poll.h>:poll header' \
     '#include <dlfcn.h>:dlfcn header' \
@@ -81,7 +98,7 @@ for spec in \
     '#include <sys/socket.h>:sys/socket header' \
     '#include <arpa/inet.h>:arpa/inet header' \
     '#include <netdb.h>:netdb header' \
-    'pthread_create(:pthreads (winpthreads on MinGW)'
+    'pthread_create\(:pthreads (winpthreads on MinGW)'
 do
     token=${spec%%:*}
     label=${spec#*:}
@@ -89,7 +106,6 @@ do
     total=$((total + n))
     printf '  %-44s %s\n' "$label" "$n"
 done
-echo "seed-windows-inventory ok: $total POSIX sites counted;" \
-     "a native Windows seed build stays blocked until the" \
-     "emitted runtime ports them behind _WIN32 guards" \
-     "(frontend-only on Windows until then)"
+echo "seed-windows-inventory ok: $total POSIX sites counted" \
+     "(see selfhost/WINDOWS.md for which are guarded, which" \
+     "are template strings, and which still block a feature)"

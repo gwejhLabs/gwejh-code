@@ -333,7 +333,9 @@ fn c_header_json(ctx: EmitCtx) -> str {
         "            }\n" +
         "            while (*ps->p >= '0' && *ps->p <= '9') ps->p++;\n" +
         "        }\n" +
-        "        char *num = strndup(start, (size_t)(ps->p - start));\n" +
+        "        size_t num_len = (size_t)(ps->p - start);\n" +
+        "        char *num = malloc(num_len + 1);\n" +
+        "        memcpy(num, start, num_len); num[num_len] = 0;\n" +
         "        if (is_float) return gw_json_float(strtod(num, NULL));\n" +
         "        return gw_json_int(strtoll(num, NULL, 10));\n" +
         "    }\n" +

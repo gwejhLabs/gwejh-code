@@ -11,23 +11,25 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "#if defined(__APPLE__)\n#define _DARWIN_C_SOURCE 1\n#endif\n" +
         "#include <stdio.h>\n#include <stdlib.h>\n" +
         "#include <string.h>\n#include <math.h>\n#include <stdint.h>\n" +
+        "#if defined(_WIN32)\n" +
+        "#ifndef _WIN32_WINNT\n#define _WIN32_WINNT 0x0600\n#endif\n" +
+        "#ifndef WIN32_LEAN_AND_MEAN\n#define WIN32_LEAN_AND_MEAN\n#endif\n" +
+        "#include <winsock2.h>\n#include <ws2tcpip.h>\n" +
+        "#include <windows.h>\n#endif\n" +
         "#include <pthread.h>\n#include <time.h>\n" +
         "#include <unistd.h>\n#include <sys/stat.h>\n" +
         "#include <dirent.h>\n" +
         "#include <errno.h>\n#include <setjmp.h>\n" +
-        "#include <poll.h>\n" +
-        "#if defined(__linux__)\n#include <sys/epoll.h>\n" +
-        "#include <sys/prctl.h>\n#endif\n" +
+        "#if !defined(_WIN32)\n#include <poll.h>\n#endif\n" +
+        "#if defined(__linux__)\n#include <sys/epoll.h>\n#include <sys/prctl.h>\n#endif\n" +
         "#include <signal.h>\n#include <sched.h>\n" +
         "#include <fcntl.h>\n#include <sys/types.h>\n" +
-        "#if !defined(_WIN32)\n#include <sys/mman.h>\n#endif\n" +
-        "#include <sys/wait.h>\n#include <dlfcn.h>\n#include <limits.h>\n" +
+        "#include <limits.h>\n" +
+        "#if !defined(_WIN32)\n#include <sys/mman.h>\n" +
+        "#include <sys/wait.h>\n#include <dlfcn.h>\n" +
         "#include <sys/socket.h>\n#include <netinet/in.h>\n" +
-        "#include <arpa/inet.h>\n#include <netdb.h>\n" +
-        "#if defined(__APPLE__)\n#include <mach-o/getsect.h>\n" +
-        "#elif defined(_WIN32)\n" +
-        "#ifndef WIN32_LEAN_AND_MEAN\n#define WIN32_LEAN_AND_MEAN\n#endif\n" +
-        "#include <windows.h>\n#endif\n" +
+        "#include <arpa/inet.h>\n#include <netdb.h>\n#endif\n" +
+        "#if defined(__APPLE__)\n#include <mach-o/getsect.h>\n#endif\n" +
         "#ifndef MSG_NOSIGNAL\n#define MSG_NOSIGNAL 0\n#endif\n" +
         "/* Capability sandbox, stage 2: see the header comment at\n" +
         " * the declarations. The mask is -1 while unrestricted; a\n" +
@@ -51,6 +53,419 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "   opt-out exists, so a sandboxed program cannot\n" +
         "   widen its own grant; the grant gwc hands its\n" +
         "   run child is set again around that child only. */\n" +
+        "/* Windows port stages 1-2 for the emitted runtime: the\n" +
+        "   header/shim/random surface and socket semantics, mirroring\n" +
+        "   runtime/gw_platform.h (the Rust path) so both runtimes\n" +
+        "   spell the same operations the same way. A socket is a\n" +
+        "   pointer-sized handle (an fd on POSIX, a SOCKET on\n" +
+        "   Windows, where it is not a file fd and close/read/write\n" +
+        "   do not apply); the language-level long long handle keeps\n" +
+        "   the bits, and validity is sign-only on Windows. Readiness\n" +
+        "   is poll on POSIX and WSAPoll on Windows; nonblocking is\n" +
+        "   fcntl(O_NONBLOCK) versus ioctlsocket(FIONBIO), with the\n" +
+        "   Windows branch remembering which sockets it made\n" +
+        "   nonblocking because Winsock cannot query that state and\n" +
+        "   the dontwait send/recv must not silently turn a reactor\n" +
+        "   socket blocking again. Random bytes come from\n" +
+        "   RtlGenRandom (SystemFunction036, advapi32) on Windows\n" +
+        "   and /dev/urandom elsewhere. The small file shims cover\n" +
+        "   what MinGW lacks or spells differently: realpath,\n" +
+        "   mkdir arity, fsync, fchmod, and rename-over-existing.\n" +
+        "   Still POSIX-only, by design, until their stages land:\n" +
+        "   run_cmd subprocesses (stage 3, a named error on\n" +
+        "   Windows), dlopen FFI/libssl (stage 4, already guarded\n" +
+        "   to the same named errors), and the coroutine stacks\n" +
+        "   (compiled out on Windows; spawn is thread-per-future).\n" +
+        "   Linking a Windows build needs -lws2_32 -ladvapi32, the\n" +
+        "   same flags the Rust backend uses. */\n" +
+        "typedef intptr_t GwSock;\n" +
+        "#define GW_SOCK_INVALID ((GwSock)-1)\n" +
+        "#if defined(_WIN32)\n" +
+        "typedef SOCKET GwSockNative;\n" +
+        "#else\n" +
+        "typedef int GwSockNative;\n" +
+        "#endif\n" +
+        "typedef struct { GwSock fd; short events; short revents; } GwPollFd;\n" +
+        "#define GW_POLLIN POLLIN\n" +
+        "#define GW_POLLOUT POLLOUT\n" +
+        "#define GW_POLLERR POLLERR\n" +
+        "#define GW_POLLHUP POLLHUP\n" +
+        "#define GW_POLLNVAL POLLNVAL\n" +
+        "#define GW_POLLPRI POLLPRI\n" +
+        "#if defined(_WIN32)\n" +
+        "static pthread_once_t gw_sock_once = PTHREAD_ONCE_INIT;\n" +
+        "static int gw_sock_started = 0;\n" +
+        "static void gw_sock_startup(void) {\n" +
+        "    WSADATA data;\n" +
+        "    gw_sock_started = WSAStartup(MAKEWORD(2, 2), &data) == 0;\n" +
+        "}\n" +
+        "#endif\n" +
+        "static __attribute__((unused)) int gw_sock_init(void) {\n" +
+        "#if defined(_WIN32)\n" +
+        "    pthread_once(&gw_sock_once, gw_sock_startup);\n" +
+        "    return gw_sock_started ? 0 : -1;\n" +
+        "#else\n" +
+        "    return 0;\n" +
+        "#endif\n" +
+        "}\n" +
+        "/* INVALID_SOCKET and the POSIX error return are both -1,\n" +
+        "   so creation and the address calls below spell one branch\n" +
+        "   through GwSockNative; only the operations whose names or\n" +
+        "   error channels differ (close, nonblocking, poll) split. */\n" +
+        "static __attribute__((unused)) GwSock gw_sock_create(int family,\n" +
+        "        int type, int protocol) {\n" +
+        "    if (gw_sock_init() != 0) return GW_SOCK_INVALID;\n" +
+        "    return (GwSock)socket(family, type, protocol);\n" +
+        "}\n" +
+        "#if defined(_WIN32)\n" +
+        "static pthread_mutex_t gw_sock_nb_mutex = PTHREAD_MUTEX_INITIALIZER;\n" +
+        "static GwSock *gw_sock_nb = NULL;\n" +
+        "static size_t gw_sock_nb_len = 0;\n" +
+        "static size_t gw_sock_nb_cap = 0;\n" +
+        "static int gw_sock_nb_contains(GwSock s) {\n" +
+        "    int found = 0;\n" +
+        "    pthread_mutex_lock(&gw_sock_nb_mutex);\n" +
+        "    for (size_t i = 0; i < gw_sock_nb_len; i++)\n" +
+        "        if (gw_sock_nb[i] == s) { found = 1; break; }\n" +
+        "    pthread_mutex_unlock(&gw_sock_nb_mutex);\n" +
+        "    return found;\n" +
+        "}\n" +
+        "static void gw_sock_nb_track(GwSock s, int on) {\n" +
+        "    pthread_mutex_lock(&gw_sock_nb_mutex);\n" +
+        "    size_t at = gw_sock_nb_len;\n" +
+        "    for (size_t i = 0; i < gw_sock_nb_len; i++)\n" +
+        "        if (gw_sock_nb[i] == s) { at = i; break; }\n" +
+        "    if (on && at == gw_sock_nb_len) {\n" +
+        "        if (gw_sock_nb_len == gw_sock_nb_cap) {\n" +
+        "            size_t cap = gw_sock_nb_cap ? gw_sock_nb_cap * 2 : 16;\n" +
+        "            GwSock *grown = realloc(gw_sock_nb, cap * sizeof(*grown));\n" +
+        "            if (grown) { gw_sock_nb = grown; gw_sock_nb_cap = cap; }\n" +
+        "        }\n" +
+        "        if (gw_sock_nb_len < gw_sock_nb_cap)\n" +
+        "            gw_sock_nb[gw_sock_nb_len++] = s;\n" +
+        "    } else if (!on && at < gw_sock_nb_len) {\n" +
+        "        gw_sock_nb[at] = gw_sock_nb[--gw_sock_nb_len];\n" +
+        "    }\n" +
+        "    pthread_mutex_unlock(&gw_sock_nb_mutex);\n" +
+        "}\n" +
+        "#endif\n" +
+        "static __attribute__((unused)) int gw_sock_close(GwSock s) {\n" +
+        "#if defined(_WIN32)\n" +
+        "    gw_sock_nb_track(s, 0);\n" +
+        "    return closesocket((SOCKET)s) == 0 ? 0 : -1;\n" +
+        "#else\n" +
+        "    return close((int)s);\n" +
+        "#endif\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_sock_setopt_int(GwSock s,\n" +
+        "        int level, int opt, int value) {\n" +
+        "    return setsockopt((GwSockNative)s, level, opt,\n" +
+        "        (const char *)&value, (int)sizeof(value));\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_sock_getsockopt_int(GwSock s,\n" +
+        "        int level, int opt, int *value) {\n" +
+        "    int size = (int)sizeof(*value);\n" +
+        "    return getsockopt((GwSockNative)s, level, opt,\n" +
+        "        (char *)value, (void *)&size);\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_sock_bind(GwSock s,\n" +
+        "        const struct sockaddr *addr, int len) {\n" +
+        "    return bind((GwSockNative)s, addr, len);\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_sock_listen(GwSock s, int backlog) {\n" +
+        "    return listen((GwSockNative)s, backlog);\n" +
+        "}\n" +
+        "static __attribute__((unused)) GwSock gw_sock_accept(GwSock s) {\n" +
+        "    return (GwSock)accept((GwSockNative)s, NULL, NULL);\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_sock_connect(GwSock s,\n" +
+        "        const struct sockaddr *addr, int len) {\n" +
+        "    return connect((GwSockNative)s, addr, len);\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_sock_getsockname(GwSock s,\n" +
+        "        struct sockaddr *addr, int *len) {\n" +
+        "    return getsockname((GwSockNative)s, addr, (void *)len);\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_sock_error(void) {\n" +
+        "#if defined(_WIN32)\n" +
+        "    return WSAGetLastError();\n" +
+        "#else\n" +
+        "    return errno;\n" +
+        "#endif\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_sock_interrupted(int err) {\n" +
+        "#if defined(_WIN32)\n" +
+        "    return err == WSAEINTR;\n" +
+        "#else\n" +
+        "    return err == EINTR;\n" +
+        "#endif\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_sock_would_block(int err) {\n" +
+        "#if defined(_WIN32)\n" +
+        "    return err == WSAEWOULDBLOCK;\n" +
+        "#else\n" +
+        "    return err == EAGAIN || err == EWOULDBLOCK;\n" +
+        "#endif\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_sock_in_progress(int err) {\n" +
+        "#if defined(_WIN32)\n" +
+        "    return err == WSAEWOULDBLOCK;\n" +
+        "#else\n" +
+        "    return err == EINPROGRESS;\n" +
+        "#endif\n" +
+        "}\n" +
+        "/* One send/recv spelling: the length is capped at 1 GiB so\n" +
+        "   the Winsock int length cannot overflow (callers loop),\n" +
+        "   and MSG_NOSIGNAL is 0 where it does not exist. */\n" +
+        "static __attribute__((unused)) long long gw_sock_send(GwSock s,\n" +
+        "        const unsigned char *buf, long long len) {\n" +
+        "    int chunk = len > 1073741824LL ? 1073741824 : (int)len;\n" +
+        "    long long sent = send((GwSockNative)s, (const char *)buf,\n" +
+        "        chunk, MSG_NOSIGNAL);\n" +
+        "    return sent < 0 ? -1 : sent;\n" +
+        "}\n" +
+        "static __attribute__((unused)) long long gw_sock_recv(GwSock s,\n" +
+        "        unsigned char *buf, long long len) {\n" +
+        "    int chunk = len > 1073741824LL ? 1073741824 : (int)len;\n" +
+        "    long long got = recv((GwSockNative)s, (char *)buf, chunk, 0);\n" +
+        "    return got < 0 ? -1 : got;\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_sock_set_nonblocking(GwSock s,\n" +
+        "        int on) {\n" +
+        "#if defined(_WIN32)\n" +
+        "    u_long mode = on ? 1 : 0;\n" +
+        "    if (ioctlsocket((SOCKET)s, FIONBIO, &mode) != 0) return -1;\n" +
+        "    gw_sock_nb_track(s, on);\n" +
+        "    return 0;\n" +
+        "#else\n" +
+        "    int flags = fcntl((int)s, F_GETFL, 0);\n" +
+        "    if (flags < 0) return -1;\n" +
+        "    flags = on ? flags | O_NONBLOCK : flags & ~O_NONBLOCK;\n" +
+        "    return fcntl((int)s, F_SETFL, flags);\n" +
+        "#endif\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_sock_is_nonblocking(GwSock s) {\n" +
+        "#if defined(_WIN32)\n" +
+        "    return gw_sock_nb_contains(s);\n" +
+        "#else\n" +
+        "    int flags = fcntl((int)s, F_GETFL, 0);\n" +
+        "    return flags >= 0 && (flags & O_NONBLOCK) != 0;\n" +
+        "#endif\n" +
+        "}\n" +
+        "/* Dontwait send/recv: MSG_DONTWAIT where it exists, else a\n" +
+        "   nonblocking toggle that restores the prior state (a\n" +
+        "   reactor socket stays nonblocking). The error is restored\n" +
+        "   after the toggle back so would-block still reads true. */\n" +
+        "static __attribute__((unused)) long long gw_sock_send_dontwait(GwSock s,\n" +
+        "        const unsigned char *buf, long long len) {\n" +
+        "#if !defined(_WIN32) && defined(MSG_DONTWAIT)\n" +
+        "    long long sent = send((int)s, (const char *)buf,\n" +
+        "        len > 1073741824LL ? 1073741824 : (int)len,\n" +
+        "        MSG_DONTWAIT | MSG_NOSIGNAL);\n" +
+        "    return sent < 0 ? -1 : sent;\n" +
+        "#else\n" +
+        "    if (gw_sock_is_nonblocking(s)) return gw_sock_send(s, buf, len);\n" +
+        "    if (gw_sock_set_nonblocking(s, 1) != 0) return -1;\n" +
+        "    long long sent = gw_sock_send(s, buf, len);\n" +
+        "    int err = gw_sock_error();\n" +
+        "    gw_sock_set_nonblocking(s, 0);\n" +
+        "#if defined(_WIN32)\n" +
+        "    if (sent < 0) WSASetLastError(err);\n" +
+        "#else\n" +
+        "    errno = err;\n" +
+        "#endif\n" +
+        "    return sent;\n" +
+        "#endif\n" +
+        "}\n" +
+        "static __attribute__((unused)) long long gw_sock_recv_dontwait(GwSock s,\n" +
+        "        unsigned char *buf, long long len) {\n" +
+        "#if !defined(_WIN32) && defined(MSG_DONTWAIT)\n" +
+        "    long long got = recv((int)s, (char *)buf,\n" +
+        "        len > 1073741824LL ? 1073741824 : (int)len, MSG_DONTWAIT);\n" +
+        "    return got < 0 ? -1 : got;\n" +
+        "#else\n" +
+        "    if (gw_sock_is_nonblocking(s)) return gw_sock_recv(s, buf, len);\n" +
+        "    if (gw_sock_set_nonblocking(s, 1) != 0) return -1;\n" +
+        "    long long got = gw_sock_recv(s, buf, len);\n" +
+        "    int err = gw_sock_error();\n" +
+        "    gw_sock_set_nonblocking(s, 0);\n" +
+        "#if defined(_WIN32)\n" +
+        "    if (got < 0) WSASetLastError(err);\n" +
+        "#else\n" +
+        "    errno = err;\n" +
+        "#endif\n" +
+        "    return got;\n" +
+        "#endif\n" +
+        "}\n" +
+        "/* Readiness over sockets only. An invalid handle is skipped\n" +
+        "   with revents 0, as POSIX poll does; WSAPoll rejects it, so\n" +
+        "   the Windows branch compacts first. timeout_ms < 0 waits\n" +
+        "   forever. Returns the ready count or -1. */\n" +
+        "static __attribute__((unused)) int gw_sock_poll(GwPollFd *fds, int n,\n" +
+        "        int timeout_ms) {\n" +
+        "    if (n <= 0) return 0;\n" +
+        "#if defined(_WIN32)\n" +
+        "    WSAPOLLFD *wfds = malloc(sizeof(WSAPOLLFD) * (size_t)n);\n" +
+        "    int *map = malloc(sizeof(int) * (size_t)n);\n" +
+        "    if (!wfds || !map) { free(wfds); free(map); return -1; }\n" +
+        "    int m = 0;\n" +
+        "    for (int i = 0; i < n; i++) {\n" +
+        "        fds[i].revents = 0;\n" +
+        "        if (fds[i].fd == GW_SOCK_INVALID) continue;\n" +
+        "        wfds[m].fd = (SOCKET)fds[i].fd;\n" +
+        "        wfds[m].events = fds[i].events;\n" +
+        "        wfds[m].revents = 0;\n" +
+        "        map[m] = i;\n" +
+        "        m++;\n" +
+        "    }\n" +
+        "    if (m == 0) { free(wfds); free(map); return 0; }\n" +
+        "    int ready = WSAPoll(wfds, (ULONG)m, timeout_ms);\n" +
+        "    if (ready > 0)\n" +
+        "        for (int i = 0; i < m; i++)\n" +
+        "            fds[map[i]].revents = wfds[i].revents;\n" +
+        "    free(wfds);\n" +
+        "    free(map);\n" +
+        "    return ready == SOCKET_ERROR ? -1 : ready;\n" +
+        "#else\n" +
+        "    struct pollfd *pfds = malloc(sizeof(struct pollfd) * (size_t)n);\n" +
+        "    if (!pfds) return -1;\n" +
+        "    for (int i = 0; i < n; i++) {\n" +
+        "        pfds[i].fd = (int)fds[i].fd;\n" +
+        "        pfds[i].events = fds[i].events;\n" +
+        "        pfds[i].revents = 0;\n" +
+        "    }\n" +
+        "    int ready = poll(pfds, (nfds_t)n, timeout_ms);\n" +
+        "    for (int i = 0; i < n; i++) fds[i].revents = pfds[i].revents;\n" +
+        "    free(pfds);\n" +
+        "    return ready;\n" +
+        "#endif\n" +
+        "}\n" +
+        "/* Fill buf with cryptographically secure random bytes.\n" +
+        "   Returns 0 on success, -1 on failure. */\n" +
+        "static __attribute__((unused)) int gw_random_bytes(unsigned char *buf,\n" +
+        "        long long len) {\n" +
+        "#if defined(_WIN32)\n" +
+        "    extern int SystemFunction036(void *, unsigned long);\n" +
+        "    while (len > 0) {\n" +
+        "        unsigned long chunk = len > 1073741824LL\n" +
+        "            ? 1073741824UL : (unsigned long)len;\n" +
+        "        if (!SystemFunction036(buf, chunk)) return -1;\n" +
+        "        buf += chunk;\n" +
+        "        len -= (long long)chunk;\n" +
+        "    }\n" +
+        "    return 0;\n" +
+        "#else\n" +
+        "    int fd = open(\"/dev/urandom\", O_RDONLY);\n" +
+        "    if (fd < 0) return -1;\n" +
+        "    long long done = 0;\n" +
+        "    while (done < len) {\n" +
+        "        ssize_t got = read(fd, buf + done, (size_t)(len - done));\n" +
+        "        if (got < 0 && errno == EINTR) continue;\n" +
+        "        if (got <= 0) { close(fd); return -1; }\n" +
+        "        done += got;\n" +
+        "    }\n" +
+        "    close(fd);\n" +
+        "    return 0;\n" +
+        "#endif\n" +
+        "}\n" +
+        "/* Canonical path into a caller buffer of at least 4096\n" +
+        "   bytes, or NULL when the path does not resolve to an\n" +
+        "   existing file. _fullpath alone would happily canonicalise\n" +
+        "   a missing PATH candidate, so the Windows branch checks\n" +
+        "   existence the way realpath does. */\n" +
+        "static __attribute__((unused)) char *gw_realpath(const char *path,\n" +
+        "        char *buf) {\n" +
+        "#if defined(_WIN32)\n" +
+        "    if (!_fullpath(buf, path, 4096)) return NULL;\n" +
+        "    DWORD attrs = GetFileAttributesA(buf);\n" +
+        "    if (attrs == INVALID_FILE_ATTRIBUTES ||\n" +
+        "        (attrs & FILE_ATTRIBUTE_DIRECTORY)) return NULL;\n" +
+        "    return buf;\n" +
+        "#else\n" +
+        "    return realpath(path, buf);\n" +
+        "#endif\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_mkdir_one(const char *path) {\n" +
+        "#if defined(_WIN32)\n" +
+        "    return mkdir(path);\n" +
+        "#else\n" +
+        "    return mkdir(path, 0777);\n" +
+        "#endif\n" +
+        "}\n" +
+        "static __attribute__((unused)) int gw_fsync_fd(int fd) {\n" +
+        "#if defined(_WIN32)\n" +
+        "    return _commit(fd);\n" +
+        "#else\n" +
+        "    return fsync(fd);\n" +
+        "#endif\n" +
+        "}\n" +
+        "/* POSIX permission bits on an open file. Windows has no\n" +
+        "   fchmod and only the read-only bit exists there; it is\n" +
+        "   applied to the final path after the atomic rename by\n" +
+        "   gw_atomic_mode_after, mirroring the native runtime. */\n" +
+        "static __attribute__((unused)) int gw_fchmod_fd(int fd, long long mode) {\n" +
+        "#if defined(_WIN32)\n" +
+        "    (void)fd; (void)mode;\n" +
+        "    return 0;\n" +
+        "#else\n" +
+        "    return fchmod(fd, (mode_t)mode);\n" +
+        "#endif\n" +
+        "}\n" +
+        "static __attribute__((unused)) void gw_atomic_mode_after(\n" +
+        "        const char *path, long long mode) {\n" +
+        "#if defined(_WIN32)\n" +
+        "    if (!(mode & 0222)) chmod(path, (mode_t)mode);\n" +
+        "#else\n" +
+        "    (void)path; (void)mode;\n" +
+        "#endif\n" +
+        "}\n" +
+        "/* Rename over an existing target: POSIX rename replaces,\n" +
+        "   Windows rename refuses, so the Windows branch spells it\n" +
+        "   MoveFileEx with REPLACE_EXISTING. */\n" +
+        "static __attribute__((unused)) int gw_rename_replace(const char *from,\n" +
+        "        const char *to) {\n" +
+        "#if defined(_WIN32)\n" +
+        "    return MoveFileExA(from, to,\n" +
+        "        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 0 : -1;\n" +
+        "#else\n" +
+        "    return rename(from, to);\n" +
+        "#endif\n" +
+        "}\n" +
+        "#if defined(_WIN32)\n" +
+        "/* POSIX spellings gwc itself reaches through extern\n" +
+        "   declarations (there is no env_set builtin in the emit\n" +
+        "   subset), provided so an emitted program using them links\n" +
+        "   on Windows: setenv/unsetenv over _putenv_s, which keeps\n" +
+        "   the CRT environ getenv reads in step, and getuid as 0\n" +
+        "   (its one use names a per-user payload cache directory\n" +
+        "   under the temp dir, which is already per-user there). */\n" +
+        "int setenv(const char *name, const char *value, int overwrite) {\n" +
+        "    if (!overwrite && getenv(name)) return 0;\n" +
+        "    return _putenv_s(name, value);\n" +
+        "}\n" +
+        "int unsetenv(const char *name) {\n" +
+        "    return _putenv_s(name, \"\");\n" +
+        "}\n" +
+        "int getuid(void) { return 0; }\n" +
+        "#endif\n" +
+        "/* Capability sandbox (gw run --allow=fs,net,env,process):\n" +
+        "   gwc passes the granted set to the program it runs in\n" +
+        "   GW_SANDBOX_ALLOW; unset means unrestricted (a plain\n" +
+        "   build/run), set -- even empty -- means only the listed\n" +
+        "   capabilities may be used, everything else is refused\n" +
+        "   fail-closed with R012 before the operation starts. The\n" +
+        "   mask is parsed once, in main before user code (and\n" +
+        "   lazily on first use), so env_set or a later environment\n" +
+        "   change cannot widen it. fs covers the file builtins,\n" +
+        "   net the tcp and https_request builtins, env the\n" +
+        "   environment builtins (env/env_get/env_has/cwd/home_dir/\n" +
+        "   temp_dir; args and exit stay available), and process\n" +
+        "   run_cmd/run_cmd_input, extern (FFI) calls, and the raw\n" +
+        "   ptr_* memory builtins, because native code can do\n" +
+        "   anything. This is a runtime capability gate on the\n" +
+        "   language builtins, not OS isolation: a granted process\n" +
+        "   capability is full trust, and io/clock/random are not\n" +
+        "   governed by these four names. */\n" +
         "static int gw_sandbox_mask = -1;\n" +
         "static int gw_sandbox_ready = 0;\n" +
         "static char **gw_sandbox_fs_roots = NULL;\n" +
