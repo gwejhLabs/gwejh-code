@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-2.1.5-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-2.1.6-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -141,7 +141,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 2.1.5
+./gw --version  # Gwejh Code 2.1.6
 ```
 
 ## Langsung coba
@@ -311,7 +311,7 @@ self-host
 
 ## Status dan batasan
 
-Versi 2.1.5 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 2.1.6 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -428,6 +428,31 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **2.1.6** — kecepatan compile dan runtime:
+  ringkasan race menjadi worklist (hanya pemanggil
+  ringkasan yang berubah yang jalan ulang), memo
+  chain hanya dikonsultasi di dalam fold aktif,
+  pemindaian tabel berjalan di tempat, snapshot
+  scope diadopsi alih-alih disalin, dan chain
+  panjang berjalan iteratif dengan edge
+  terdeduplikasi — chain method/pipe/coalesce/
+  concat 20.000 tautan kini lulus check dan emit
+  alih-alih gagal R006. Collector menyimpan blok
+  di array registry dengan mark generasi (tanpa
+  pass pembersihan, sort di tempat, sweep
+  memadatkan yang hidup), dan header_rest
+  meng-cache substring-nya. Pengukuran lane: emit
+  gwc.gw 52,4 detik ke 38,7 detik melintasi dua
+  tahap pertama, waktu fase GC turun lagi di tahap
+  3, keluaran identik byte-per-byte dan titik
+  tetap terjaga. Startup tidak lagi menyelesaikan
+  puncak stack GC sampai collection pertama, dan
+  lantai auto-collect turun ke 1 MiB sehingga hasil
+  besar berumur pendek memakai ulang blok cache
+  (RSS puncak loop regex 7,4 ke 5,1 MiB pada
+  pengukuran lane). Seed disegarkan sekali di
+  rilis ini.
+
 - **2.1.5** — bukti diferensial CLI dan std
   satu-sumber: tools/cli-diff.py menjalankan kasus
   argv/stdin/env terbatas melawan kedua compiler,
@@ -518,27 +543,3 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   sebelum offload, dan runtime native menjaga
   ejaan lapisan platform. Seed disegarkan sekali
   di rilis ini.
-
-- **2.1.1** — DWARF tahap 2 dan bindgen tahap 2:
-  `gwc -g` kini mencap modul std dengan nama
-  import-nya di #line/DWARF, mereset kode hasil
-  generate sesudah fungsi ke penanda gw-generated
-  alih-alih baris .gw yang membengkak, dan menjaga
-  nama lokal serta parameter sumber di C debug
-  (nama generate dipertahankan bila nama sumber
-  akan membayangi C, libc, atau identifier hasil
-  generate), terbukti dengan gdb dan addr2line
-  melintasi import dan masuk std:math; emit biasa
-  tetap identik byte-per-byte, dan jalur payload
-  TinyCC mengeluarkan stabs, bukan DWARF.
-  `gw bindgen` dan `gwc bindgen` mendapat
-  preprocessor terbatas (include, kondisional,
-  makro objek/fungsi/variadic dengan stringify/paste,
-  -I/-D/-U/--include-system/--no-includes) dan
-  layout struct/union LP64 dengan bitfield,
-  packed/aligned, pragma pack, dan member
-  anonim/bersarang, mengeluarkan konstanta layout
-  dan aksesori ptr untuk record berukuran; cermin
-  Rust dan self-hosted menghasilkan keluaran
-  identik byte-per-byte, dicek sapuan header host.
-  Seed disegarkan sekali di rilis ini.

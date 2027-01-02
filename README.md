@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-2.1.5-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.1.6-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -138,7 +138,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 2.1.5
+./gw --version  # Gwejh Code 2.1.6
 ```
 
 ## Quick start
@@ -350,7 +350,7 @@ produces
 
 ## Status and limitations
 
-Version 2.1.5 is an early release aimed at small CLI programs, with
+Version 2.1.6 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -483,6 +483,29 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **2.1.6** — compile and runtime speed: race
+  summaries are a worklist (only callers of a
+  changed summary rewalk), chain memos are
+  consulted only inside an active fold, table
+  scans run in place, scope snapshots are adopted
+  instead of copied, and long chains walk
+  iteratively with deduplicated edges — 20,000-link
+  method/pipe/coalesce/concat chains check and
+  emit instead of failing R006. The collector
+  keeps blocks in a registry array with generation
+  marks (no clearing pass, in-place sort, sweep
+  compacts survivors), and header_rest caches its
+  substring. Lane measurements: emit of gwc.gw
+  52.4 s to 38.7 s across the first two stages,
+  GC phase time down again in stage 3, output
+  byte-identical and the fixed point preserved.
+  Startup no longer resolves the GC stack top
+  until the first collection, and the auto-collect
+  floor drops to 1 MiB so short-lived large
+  results reuse cached blocks (regex loop peak
+  RSS 7.4 to 5.1 MiB in the lane measurement).
+  Seed refreshed once in this release.
+
 - **2.1.5** — CLI differential proof and std
   single-source: tools/cli-diff.py runs bounded
   argv/stdin/env cases against both compilers,
@@ -571,25 +594,3 @@ stated plainly so you can decide whether the language fits your program.
   before offload, and the native runtime keeps the
   platform layer spelling. Seed refreshed once in
   this release.
-
-- **2.1.1** — DWARF stage 2 and bindgen stage 2:
-  `gwc -g` now stamps std modules under their import
-  name in #line/DWARF, resets generated code after a
-  function to a gw-generated marker instead of an
-  inflated .gw line, and keeps source local and
-  parameter names in debug C (with generated names
-  kept where a source name would shadow C, libc, or
-  generated identifiers), proven with gdb and
-  addr2line across imports and into std:math; plain
-  emit stays byte-identical, and the TinyCC payload
-  route emits stabs, not DWARF. `gw bindgen` and
-  `gwc bindgen` gain a bounded preprocessor
-  (includes, conditionals, object/function/variadic
-  macros with stringify/paste, -I/-D/-U/
-  --include-system/--no-includes) and LP64
-  struct/union layout with bitfields, packed/aligned,
-  pragma pack, and anonymous/nested members, emitting
-  layout consts and ptr accessors for sized records;
-  the Rust and self-hosted mirrors produce
-  byte-identical output, checked by a host-header
-  sweep. Seed refreshed once in this release.
