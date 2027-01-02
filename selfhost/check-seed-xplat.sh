@@ -42,10 +42,9 @@
 # not that a real macOS/Windows toolchain accepts the whole
 # seed. That stronger claim needs the CI runners
 # (.github/workflows/ci.yml, seed-macos/seed-windows jobs)
-# and is not made here. In particular the rest of the
-# emitted runtime is still POSIX (fork, poll, BSD sockets,
-# dlopen), so a full seed build on Windows remains blocked
-# on that port, not on the GC roots probed here.
+# and is not made here. The full seed build on Windows is
+# proven separately by check-windows-emit.sh under Wine
+# (stages 1-3); dlopen FFI/libssl is the remaining stage.
 set -eu
 cd "$(dirname "$0")/.."
 

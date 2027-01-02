@@ -510,7 +510,7 @@ if [ -n "$mingw" ]; then
                  "bad.gw passed under Wine" >&2
             exit 1
         fi
-        grep -qi error "$work/gwc-check-bad.err" || {
+        grep -q E211 "$work/gwc-check-bad.err" || {
             echo "check-windows-emit FAIL: gwc.exe check" \
                  "bad.gw diagnostic not on stderr" >&2
             cat "$work/gwc-check-bad.out" >&2
