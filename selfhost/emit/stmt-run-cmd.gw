@@ -34,13 +34,30 @@
 // so a child that fills its stdout pipe while still being
 // fed cannot stall this helper until the deadline.
 //
-// Windows: subprocesses are stage 3 of the port
-// (CreateProcess + anonymous pipes + job object, mirroring
-// runtime/gw_platform.h) and are not done. Until then the
-// emitted helper returns code -2 with a named error on
-// Windows instead of pretending to run anything, so a
-// Windows gwc can check and emit but its build/run (which
-// spawn a cc through run_cmd) fail with that message.
+// Windows (stage 3 of the port, mirroring
+// runtime/gw_platform.h + runtime/gw.c gc_run_cmd): the
+// child is created suspended with CreateProcessA on a
+// CommandLineToArgvW-quoted command line (no shell; a bare
+// name is searched the CreateProcess way and ".exe" is
+// appended to an extensionless name), assigned to a job
+// object with kill-on-close before it runs, then resumed,
+// so the timeout kill ends the whole tree. Anonymous pipes
+// carry stdin/stdout/stderr; pipe HANDLEs cannot be polled,
+// so two reader threads drain the outputs and one writer
+// thread feeds stdin while the calling thread owns the
+// deadline (WaitForSingleObject in slices). The drain
+// buffers live on the real C allocator, not the GC one: a
+// reader thread allocating through the GC would latch the
+// foreign-thread flag and stop collection for the rest of
+// the program, so the calling thread copies the captured
+// bytes into GC strings after joining the readers. A
+// program CreateProcess cannot start (not found, bad exe
+// format, access denied) gives 127 with empty output, the
+// POSIX exec-failure result; other spawn failures give -2.
+// There are no signals, so no 128 + signal case. The job
+// handle is released with kill-on-close cleared first, so
+// a grandchild that outlives a normally-exited child is
+// not killed, matching the POSIX session leader.
 
 import "../parselib.gw"
 
@@ -87,6 +104,144 @@ fn run_cmd_helpers() -> str {
         "}\n" +
         "static __attribute__((unused)) GwRunResult " +
         "gw_run_cmd_impl(GwArrS argv, const char *stdin_data,\n" +
+    // Windows drain/feed threads and command-line quoting,
+    // used only by the _WIN32 branch of gw_run_cmd below.
+    out = out +
+        "#if defined(_WIN32)\n" +
+        "/* Append to a drain buffer on the real C allocator: the\n" +
+        "   reader threads must not allocate through the GC (see\n" +
+        "   the module comment). (realloc) bypasses the GC macro.\n" +
+        "   On allocation failure the bytes are dropped but the\n" +
+        "   pipe keeps draining, so the child never blocks. */\n" +
+        "static __attribute__((unused)) void gw_run_buf_add_raw(\n" +
+        "    char **buf, size_t *len, size_t *cap,\n" +
+        "    const char *data, size_t n, long long limit) {\n" +
+        "    if ((long long)*len >= limit) return;\n" +
+        "    size_t take = n;\n" +
+        "    if ((long long)take > limit - (long long)*len)\n" +
+        "        take = (size_t)(limit - (long long)*len);\n" +
+        "    if (*len + take + 1 > *cap) {\n" +
+        "        size_t want = *cap ? *cap : 4096;\n" +
+        "        char *grown;\n" +
+        "        while (want < *len + take + 1) want *= 2;\n" +
+        "        grown = (char *)(realloc)(*buf, want);\n" +
+        "        if (!grown) return;\n" +
+        "        *buf = grown;\n" +
+        "        *cap = want;\n" +
+        "    }\n" +
+        "    memcpy(*buf + *len, data, take);\n" +
+        "    *len += take; (*buf)[*len] = 0;\n" +
+        "}\n" +
+        "typedef struct {\n" +
+        "    HANDLE fd;\n" +
+        "    char **buf; size_t *len; size_t *cap;\n" +
+        "    long long limit;\n" +
+        "    volatile int done;\n" +
+        "    volatile int stop;\n" +
+        "} GwRunDrain;\n" +
+        "static void *gw_run_drain_main(void *arg) {\n" +
+        "    GwRunDrain *drain = (GwRunDrain *)arg;\n" +
+        "    char buf[16384];\n" +
+        "    for (;;) {\n" +
+        "        DWORD n = 0;\n" +
+        "        if (drain->stop) break;\n" +
+        "        if (!ReadFile(drain->fd, buf, sizeof buf, &n, NULL)\n" +
+        "            || n == 0)\n" +
+        "            break;\n" +
+        "        gw_run_buf_add_raw(drain->buf, drain->len,\n" +
+        "            drain->cap, buf, (size_t)n, drain->limit);\n" +
+        "    }\n" +
+        "    drain->done = 1;\n" +
+        "    return NULL;\n" +
+        "}\n" +
+        "typedef struct {\n" +
+        "    HANDLE fd;\n" +
+        "    const char *data;\n" +
+        "    size_t len;\n" +
+        "    volatile int done;\n" +
+        "    volatile int stop;\n" +
+        "} GwRunFeed;\n" +
+        "static void *gw_run_feed_main(void *arg) {\n" +
+        "    GwRunFeed *feed = (GwRunFeed *)arg;\n" +
+        "    size_t sent = 0;\n" +
+        "    while (sent < feed->len && !feed->stop) {\n" +
+        "        size_t chunk = feed->len - sent;\n" +
+        "        DWORD n = 0;\n" +
+        "        if (chunk > 16384) chunk = 16384;\n" +
+        "        if (!WriteFile(feed->fd, feed->data + sent,\n" +
+        "                (DWORD)chunk, &n, NULL) || n == 0)\n" +
+        "            break;\n" +
+        "        sent += (size_t)n;\n" +
+        "    }\n" +
+        "    CloseHandle(feed->fd);\n" +
+        "    feed->done = 1;\n" +
+        "    return NULL;\n" +
+        "}\n" +
+        "/* Append one argv item to a Windows command line, quoting\n" +
+        "   by the CommandLineToArgvW rules: quote when the item is\n" +
+        "   empty or holds a space, tab, or quote; double\n" +
+        "   backslashes before a quote or the closing quote.\n" +
+        "   Returns the new length, or -1 when cap would overflow.\n" +
+        "   Same spelling as gw_plat_cmdline_append in\n" +
+        "   runtime/gw_platform.h. */\n" +
+        "static int gw_run_cmdline_append(char *buf, size_t cap,\n" +
+        "    size_t len, const char *arg, int first) {\n" +
+        "    size_t i;\n" +
+        "    int quote = arg[0] == 0;\n" +
+        "    for (i = 0; arg[i]; i++)\n" +
+        "        if (arg[i] == ' ' || arg[i] == '\\t' || arg[i] == '\"')\n" +
+        "            quote = 1;\n" +
+        "    if (!first) {\n" +
+        "        if (len + 1 >= cap) return -1;\n" +
+        "        buf[len++] = ' ';\n" +
+        "    }\n" +
+        "    if (!quote) {\n" +
+        "        size_t n = strlen(arg);\n" +
+        "        if (len + n >= cap) return -1;\n" +
+        "        memcpy(buf + len, arg, n);\n" +
+        "        return (int)(len + n);\n" +
+        "    }\n" +
+        "    if (len + 1 >= cap) return -1;\n" +
+        "    buf[len++] = '\"';\n" +
+        "    for (i = 0;; i++) {\n" +
+        "        size_t slashes = 0;\n" +
+        "        while (arg[i] == '\\\\') {\n" +
+        "            slashes++;\n" +
+        "            i++;\n" +
+        "        }\n" +
+        "        if (arg[i] == 0) {\n" +
+        "            size_t k;\n" +
+        "            for (k = 0; k < slashes * 2; k++) {\n" +
+        "                if (len + 1 >= cap) return -1;\n" +
+        "                buf[len++] = '\\\\';\n" +
+        "            }\n" +
+        "            break;\n" +
+        "        }\n" +
+        "        if (arg[i] == '\"') {\n" +
+        "            size_t k;\n" +
+        "            for (k = 0; k < slashes * 2 + 1; k++) {\n" +
+        "                if (len + 1 >= cap) return -1;\n" +
+        "                buf[len++] = '\\\\';\n" +
+        "            }\n" +
+        "            if (len + 1 >= cap) return -1;\n" +
+        "            buf[len++] = '\"';\n" +
+        "        } else {\n" +
+        "            size_t k;\n" +
+        "            for (k = 0; k < slashes; k++) {\n" +
+        "                if (len + 1 >= cap) return -1;\n" +
+        "                buf[len++] = '\\\\';\n" +
+        "            }\n" +
+        "            if (len + 1 >= cap) return -1;\n" +
+        "            buf[len++] = arg[i];\n" +
+        "        }\n" +
+        "    }\n" +
+        "    if (len + 1 >= cap) return -1;\n" +
+        "    buf[len++] = '\"';\n" +
+        "    return (int)len;\n" +
+        "}\n" +
+        "#endif\n"
+    out = out + "static __attribute__((unused)) GwRunResult " +
+        "gw_run_cmd(GwArrS argv, const char *stdin_data,\n" +
         "    long long timeout_ms, long long max_output) {\n" +
         "    gw_sandbox_require_process();\n" +
         "    GwRunResult result;\n" +
@@ -100,10 +255,246 @@ fn run_cmd_helpers() -> str {
     out = out +
         "    if (max_output > 16777216) max_output = 16777216;\n" +
         "#if defined(_WIN32)\n" +
-        "    (void)stdin_data; (void)timeout_ms; (void)max_output;\n" +
-        "    result.f2 = \"run_cmd unavailable on Windows yet \"\n" +
-        "        \"(subprocess port pending)\";\n" +
-        "    return result;\n" +
+        "    {\n" +
+        "        char *cmdline = NULL;\n" +
+        "        size_t cap = 1, len = 0;\n" +
+        "        HANDLE child_in = NULL, child_out = NULL;\n" +
+        "        HANDLE child_err = NULL;\n" +
+        "        HANDLE parent_in = NULL, parent_out = NULL;\n" +
+        "        HANDLE parent_err = NULL;\n" +
+        "        SECURITY_ATTRIBUTES sa;\n" +
+        "        STARTUPINFOA si;\n" +
+        "        PROCESS_INFORMATION pi;\n" +
+        "        HANDLE job = NULL;\n" +
+        "        char *out_buf = NULL; char *err_buf = NULL;\n" +
+        "        size_t out_len = 0, out_cap = 0;\n" +
+        "        size_t err_len = 0, err_cap = 0;\n" +
+        "        GwRunDrain out_drain, err_drain;\n" +
+        "        GwRunFeed feed;\n" +
+        "        pthread_t out_thread, err_thread, feed_thread;\n" +
+        "        int have_out = 0, have_err = 0, have_feed = 0;\n" +
+        "        int timed_out = 0, thread_failed = 0;\n" +
+        "        DWORD exit_code = 0;\n" +
+        "        long long deadline;\n" +
+        "        fflush(stdout); fflush(stderr);\n" +
+        "        if (argv.data[0][0] == 0) {\n" +
+        "            result.f0 = 127;\n" +
+        "            return result;\n        }\n" +
+        "        for (long long i = 0; i < argv.len; i++)\n" +
+        "            cap += strlen(argv.data[i]) * 2 + 8;\n" +
+        "        cmdline = (char *)(malloc)(cap);\n" +
+        "        if (!cmdline) {\n" +
+        "            result.f2 = \"spawn failed\";\n" +
+        "            return result;\n" +
+        "        }\n" +
+        "        for (long long i = 0; i < argv.len; i++) {\n" +
+        "            int next = gw_run_cmdline_append(cmdline, cap,\n" +
+        "                len, argv.data[i], i == 0);\n" +
+        "            if (next < 0) {\n" +
+        "                (free)(cmdline);\n" +
+        "                result.f2 = \"spawn failed\";\n" +
+        "                return result;\n" +
+        "            }\n" +
+        "            len = (size_t)next;\n" +
+        "        }\n" +
+        "        cmdline[len] = 0;\n" +
+        "        memset(&sa, 0, sizeof sa);\n" +
+        "        sa.nLength = sizeof sa;\n" +
+        "        sa.bInheritHandle = TRUE;\n" +
+        "        if (!CreatePipe(&child_in, &parent_in, &sa, 0) ||\n" +
+        "            !CreatePipe(&parent_out, &child_out, &sa, 0) ||\n" +
+        "            !CreatePipe(&parent_err, &child_err, &sa, 0)) {\n" +
+        "            if (child_in) CloseHandle(child_in);\n" +
+        "            if (parent_in) CloseHandle(parent_in);\n" +
+        "            if (child_out) CloseHandle(child_out);\n" +
+        "            if (parent_out) CloseHandle(parent_out);\n" +
+        "            if (child_err) CloseHandle(child_err);\n" +
+        "            if (parent_err) CloseHandle(parent_err);\n" +
+        "            (free)(cmdline);\n" +
+        "            result.f2 = \"pipe failed\";\n" +
+        "            return result;\n" +
+        "        }\n" +
+        "        SetHandleInformation(parent_in,\n" +
+        "            HANDLE_FLAG_INHERIT, 0);\n" +
+        "        SetHandleInformation(parent_out,\n" +
+        "            HANDLE_FLAG_INHERIT, 0);\n" +
+        "        SetHandleInformation(parent_err,\n" +
+        "            HANDLE_FLAG_INHERIT, 0);\n" +
+        "        memset(&si, 0, sizeof si);\n" +
+        "        si.cb = sizeof si;\n" +
+        "        si.dwFlags = STARTF_USESTDHANDLES;\n" +
+        "        si.hStdInput = child_in;\n" +
+        "        si.hStdOutput = child_out;\n" +
+        "        si.hStdError = child_err;\n" +
+        "        memset(&pi, 0, sizeof pi);\n" +
+        "        if (!CreateProcessA(NULL, cmdline, NULL, NULL, TRUE,\n" +
+        "                CREATE_NEW_PROCESS_GROUP |\n" +
+        "                    CREATE_SUSPENDED,\n" +
+        "                NULL, NULL, &si, &pi)) {\n" +
+        "            DWORD err = GetLastError();\n" +
+        "            CloseHandle(child_in); CloseHandle(parent_in);\n" +
+        "            CloseHandle(child_out); CloseHandle(parent_out);\n" +
+        "            CloseHandle(child_err); CloseHandle(parent_err);\n" +
+        "            (free)(cmdline);\n" +
+        "            /* Cannot execute: the POSIX child _exit(127)\n" +
+        "               result. 2/3 not found, 5 access denied,\n" +
+        "               123 invalid name, 193 bad exe format (a\n" +
+        "               .bat/.cmd or a text file), 206 name too\n" +
+        "               long, 267 bad directory. */\n" +
+        "            if (err == 2 || err == 3 || err == 5 ||\n" +
+        "                err == 123 || err == 193 || err == 206 ||\n" +
+        "                err == 267) {\n" +
+        "                result.f0 = 127;\n" +
+        "                return result;\n" +
+        "            }\n" +
+        "            result.f2 = \"spawn failed\";\n" +
+        "            return result;\n" +
+        "        }\n" +
+        "        (free)(cmdline);\n" +
+        "        CloseHandle(child_in);\n" +
+        "        CloseHandle(child_out);\n" +
+        "        CloseHandle(child_err);\n" +
+        "        /* Job object before the child runs, so no\n" +
+        "           descendant can escape the timeout tree kill.\n" +
+        "           Failure degrades to child-only kill, never to\n" +
+        "           a failed spawn. */\n" +
+        "        job = CreateJobObjectA(NULL, NULL);\n" +
+        "        if (job) {\n" +
+        "            JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;\n" +
+        "            memset(&limits, 0, sizeof limits);\n" +
+        "            limits.BasicLimitInformation.LimitFlags =\n" +
+        "                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;\n" +
+        "            if (!SetInformationJobObject(job,\n" +
+        "                    JobObjectExtendedLimitInformation,\n" +
+        "                    &limits, sizeof limits) ||\n" +
+        "                !AssignProcessToJobObject(job, pi.hProcess)) {\n" +
+        "                CloseHandle(job);\n" +
+        "                job = NULL;\n" +
+        "            }\n" +
+        "        }\n" +
+        "        ResumeThread(pi.hThread);\n" +
+        "        CloseHandle(pi.hThread);\n" +
+        "        memset(&out_drain, 0, sizeof out_drain);\n" +
+        "        memset(&err_drain, 0, sizeof err_drain);\n" +
+        "        memset(&feed, 0, sizeof feed);\n" +
+        "        out_drain.fd = parent_out;\n" +
+        "        out_drain.buf = &out_buf;\n" +
+        "        out_drain.len = &out_len;\n" +
+        "        out_drain.cap = &out_cap;\n" +
+        "        out_drain.limit = max_output;\n" +
+        "        err_drain.fd = parent_err;\n" +
+        "        err_drain.buf = &err_buf;\n" +
+        "        err_drain.len = &err_len;\n" +
+        "        err_drain.cap = &err_cap;\n" +
+        "        err_drain.limit = max_output;\n" +
+        "        feed.fd = parent_in;\n" +
+        "        feed.data = stdin_data;\n" +
+        "        feed.len = (size_t)gw_str_byte_len(stdin_data);\n" +
+        "        have_out = pthread_create(&out_thread, NULL,\n" +
+        "            gw_run_drain_main, &out_drain) == 0;\n" +
+        "        have_err = pthread_create(&err_thread, NULL,\n" +
+        "            gw_run_drain_main, &err_drain) == 0;\n" +
+        "        if (feed.len > 0) {\n" +
+        "            have_feed = pthread_create(&feed_thread, NULL,\n" +
+        "                gw_run_feed_main, &feed) == 0;\n" +
+        "        } else {\n" +
+        "            CloseHandle(parent_in);\n" +
+        "            feed.done = 1;\n" +
+        "        }\n" +
+        "        if (!have_out || !have_err ||\n" +
+        "            (feed.len > 0 && !have_feed))\n" +
+        "            thread_failed = 1;\n" +
+        "        deadline = gw_run_now_ms() + timeout_ms;\n" +
+        "        /* One deadline bounds feeding, draining, and\n" +
+        "           reaping alike: a child (or grandchild) holding\n" +
+        "           a pipe open past it is killed as a tree and\n" +
+        "           reported as a timeout, like POSIX. */\n" +
+        "        while (!thread_failed) {\n" +
+        "            DWORD waited = WaitForSingleObject(\n" +
+        "                pi.hProcess, 5);\n" +
+        "            if (waited == WAIT_OBJECT_0 &&\n" +
+        "                out_drain.done && err_drain.done &&\n" +
+        "                feed.done)\n" +
+        "                break;\n" +
+        "            if (gw_run_now_ms() >= deadline) {\n" +
+        "                if (!(waited == WAIT_OBJECT_0 &&\n" +
+        "                        out_drain.done && err_drain.done &&\n" +
+        "                        feed.done))\n" +
+        "                    timed_out = 1;\n" +
+        "                break;\n" +
+        "            }\n" +
+        "            if (waited == WAIT_OBJECT_0) Sleep(5);\n" +
+        "        }\n" +
+        "        if (timed_out || thread_failed) {\n" +
+        "            out_drain.stop = 1;\n" +
+        "            err_drain.stop = 1;\n" +
+        "            feed.stop = 1;\n" +
+        "            if (job) TerminateJobObject(job, 1);\n" +
+        "            else TerminateProcess(pi.hProcess, 1);\n" +
+        "            WaitForSingleObject(pi.hProcess, INFINITE);\n" +
+        "            /* Unblock any reader/writer the kill could\n" +
+        "               not close (no job object, or a descendant\n" +
+        "               outside it): CancelIoEx cancels the pending\n" +
+        "               ReadFile/WriteFile, the stop flag ends the\n" +
+        "               loop after any read that still returns\n" +
+        "               data, and repeating the cancel covers a\n" +
+        "               thread that re-entered its I/O call. */\n" +
+        "            while (have_out && !out_drain.done) {\n" +
+        "                CancelIoEx(parent_out, NULL);\n" +
+        "                Sleep(5);\n" +
+        "            }\n" +
+        "            while (have_err && !err_drain.done) {\n" +
+        "                CancelIoEx(parent_err, NULL);\n" +
+        "                Sleep(5);\n" +
+        "            }\n" +
+        "            while (have_feed && !feed.done) {\n" +
+        "                CancelIoEx(parent_in, NULL);\n" +
+        "                Sleep(5);\n" +
+        "            }\n" +
+        "        }\n" +
+        "        if (have_out) pthread_join(out_thread, NULL);\n" +
+        "        if (have_err) pthread_join(err_thread, NULL);\n" +
+        "        if (have_feed) pthread_join(feed_thread, NULL);\n" +
+        "        CloseHandle(parent_out);\n" +
+        "        CloseHandle(parent_err);\n" +
+        "        if (feed.len > 0 && !have_feed)\n" +
+        "            CloseHandle(parent_in);\n" +
+        "        GetExitCodeProcess(pi.hProcess, &exit_code);\n" +
+        "        if (job) {\n" +
+        "            /* Clear kill-on-close first: releasing the\n" +
+        "               job must not kill a grandchild that\n" +
+        "               outlived a normally-exited child. */\n" +
+        "            JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;\n" +
+        "            memset(&limits, 0, sizeof limits);\n" +
+        "            SetInformationJobObject(job,\n" +
+        "                JobObjectExtendedLimitInformation,\n" +
+        "                &limits, sizeof limits);\n" +
+        "            CloseHandle(job);\n" +
+        "        }\n" +
+        "        CloseHandle(pi.hProcess);\n" +
+        "        if (timed_out) result.f0 = -1;\n" +
+        "        else if (thread_failed) result.f0 = -2;\n" +
+        "        else result.f0 = (long long)exit_code;\n" +
+        "        if (out_len) {\n" +
+        "            char *copy = (char *)malloc(out_len + 1);\n" +
+        "            memcpy(copy, out_buf, out_len);\n" +
+        "            result.f1 = gw_str_finish(copy,\n" +
+        "                (long long)out_len);\n" +
+        "        }\n" +
+        "        if (err_len) {\n" +
+        "            char *copy = (char *)malloc(err_len + 1);\n" +
+        "            memcpy(copy, err_buf, err_len);\n" +
+        "            result.f2 = gw_str_finish(copy,\n" +
+        "                (long long)err_len);\n" +
+        "        }\n" +
+        "        (free)(out_buf);\n" +
+        "        (free)(err_buf);\n" +
+        "        if (timed_out && err_len == 0)\n" +
+        "            result.f2 = \"timeout\";\n" +
+        "        if (thread_failed && err_len == 0)\n" +
+        "            result.f2 = \"thread failed\";\n" +
+        "        return result;\n" +
+        "    }\n" +
         "#else\n" +
         "    char **cargv = (char **)malloc(\n" +
         "        sizeof(char *) * (size_t)(argv.len + 1));\n" +

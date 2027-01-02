@@ -2074,8 +2074,11 @@ static int gw_plat_cmdline_append(char *buf, size_t cap, size_t len,
  * tree (when job creation fails, kill ends only the child).
  * A failed exec on
  * POSIX exits the child with 127, indistinguishable from the
- * program doing so, as gc_run_cmd has always reported.
- * Returns 0 on success. */
+ * program doing so, as gc_run_cmd has always reported; on
+ * Windows CreateProcess reports it directly, so spawn
+ * returns 1 for that same cannot-execute class (not found,
+ * bad exe format, access denied, empty name) and the caller
+ * reports 127. Returns 0 on success, -1 on other failures. */
 GW_PLAT_INLINE int gw_plat_spawn(char *const argv[], int want_pipes,
                                  gw_plat_process *proc,
                                  gw_plat_pipes *pipes) {
@@ -2144,21 +2147,33 @@ GW_PLAT_INLINE int gw_plat_spawn(char *const argv[], int want_pipes,
             si.hStdError = child_err;
         }
         memset(&pi, 0, sizeof pi);
-        ok = CreateProcessA(NULL, cmdline, NULL, NULL,
+        ok = argv[0][0] != '\0' &&
+             CreateProcessA(NULL, cmdline, NULL, NULL,
                             want_pipes ? TRUE : FALSE,
                             CREATE_NEW_PROCESS_GROUP |
                                 CREATE_SUSPENDED,
                             NULL, NULL,
                             &si, &pi);
-        free(cmdline);
-        if (child_in) CloseHandle(child_in);
-        if (child_out) CloseHandle(child_out);
-        if (child_err) CloseHandle(child_err);
-        if (!ok) {
-            if (parent_in) CloseHandle(parent_in);
-            if (parent_out) CloseHandle(parent_out);
-            if (parent_err) CloseHandle(parent_err);
-            return -1;
+        {
+            DWORD err = ok ? 0 : GetLastError();
+            free(cmdline);
+            if (child_in) CloseHandle(child_in);
+            if (child_out) CloseHandle(child_out);
+            if (child_err) CloseHandle(child_err);
+            if (!ok) {
+                if (parent_in) CloseHandle(parent_in);
+                if (parent_out) CloseHandle(parent_out);
+                if (parent_err) CloseHandle(parent_err);
+                /* Cannot execute: 2/3 not found, 5 access
+                   denied, 123 invalid name, 193 bad exe
+                   format, 206 name too long, 267 bad
+                   directory, or the empty name above. */
+                if (argv[0][0] == '\0' || err == 2 ||
+                    err == 3 || err == 5 || err == 123 ||
+                    err == 193 || err == 206 || err == 267)
+                    return 1;
+                return -1;
+            }
         }
         {
             /* Job object before the child runs, so no

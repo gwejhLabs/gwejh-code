@@ -386,6 +386,23 @@ static void test_process(const char *self) {
     CHECK(proc.exit_code == 128 + 9, "sleeper died by SIGKILL");
 #endif
     gw_plat_process_close(&proc);
+
+    child_argv[0] = "/no/such/prog-xyz";
+    child_argv[1] = NULL;
+#if defined(_WIN32)
+    CHECK(gw_plat_spawn(child_argv, 1, &proc, &pipes) == 1,
+          "spawn missing is cannot-execute");
+#else
+    CHECK(gw_plat_spawn(child_argv, 1, &proc, &pipes) == 0,
+          "spawn missing forks");
+    gw_plat_pipe_close(pipes.in_fd);
+    gw_plat_pipe_close(pipes.out_fd);
+    gw_plat_pipe_close(pipes.err_fd);
+    CHECK(gw_plat_process_wait(&proc, 5000) == 1,
+          "wait missing");
+    CHECK(proc.exit_code == 127, "missing exits 127");
+    gw_plat_process_close(&proc);
+#endif
 }
 
 int main(int argc, char **argv) {

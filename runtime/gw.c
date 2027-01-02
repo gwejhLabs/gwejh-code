@@ -12512,11 +12512,13 @@ typedef struct {
     gc_sb sb;
     gc_int max_output;
     volatile int done;
+    volatile int stop;
 } GcDrain;
 static void *gc_drain_main(void *arg) {
     GcDrain *drain = arg;
     char buf[16384];
     for (;;) {
+        if (drain->stop) break;
         gw_plat_ssize n =
             gw_plat_pipe_read(drain->fd, buf, sizeof buf);
         if (n > 0) {
@@ -12537,11 +12539,12 @@ typedef struct {
     const char *data;
     gc_int len;
     volatile int done;
+    volatile int stop;
 } GcFeed;
 static void *gc_feed_main(void *arg) {
     GcFeed *feed = arg;
     gc_int sent = 0;
-    while (sent < feed->len) {
+    while (sent < feed->len && !feed->stop) {
         gc_int chunk = feed->len - sent;
         gw_plat_ssize n;
         if (chunk > 16384) chunk = 16384;
@@ -12607,10 +12610,20 @@ static gc_rec gc_run_cmd_impl(gc_arr argv, gc_str stdin_data, gc_int timeout_ms,
     gw_plat_sigpipe_ignore(&pipe_guard);
     gw_plat_process proc;
     gw_plat_pipes pipes;
-    if (gw_plat_spawn(cargv, 1, &proc, &pipes) != 0) {
-        gw_plat_sigpipe_restore(&pipe_guard);
-        result[2].s = gc_string("fork failed", 11);
-        goto cleanup_argv;
+    {
+        int spawn_rc = gw_plat_spawn(cargv, 1, &proc, &pipes);
+        if (spawn_rc != 0) {
+            gw_plat_sigpipe_restore(&pipe_guard);
+            if (spawn_rc == 1) {
+                /* Cannot execute (Windows CreateProcess
+                 * reports what the POSIX child _exit(127)
+                 * reports): 127 with empty output. */
+                result[0].i = 127;
+            } else {
+                result[2].s = gc_string("fork failed", 11);
+            }
+            goto cleanup_argv;
+        }
     }
     gc_sb out_sb, err_sb;
     gc_sb_init(&out_sb); gc_sb_init(&err_sb);
@@ -12641,6 +12654,7 @@ static gc_rec gc_run_cmd_impl(gc_arr argv, gc_str stdin_data, gc_int timeout_ms,
             feed.data = stdin_data.data;
             feed.len = stdin_data.len;
             feed.done = 0;
+            feed.stop = 0;
             have_feed = gw_plat_thread_create(&feed_thread,
                                               gc_feed_main,
                                               &feed) == 0;
@@ -12653,26 +12667,48 @@ static gc_rec gc_run_cmd_impl(gc_arr argv, gc_str stdin_data, gc_int timeout_ms,
         if (!have_err) err_drain.done = 1;
         for (;;) {
             int waited = gw_plat_process_wait(&proc, 5);
-            if (waited == 1 && out_drain.done && err_drain.done)
+            if (waited == 1 && out_drain.done && err_drain.done &&
+                feed.done)
                 break;
             if (gc_now_ms() >= deadline) {
-                /* Deadline bounds draining and reaping alike:
-                 * a child (or grandchild) holding pipes open
-                 * past it is killed as a tree. */
+                /* Deadline bounds feeding, draining, and
+                 * reaping alike: a child (or grandchild)
+                 * holding a pipe open past it is killed as
+                 * a tree, like the POSIX poll loop. */
                 if (!(proc.exited && out_drain.done &&
-                      err_drain.done))
+                      err_drain.done && feed.done))
                     timed_out = 1;
                 break;
             }
+            if (waited == 1) gw_plat_sleep_ms(5);
         }
         if (timed_out) {
+            out_drain.stop = 1;
+            err_drain.stop = 1;
+            feed.stop = 1;
             gw_plat_process_kill(&proc);
             gw_plat_process_wait(&proc, -1);
             /* Unblock readers/writer if the kill could not
-             * close their pipes (no job object). */
-            if (!out_drain.done) gw_plat_pipe_cancel(pipes.out_fd);
-            if (!err_drain.done) gw_plat_pipe_cancel(pipes.err_fd);
-            if (!feed.done) gw_plat_pipe_cancel(pipes.in_fd);
+             * close their pipes (no job object): CancelIoEx
+             * cancels the pending I/O, the stop flag ends
+             * the loop after any read that still returns
+             * data, and repeating the cancel covers a
+             * thread that re-entered its I/O call. Without
+             * the feed in the completion condition above,
+             * joining a writer blocked on a grandchild's
+             * stdin pipe would hang past the deadline. */
+            while (have_out && !out_drain.done) {
+                gw_plat_pipe_cancel(pipes.out_fd);
+                gw_plat_sleep_ms(5);
+            }
+            while (have_err && !err_drain.done) {
+                gw_plat_pipe_cancel(pipes.err_fd);
+                gw_plat_sleep_ms(5);
+            }
+            while (have_feed && !feed.done) {
+                gw_plat_pipe_cancel(pipes.in_fd);
+                gw_plat_sleep_ms(5);
+            }
         }
         if (have_out) gw_plat_thread_join(&out_thread);
         if (have_err) gw_plat_thread_join(&err_thread);

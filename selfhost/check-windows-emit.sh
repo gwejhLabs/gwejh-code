@@ -1,7 +1,8 @@
 #!/bin/sh
 # Prove the self-hosted emitter's C builds and runs as a
-# Windows .exe: stages 1-2 of the seed port (header/shim/
-# random and socket semantics, selfhost/WINDOWS.md).
+# Windows .exe: stages 1-3 of the seed port (header/shim/
+# random, socket semantics, and subprocesses,
+# selfhost/WINDOWS.md).
 #
 # The probe exercises hello/GC, rand_bytes/rand_int/
 # rand_float (RtlGenRandom), file write, atomic write,
@@ -9,10 +10,21 @@
 # TCP loopback echo (WSAPoll readiness), the reactor with
 # a nonblocking socket and dontwait send/recv, and
 # spawn/await (thread-per-future on Windows). Its last
-# operations name what is not ported yet: run_cmd returns
-# the stage-3 named error and https_request the stage-4
-# libssl error, so this script can never pass by pretending
-# subprocesses or TLS work on Windows.
+# operation names what is not ported yet: https_request
+# returns the stage-4 libssl error, so this script can
+# never pass by pretending TLS works on Windows.
+#
+# A second probe proves run_cmd itself (stage 3): it
+# spawns itself as the child (GW_PROBE_SELF names the
+# binary, in the spelling the host needs) and asserts
+# argv quoting (spaces, a quote, a trailing backslash, an
+# empty item, a tab), exit code with captured stderr,
+# missing/empty programs (127/-2), stdin feeding, output
+# caps, a 200 KB drain and a 200 KB stdin echo, an
+# early-exiting child fed a large stdin, environment
+# inheritance after setenv, a timeout with partial output
+# (-1), and a timeout that kills a grandchild tree. The
+# expected stdout is byte-identical on Linux and Windows.
 #
 # Routes, same probe and assertions:
 #   cross   On Linux with x86_64-w64-mingw32-gcc: gw runs
@@ -36,10 +48,16 @@
 # GW_WINDOWS_EMIT_SEED=1 also cross-links the checked-in
 # seed C into gwc.exe and, under Wine, has it emit
 # selfhost/gwc.gw byte-identically to the seed (the fixed
-# point, on Windows). That is slow (the seed is ~9 MB of
-# C), so CI enables it explicitly. gwc check/build/run on
-# Windows still fail with the stage-3 run_cmd error,
-# because they spawn subprocesses; emit is in-process.
+# point, on Windows), check a good program (the checker
+# subprocess) and refuse a bad one, and build/run a
+# program when a Windows cc is reachable in the Wine
+# PATH. That is slow (the seed is ~9 MB of C), so CI
+# enables it explicitly. With no Windows cc under Wine
+# (the usual cross setup: the MinGW gcc is a Linux ELF),
+# build/run must fail naming gcc with exit 127 from the
+# spawn, and the script says so instead of claiming the
+# build; GW_WINDOWS_EMIT_REQUIRE_CC=1 turns that into a
+# failure for hosts that do provide a Windows cc.
 #
 # No silent skips: with neither route available this exits
 # 2 naming the missing tool, unless
@@ -74,11 +92,12 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/gw-winemit.XXXXXX")
 trap 'rm -rf "$work"' EXIT INT TERM
 
 cat > "$work/probe.gw" <<'EOF'
-// Windows stages 1-2 probe for the self-hosted emitter:
-// header/shim/random plus socket semantics. Every line is
-// asserted by selfhost/check-windows-emit.sh on Linux and
-// under Wine; only the run_cmd and https lines differ, and
-// they differ by naming the stage that is not ported yet.
+// Windows stages 1-3 probe for the self-hosted emitter:
+// header/shim/random, socket semantics, subprocess spawn
+// of a missing program. Every line is asserted by
+// selfhost/check-windows-emit.sh on Linux and under Wine;
+// only the https line differs, naming the stage that is
+// not ported yet. run_cmd proper has its own probe below.
 print("hello from emitted gw")
 let total = 0
 for i in range(100000) {
@@ -130,7 +149,7 @@ let job = spawn(fn() -> int {
     return 6 * 7
 })
 print(await job)
-let ran = run_cmd(["echo", "subprocess"], 5000, 4096)
+let ran = run_cmd(["/no/such/prog-xyz"], 5000, 4096)
 print(ran[0])
 print(ran[2])
 let https = https_request("GET", "http://127.0.0.1/", "", "", 1000, 4096)
@@ -175,16 +194,144 @@ true
 EOF
 cat "$work/expected-body.txt" > "$work/expected-windows.txt"
 cat >> "$work/expected-windows.txt" <<'EOF'
--2
-run_cmd unavailable on Windows yet (subprocess port pending)
+127
+
 err(https unavailable: libssl not found (install OpenSSL or set GW_LIBSSL to a bundled libssl))
 probe done
 EOF
 cat "$work/expected-body.txt" > "$work/expected-linux.txt"
 cat >> "$work/expected-linux.txt" <<'EOF'
-0
+127
 
 err(url must start with https://)
+probe done
+EOF
+
+
+# The run_cmd probe: the program is its own child, so the
+# same source asserts the same stdout on Linux and
+# Windows. GW_PROBE_SELF is set per route by check_output
+# through $probe_self (a Windows path under Wine).
+cat > "$work/runcmd.gw" <<'EOF'
+extern fn gwejh_gw_write_stderr(text: str) -> void
+extern fn setenv(name: str, value: str, overwrite: int) -> int
+
+fn show(label: str, result: (int, str, str)) {
+    print(label, result[0], "[" + result[1] + "]",
+        "[" + result[2] + "]")
+}
+
+fn main() {
+    let argv = args()
+    if len(argv) > 0 {
+        let mode = argv[0]
+        if mode == "child-args" {
+            print(join(slice(argv, 1, len(argv)), "|"))
+            return
+        }
+        if mode == "child-exit3" {
+            print("out")
+            gwejh_gw_write_stderr("err\n")
+            exit(3)
+        }
+        if mode == "child-cat" {
+            while true {
+                let line = input()
+                if line == "" { break }
+                print(line)
+            }
+            return
+        }
+        if mode == "child-sleep" {
+            write_str("before\n")
+            sleep_ms(5000)
+            print("after")
+            return
+        }
+        if mode == "child-spawn-sleeper" {
+            print("spawning")
+            let self = env("GW_PROBE_SELF")
+            let r = run_cmd([self, "child-sleep"], 60000, 1024)
+            print("spawned", r[0])
+            return
+        }
+        if mode == "child-env" {
+            print(env("GW_PROBE_MARKER"))
+            return
+        }
+        if mode == "child-big" {
+            print(repeat("y", 200000))
+            return
+        }
+        if mode == "child-exit0" {
+            print("early")
+            return
+        }
+    }
+    let self = env("GW_PROBE_SELF")
+    show("args", run_cmd([self, "child-args", "hi; rm -rf /",
+        "a b", "a\"b", "a\\", "", "tab\there"], 5000, 4096))
+    show("exit3", run_cmd([self, "child-exit3"], 5000, 4096))
+    show("missing", run_cmd(["/no/such/prog-xyz"], 5000, 4096))
+    show("missing-bare", run_cmd(["no-such-prog-xyz-213"],
+        5000, 4096))
+    let empty: [str] = []
+    show("empty", run_cmd(empty, 5000, 4096))
+    show("empty-prog", run_cmd([""], 5000, 4096))
+    show("input", run_cmd_input([self, "child-cat"],
+        "hello stdin\nsecond line\n", 5000, 4096))
+    show("trunc", run_cmd([self, "child-args", "abcdefghij"],
+        5000, 4))
+    let big = run_cmd([self, "child-big"], 10000, 300000)
+    print("big", big[0], len(big[1]), len(big[2]))
+    let bigcap = run_cmd([self, "child-big"], 10000, 1000)
+    print("bigcap", bigcap[0], len(bigcap[1]))
+    let payload = repeat(repeat("x", 999) + "\n", 200)
+    let echoed = run_cmd_input([self, "child-cat"], payload,
+        10000, 300000)
+    print("catbig", echoed[0], len(echoed[1]),
+        echoed[1] == payload)
+    let early = run_cmd_input([self, "child-exit0"], payload,
+        10000, 4096)
+    print("early", early[0], "[" + trim(early[1]) + "]")
+    setenv("GW_PROBE_MARKER", "marker-42", 1)
+    show("env", run_cmd([self, "child-env"], 5000, 4096))
+    let started = now_ms()
+    show("timeout", run_cmd([self, "child-sleep"], 300, 4096))
+    print("timeout-elapsed-lt-3000", now_ms() - started < 3000)
+    let started2 = now_ms()
+    show("tree-timeout", run_cmd([self, "child-spawn-sleeper"],
+        300, 4096))
+    print("tree-elapsed-lt-3000", now_ms() - started2 < 3000)
+    print("probe done")
+}
+EOF
+cat > "$work/expected-runcmd.txt" <<'EOF'
+args 0 [hi; rm -rf /|a b|a"b|a\||tab	here
+] []
+exit3 3 [out
+] [err
+]
+missing 127 [] []
+missing-bare 127 [] []
+empty -2 [] [argv must have 1..256 items]
+empty-prog 127 [] []
+input 0 [hello stdin
+second line
+] []
+trunc 0 [abcd] []
+big 0 200001 0
+bigcap 0 1000
+catbig 0 200000 true
+early 0 [early]
+env 0 [marker-42
+] []
+timeout -1 [before
+] [timeout]
+timeout-elapsed-lt-3000 true
+tree-timeout -1 [spawning
+] [timeout]
+tree-elapsed-lt-3000 true
 probe done
 EOF
 
@@ -253,7 +400,8 @@ check_output() {
     label=$1; expected=$2; shift 2
     run_dir=$work/run-$label
     mkdir -p "$run_dir"
-    (cd "$run_dir" && run_bounded "$@" > actual.txt 2> stderr.txt) || {
+    (cd "$run_dir" && GW_PROBE_SELF=${probe_self:-} \
+        run_bounded "$@" > actual.txt 2> stderr.txt) || {
         echo "check-windows-emit FAIL: $label exited nonzero" >&2
         cat "$run_dir/stderr.txt" >&2
         exit 1
@@ -288,11 +436,30 @@ if [ -n "$mingw" ]; then
         -o "$work/probe.exe" $link_flags
     echo "check-windows-emit cross link ok: probe.exe"
     "$python3_bin" "$work/pe_check.py" "$work/probe.exe"
+    # run_cmd probe: Linux parity first, then the .exe.
+    run_bounded "$gw" run selfhost/emit.gw -- "$work/runcmd.gw" \
+        > "$work/runcmd.c"
+    run_bounded cc -O1 -w -o "$work/runcmd" "$work/runcmd.c" -lm
+    probe_self=$work/runcmd
+    check_output linux-runcmd "$work/expected-runcmd.txt" \
+        "$work/runcmd"
+    probe_self=
+    # shellcheck disable=SC2086
+    run_bounded "$mingw" -std=c99 -w -O1 "$work/runcmd.c" \
+        -o "$work/runcmd.exe" $link_flags
+    echo "check-windows-emit cross link ok: runcmd.exe"
+    # No PE import assert here: this probe uses no sockets
+    # or random, so the linker drops WS2_32/ADVAPI32.
     wine_bin=$(command -v wine || command -v wine64 || true)
     if [ -n "$wine_bin" ]; then
         "$wine_bin" --version || true
         check_output wine "$work/expected-windows.txt" \
             "$wine_bin" "$work/probe.exe"
+        probe_self=$(printf '%s' "$work/runcmd.exe" | \
+            sed 's|/|\\|g; s|^\\|Z:\\|')
+        check_output wine-runcmd "$work/expected-runcmd.txt" \
+            "$wine_bin" "$work/runcmd.exe"
+        probe_self=
     elif [ "${GW_WINDOWS_EMIT_REQUIRE_RUN:-0}" = 1 ]; then
         echo "check-windows-emit FAIL: .exe linked but wine missing;" >&2
         echo "  GW_WINDOWS_EMIT_REQUIRE_RUN=1 refuses link-only proof" >&2
@@ -320,6 +487,99 @@ if [ -n "$mingw" ]; then
         }
         echo "check-windows-emit wine gwc.exe emit ok" \
              "(seed fixed point byte-identical on Windows)"
+        # gwc check spawns the checker subprocess through
+        # run_cmd: a good program passes, a bad one is
+        # refused with its diagnostic on stderr.
+        printf 'print("hello from gwc build")\n' \
+            > "$work/hello.gw"
+        printf 'let x: int = "s"\nprint(x)\n' > "$work/bad.gw"
+        (cd "$work" && GW_NO_CACHE=1 run_bounded \
+            "$wine_bin" "$work/gwc.exe" check hello.gw \
+            > gwc-check.out 2> gwc-check.err) || {
+            echo "check-windows-emit FAIL: gwc.exe check" \
+                 "hello.gw under Wine" >&2
+            cat "$work/gwc-check.err" >&2
+            exit 1
+        }
+        echo "check-windows-emit wine gwc.exe check ok" \
+             "(checker subprocess through run_cmd)"
+        if (cd "$work" && GW_NO_CACHE=1 run_bounded \
+            "$wine_bin" "$work/gwc.exe" check bad.gw \
+            > gwc-check-bad.out 2> gwc-check-bad.err); then
+            echo "check-windows-emit FAIL: gwc.exe check" \
+                 "bad.gw passed under Wine" >&2
+            exit 1
+        fi
+        grep -qi error "$work/gwc-check-bad.err" || {
+            echo "check-windows-emit FAIL: gwc.exe check" \
+                 "bad.gw diagnostic not on stderr" >&2
+            cat "$work/gwc-check-bad.out" >&2
+            cat "$work/gwc-check-bad.err" >&2
+            exit 1
+        }
+        echo "check-windows-emit wine gwc.exe check refusal ok"
+        # gwc build/run spawn a cc. With a Windows cc in
+        # the Wine PATH they must build and run the
+        # program; without one (the cross setup) they must
+        # fail naming gcc with the spawn's 127, which this
+        # script reports as the unproven remainder instead
+        # of claiming the build.
+        build_rc=0
+        (cd "$work" && GW_NO_CACHE=1 run_bounded \
+            "$wine_bin" "$work/gwc.exe" build hello.gw \
+            -o hello-built.exe \
+            > gwc-build.out 2> gwc-build.err) || build_rc=$?
+        if [ "$build_rc" = 0 ]; then
+            (cd "$work" && run_bounded "$wine_bin" \
+                "$work/hello-built.exe" \
+                > hello-built.out 2> hello-built.err) || {
+                echo "check-windows-emit FAIL: built" \
+                     "hello-built.exe under Wine" >&2
+                cat "$work/hello-built.err" >&2
+                exit 1
+            }
+            grep -qx 'hello from gwc build' \
+                "$work/hello-built.out" || {
+                echo "check-windows-emit FAIL: built program" \
+                     "output mismatch" >&2
+                cat "$work/hello-built.out" >&2
+                exit 1
+            }
+            (cd "$work" && GW_NO_CACHE=1 run_bounded \
+                "$wine_bin" "$work/gwc.exe" run hello.gw \
+                > gwc-run.out 2> gwc-run.err) || {
+                echo "check-windows-emit FAIL: gwc.exe run" \
+                     "hello.gw under Wine" >&2
+                cat "$work/gwc-run.err" >&2
+                exit 1
+            }
+            grep -qx 'hello from gwc build' \
+                "$work/gwc-run.out" || {
+                echo "check-windows-emit FAIL: gwc run" \
+                     "output mismatch" >&2
+                cat "$work/gwc-run.out" >&2
+                exit 1
+            }
+            echo "check-windows-emit wine gwc.exe build+run ok"
+        elif [ "${GW_WINDOWS_EMIT_REQUIRE_CC:-0}" = 1 ]; then
+            echo "check-windows-emit FAIL: gwc.exe build" \
+                 "failed and GW_WINDOWS_EMIT_REQUIRE_CC=1" >&2
+            cat "$work/gwc-build.err" >&2
+            exit 1
+        else
+            grep -q gcc "$work/gwc-build.err" && \
+                grep -q 127 "$work/gwc-build.err" || {
+                echo "check-windows-emit FAIL: gwc.exe build" \
+                     "failed without naming the missing cc" >&2
+                cat "$work/gwc-build.out" >&2
+                cat "$work/gwc-build.err" >&2
+                exit 1
+            }
+            echo "check-windows-emit wine gwc.exe build" \
+                 "reached the cc spawn and failed naming" \
+                 "gcc (exit 127): no Windows cc in the" \
+                 "Wine PATH, build/run NOT proven here"
+        fi
     fi
     exit 0
 fi
@@ -341,6 +601,22 @@ MINGW*|MSYS*|CYGWIN*)
     echo "check-windows-emit native link ok: probe.exe"
     "$python3_bin" "$work/pe_check.py" "$work/probe.exe"
     check_output native "$work/expected-windows.txt" "$work/probe.exe"
+    run_bounded "$gw" run selfhost/emit.gw -- "$work/runcmd.gw" \
+        > "$work/runcmd.c"
+    # shellcheck disable=SC2086
+    run_bounded "${CC:-gcc}" -std=c99 -w -O1 "$work/runcmd.c" \
+        -o "$work/runcmd.exe" $link_flags
+    echo "check-windows-emit native link ok: runcmd.exe"
+    # No PE import assert here: this probe uses no sockets
+    # or random, so the linker drops WS2_32/ADVAPI32.
+    if command -v cygpath > /dev/null 2>&1; then
+        probe_self=$(cygpath -w "$work/runcmd.exe")
+    else
+        probe_self=$work/runcmd.exe
+    fi
+    check_output native-runcmd "$work/expected-runcmd.txt" \
+        "$work/runcmd.exe"
+    probe_self=
     exit 0
     ;;
 esac

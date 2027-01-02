@@ -7,11 +7,11 @@
 # a site behind a _WIN32 guard still counts, because the
 # POSIX branch is still in the file for POSIX builds. So the
 # total is the surface a reader has to account for, not the
-# number of Windows blockers: since stages 1-2 the emitted C
+# number of Windows blockers: since stages 1-3 the emitted C
 # and the seed C both cross-link with MinGW and run under
 # Wine (selfhost/check-windows-emit.sh), and what remains
 # unported is functional, named there and in WINDOWS.md
-# (run_cmd subprocesses, dlopen FFI/libssl). CI runs this in
+# (dlopen FFI/libssl). CI runs this in
 # the seed-windows job so every run logs the surface.
 #
 # What is already guarded for Windows is asserted, not just

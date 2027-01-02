@@ -583,12 +583,14 @@ fn gwc_usage() -> str {
     + "Use - for stdin where a file is read (not bindgen).\n"
 }
 
-// No stderr builtin; appending to /dev/stderr writes to fd 2.
+// No stderr builtin; the emitted runtime carries
+// gwejh_gw_write_stderr for the driver (tools/common.gw).
+// Appending to /dev/stderr wrote to fd 2 on POSIX but
+// missed the redirected stderr pipe under MinGW, which
+// put Windows diagnostics on stdout.
 fn gwc_write_err(text: str) -> void {
     if text == "" { return }
-    if !append_file("/dev/stderr", text) {
-        write_str(text)
-    }
+    gwejh_gw_write_stderr(text)
 }
 
 fn gwc_env_positive(name: str, fallback: int) -> int {
@@ -609,7 +611,7 @@ fn gwc_cc_name(static_link: bool) -> str {
     if static_link && env("GW_MUSL_CC") != "" {
         return env("GW_MUSL_CC")
     }
-    if static_link && env("CC") == "" {
+    if static_link && env("CC") == "" && !gwc_is_windows() {
         for cand in ["musl-gcc", "x86_64-linux-musl-gcc",
             "aarch64-linux-musl-gcc"] {
             let probe = run_cmd([cand, "--version"], 5000, 65536)
@@ -617,7 +619,10 @@ fn gwc_cc_name(static_link: bool) -> str {
         }
     }
     if env("CC") != "" { return env("CC") }
-    return "cc"
+    // MinGW-w64 provides gcc (and clang takes the same
+    // flags); there is no cc alias by default on Windows,
+    // mirroring the Rust backend.
+    return gwc_is_windows() ? "gcc" : "cc"
 }
 
 // A usable companion payload (selfhost/payload-build.sh),
@@ -1643,7 +1648,8 @@ record GwcBackend {
 // like the musl-gcc probe in gwc_cc_name; a missing or
 // failing candidate exits nonzero and is not used.
 fn gwc_release_cc() -> str {
-    let cand = env("CC") != "" ? env("CC") : "cc"
+    let cand = env("CC") != "" ? env("CC")
+        : (gwc_is_windows() ? "gcc" : "cc")
     let probe = run_cmd([cand, "--version"], 5000, 65536)
     return probe[0] == 0 ? cand : ""
 }
@@ -1680,6 +1686,21 @@ fn gwc_cc_backend(static_link: bool) -> GwcBackend {
 
 fn gwc_backend(static_link: bool,
 release: bool, debug: bool) -> GwcBackend {
+    // The payload TinyCC/musl is Linux x86-64 only, so a
+    // Windows gwc always builds through a system cc (the
+    // stage-5 payload question in selfhost/WINDOWS.md). An
+    // explicitly named payload is still a hard error there
+    // rather than silently ignored.
+    if gwc_is_windows() {
+        if env("GW_NO_PAYLOAD") == ""
+            && env("GW_GWC_PAYLOAD") != "" {
+            return GwcBackend{
+                payload: "!" + env("GW_GWC_PAYLOAD"),
+                cc: "", key_id: "", opt_cc: "",
+                payload_key_id: ""}
+        }
+        return gwc_cc_backend(static_link)
+    }
     if env("GW_NO_PAYLOAD") == "" {
         let named = env("GW_GWC_PAYLOAD")
         if named != "" {
@@ -2740,7 +2761,11 @@ fn gwc_default_output(src: str) -> str {
         base = substr(src, slash + 1, len(src))
         dot = dot > slash ? dot - slash - 1 : -1
     }
-    if dot > 0 { return substr(base, 0, dot) }
+    if dot > 0 { base = substr(base, 0, dot) }
+    // Windows runs executables by their .exe name, like gw.
+    if gwc_is_windows() && !ends_with(base, ".exe") {
+        return base + ".exe"
+    }
     return base
 }
 
@@ -3093,7 +3118,23 @@ debug: bool, compiler_entry: bool) -> int {
         cc_args = append(cc_args, bin_arg)
         cc_args = append(cc_args, c_arg)
         for flag in flags {
+            // -ldl is the POSIX dlopen loader; the Windows
+            // runtime loads through LoadLibrary (stage 4)
+            // and links Winsock/RtlGenRandom instead.
+            if gwc_is_windows() && flag == "-ldl" {
+                continue
+            }
             cc_args = append(cc_args, flag)
+        }
+        if gwc_is_windows() {
+            // The emitted runtime is pthread-based;
+            // winpthreads links statically so the .exe
+            // needs no extra DLL (selfhost/WINDOWS.md).
+            for flag in ["-pthread", "-Wl,-Bstatic",
+                "-lwinpthread", "-Wl,-Bdynamic",
+                "-lws2_32", "-ladvapi32"] {
+                cc_args = append(cc_args, flag)
+            }
         }
     }
     if target == "aarch64" {
@@ -3238,7 +3279,14 @@ debug: bool, compiler_entry: bool) -> int {
                 + " a gwc with an embedded payload, or place a"
                 + " gwc-payload beside gwc)\n")
             }
-            if env("CC") != ""
+            if gwc_is_windows() {
+                gwc_write_err("note: gwc " + label
+                + ": a Windows gwc builds through a system "
+                + "cc (install MinGW-w64 gcc or clang, or "
+                + "set CC; MSVC cl is not supported); the "
+                + "embedded/companion payload is Linux "
+                + "x86-64 only\n")
+            } else if env("CC") != ""
                 || (static_link
                     && env("GW_MUSL_CC") != "") {
                 gwc_write_err("note: gwc " + label

@@ -26,6 +26,17 @@
 // old Linux behaviour, so a spawn failure stays the
 // familiar one instead of an empty argv[0].
 extern fn gwejh_gwc_self_exe_path() -> str
+extern fn gwejh_gw_is_windows() -> int
+extern fn gwejh_gw_write_stderr(text: str) -> void
+
+// Is this gwc running on Windows? The emitted runtime
+// answers from its own _WIN32 branch; the driver uses it
+// for the cc default (gcc, no cc alias under MinGW), the
+// Windows link flags, the .exe default build output, and
+// skipping the Linux x86-64 payload pathways.
+fn gwc_is_windows() -> bool {
+    return gwejh_gw_is_windows() != 0
+}
 
 fn gwc_self_exe() -> str {
     let exe = gwejh_gwc_self_exe_path()
