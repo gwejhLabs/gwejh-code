@@ -155,7 +155,15 @@ void gc_overflow(gc_int);
 /* Exceptions: throw/catch over setjmp. A frame lives on the C stack
  * of the try block; throw stores the value and longjmps to the
  * innermost frame, restoring the call depth recorded at push. */
-typedef struct { long regs[16]; } gc_jmp_buf;
+/* Sized for the widest callee-saved set: Windows x64 needs
+ * rbx/rbp/rdi/rsi/r12-r15, rsp, rip and xmm6-xmm15 (240
+ * bytes, and long is 32-bit there); aarch64 needs x19-x30,
+ * sp and d8-d15 (168 bytes). */
+#if defined(_WIN32)
+typedef struct { long long regs[32]; } gc_jmp_buf;
+#else
+typedef struct { long regs[24]; } gc_jmp_buf;
+#endif
 int gc_setjmp(gc_jmp_buf *);
 void gc_longjmp(gc_jmp_buf *, int);
 typedef struct gc_exc_frame {
