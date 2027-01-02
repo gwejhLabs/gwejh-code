@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-2.1.2-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.1.3-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -66,8 +66,9 @@ platform, and the arm64/macOS legs are runner-pending until their
 first green run -- a release archive for them is published only
 when its runner job passed, so its presence is the evidence.
 
-There are two ways to build a compiler from source. The
-self-hosted `gwc` needs no Rust at all: the repository carries a
+The command is `gw` everywhere. There are two ways to build a
+compiler from source. The self-host `gw` (internal name
+`gwc`) needs no Rust at all: the repository carries a
 checked-in C seed (`selfhost/seed/`, the C that `gwc` emits for
 its own source, with SHA-256 sums), and a system `cc` builds
 it (`gzip` is optional; `python3` or `perl` decompress the
@@ -83,14 +84,16 @@ and a Windows job probing the guarded GC root scan plus
 an inventory of the POSIX calls still blocking a Windows
 seed build, none of them yet verified on a runner (see
 `selfhost/seed/README.md`); each seed job uploads its plain
-`gwc` as a CI artifact only after its proof passes. `gwc` is not a
-drop-in `gw` (subset checker/emitter; `emit`/`emit-wasm`
-command names), and the release page publishes it as the
-`linux-x86_64-gwc-seed`, `linux-arm64-gwc-seed`, and
-`macos-arm64-gwc-seed` archives next to the `gw` archives --
-each gated on its own runner job passing, and the arm64/macOS
-ones carrying the plain `gwc` whose `build`/`run` use a system
-`cc`. The Linux x86-64 single `gwc` file carries the TinyCC/musl payload
+`gwc` as a CI artifact only after its proof passes. The self-host `gw` is not a
+drop-in Rust `gw` (subset checker/emitter; `emit`/`emit-wasm`
+command names), and the release page publishes it, named
+`gw` inside the archive, as the `linux-x86_64-selfhost` and
+`linux-arm64-selfhost` archives plus a bare Android arm64
+file next to the Rust `gw` archives --
+each gated on its own runner job passing, and the arm64 one
+carrying the plain self-host `gw` whose `build`/`run` use a
+system `cc`. The Linux x86-64 single self-host `gw` file
+carries the TinyCC/musl payload
 embedded in it (the seed build embeds it by default on
 Linux x86-64 -- `make seed`; `--payload` forces the embed
 and `--no-payload` forces the plain gwc, which is also
@@ -112,9 +115,10 @@ remaining dependencies.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make seed       # ./gwc from the C seed (payload embedded by default on Linux x86-64)
-./gwc check examples/stock.gw
-./gwc run examples/stock.gw
+make seed       # self-host gw from the C seed (payload embedded by default on Linux x86-64)
+mv gwc gw       # the command is gw; gwc is only the internal build name
+./gw check examples/stock.gw
+./gw run examples/stock.gw
 ```
 
 To build the Rust `gw` itself you need Rust/Cargo 1.77 or newer.
@@ -134,7 +138,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 2.1.2
+./gw --version  # Gwejh Code 2.1.3
 ```
 
 ## Quick start
@@ -153,7 +157,8 @@ diagnostic such as `main.gw:2:11 E205 unknown variable 'missing_var'`, or
 structured JSON with `gw check --json`. Note that `gw run` and `gw eval`
 execute the code you give them — they are not a sandbox unless you
 ask for one: `gw run --allow=fs,net,env,process file.gw` (or
-`gwc run` with the same flags, or `--allow=none`) grants only
+the self-host `gw run` with the same flags, or `--allow=none`)
+grants only
 the listed runtime capabilities and refuses the rest
 fail-closed (`R012`) before the operation starts.
 `--allow-fs=DIR` (repeatable) grants fs only under those
@@ -207,7 +212,7 @@ resource use stay ungoverned.
   (`fs net clock env process random io`, or `pure`; `time` and
   `subprocess` spell `clock` and `process`). By default only a
   written `needs` clause binds. With `--strict-effects`
-  (`gw`/`gwc check|build|run|test|eval`) every function, `main`
+  (`gw check|build|run|test|eval`) every function, `main`
   included, must declare exactly the effects it uses, transitively
   through calls: a missing effect is `E230`, an unused, unknown, or
   duplicated declaration is `E233`. `provide fs { ... }` satisfies
@@ -269,7 +274,8 @@ resource use stay ungoverned.
   because conditionals evaluate for real; add
   `--include-system` and feature macros such as
   `-D_GNU_SOURCE` when needed. The output is ordinary `.gw`
-  that `gw check --lib` proves, and `gwc bindgen` produces
+  that `gw check --lib` proves, and the self-host `gw bindgen`
+produces
   byte-identical output (`selfhost/sweep-headers.sh` sweeps
   the host system headers both ways).
 - **Packages:** `gwejh.json` manifests, a lockfile with SHA-256 hashes,
@@ -344,7 +350,7 @@ resource use stay ungoverned.
 
 ## Status and limitations
 
-Version 2.1.2 is an early release aimed at small CLI programs, with
+Version 2.1.3 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -448,7 +454,7 @@ stated plainly so you can decide whether the language fits your program.
   over those types. Bool prints as 1/0 through the host imports,
   and division by zero or a missing map key traps. Everything
   else errors by name; see `examples/wasm.gw` through
-  `examples/wasm12.gw`. The self-hosted `gwc emit-wasm`
+  `examples/wasm12.gw`. The self-host `gw emit-wasm`
   additionally covers throw/catch/finally, `bytes` values,
   `type_name`, general externs as `env.<name>` host imports,
   `std:http` through host imports (`http_serve` runs
@@ -476,6 +482,33 @@ stated plainly so you can decide whether the language fits your program.
   unless the variable is reassigned in the body.
 
 ## Recent releases
+
+- **2.1.3** — Wasm regex family, E233 reader
+  captures, and faster self-host builds: the Wasm
+  backend inlines regex_find, regex_find_all,
+  regex_split, regex_replace, and regex_valid over a
+  Pike VM prelude with capture slots, greedy/lazy
+  priority, native empty-match advance, split
+  capture groups, replacement templates, and
+  regex_valid messages byte-identical to native; a
+  user declaration shadows only its own regex name
+  (case 86-regex-shadow), and an alias-free append
+  builder grows in place instead of copying per
+  append, so a 200,000-element builder loop runs in
+  the Wasm host matching `gw run`. The exact
+  step-limit boundary can still differ on extreme
+  patterns. Both checkers now keep transitive spawn
+  reader captures and stored field handlers live, so
+  an enclosing write after spawn is E233 naming the
+  spawn closure, and awaiting joins the reader. The
+  self-host `gw` payload pruner is linear-time:
+  hello build 4.47 s to 1.18 s median with
+  byte-identical output, the rest mostly the
+  deliberate payload manifest re-hash. The command
+  is `gw` everywhere; the self-host compiler
+  (internal name gwc) ships named `gw` in the
+  selfhost and Android archives. Seed refreshed
+  once in this release.
 
 - **2.1.2** — sandbox stage 2 and M:N scheduler
   stage 2: `--allow-fs=DIR` grants fs only under
@@ -575,55 +608,4 @@ stated plainly so you can decide whether the language fits your program.
   windows-2025, the seed cross-platform probe links
   again, and the release workflow gained a dry-run
   with seven archives and provenance attestation.
-
-- **2.0.8** — capability sandbox in both compilers, the
-  M:N scheduler, the Win32 runtime layer, and C-header
-  bindgen: `gw run --allow=fs,net,env,process file.gw`
-  and `gwc run` with the same flag (or `--allow=none`;
-  repeatable, comma lists accumulate) grant only the
-  listed runtime capabilities to the program they run
-  -- file builtins under fs, tcp/https_request under
-  net, the environment builtins under env, and run_cmd,
-  extern (FFI) calls, and raw ptr memory under process
-  -- and refuse the rest fail-closed with R012 before
-  the operation starts; unknown values and `--allow` on
-  build or any other command are E_CLI, without
-  `--allow` programs stay unrestricted, and the
-  compiler itself is never sandboxed. It is a builtin
-  capability gate, not OS isolation. spawn/async now
-  queue coroutine tasks on a worker pool (online CPUs
-  clamped to 2..8, or GW_WORKERS=1..64) instead of one
-  thread per future: inside a task, await, channel
-  recv/recv_timeout/select_recv, future.wait, sleep_ms,
-  and yield_now suspend and free the worker, nested
-  spawn/await progresses even with GW_WORKERS=1, and
-  per-task call depth is limited to 8192; no
-  preemption, the main thread still blocks, and
-  Windows aarch64/other arches without a context switch keep
-  thread-per-future (examples/scheduler.gw).
-  runtime/gw_platform.h spells the runtime's POSIX
-  surface in Winsock2/Win32 behind _WIN32 --
-  LoadLibrary dlopen, sockets, SRWLOCK/
-  CONDITION_VARIABLE threads, CreateProcess
-  subprocesses with exact command-line quoting, no
-  winpthreads -- and gw.c moves its https loader,
-  future threads, socket sites, and run_cmd spawn onto
-  it; tools/check-platform.sh proves it natively and
-  against stub Win32 headers (no MinGW here). Programs
-  still do not build on Windows: poll/epoll, fcntl,
-  sigaction, termios, dirent, pthread internals, and
-  the GC stack scan remain for later stages.
-  `gw bindgen [--lib NAME] FILE.h` (and gwc, byte for
-  byte) parses a C header subset -- prototypes with
-  varargs and callbacks, typedefs, enums, #define
-  constants, exact-layout records -- into extern
-  declarations; anything outside the subset is a
-  skipped comment naming the reason, wider/unsigned
-  returns carry a note, and #include is not followed.
-  Checker parity is 536 cases, parser
-  175 files, emit corpus 175 positive
-  and 44 negative plus 9
-  runtime-fail and 48 runtime-error cases, Wasm
-  18 positive and 65 superset. Seed
-  refreshed once in this release.
 

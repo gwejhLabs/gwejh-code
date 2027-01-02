@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-2.1.2-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-2.1.3-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -70,8 +70,9 @@ runner-pending sampai run hijau pertamanya -- arsip rilis untuk
 mereka hanya diterbitkan bila job runner-nya lolos, jadi
 keberadaannya adalah buktinya.
 
-Ada dua cara membangun compiler dari sumber. `gwc` yang
-self-hosted tidak butuh Rust sama sekali: repo ini membawa seed
+Perintahnya `gw` di mana-mana. Ada dua cara membangun
+compiler dari sumber. `gw` self-host (nama internal
+`gwc`) tidak butuh Rust sama sekali: repo ini membawa seed
 C yang ter-check-in (`selfhost/seed/`, C hasil emit `gwc` untuk
 sumbernya sendiri, lengkap dengan jumlah SHA-256), dan `cc`
 sistem cukup untuk membangunnya (`gzip` opsional; `python3`
@@ -88,14 +89,15 @@ itu terbukti di Linux x86-64; job seed Linux arm64 dan macOS di
 CI menjalankan bukti yang sama dan mengunggah `gwc` polosnya
 sebagai artefak CI hanya sesudah buktinya lolos, tetapi belum
 terverifikasi di runner (lihat `selfhost/seed/README.md`).
-`gwc` bukan pengganti langsung `gw`
+`gw` self-host bukan pengganti langsung `gw` Rust
 (checker/emitter subset; nama perintah `emit`/`emit-wasm`), dan
-halaman rilis menerbitkannya sebagai arsip
-`linux-x86_64-gwc-seed`, `linux-arm64-gwc-seed`, dan
-`macos-arm64-gwc-seed` di samping arsip `gw` -- masing-masing
-tergantung job runner-nya lolos, dan yang arm64/macOS membawa
-`gwc` polos yang `build`/`run`-nya memakai `cc` sistem. Satu
-berkas `gwc` Linux x86-64 itu membawa payload TinyCC/musl
+halaman rilis menerbitkannya, bernama `gw` di dalam arsip,
+sebagai arsip `linux-x86_64-selfhost` dan
+`linux-arm64-selfhost` plus berkas Android arm64 polos di
+samping arsip `gw` Rust -- masing-masing tergantung job
+runner-nya lolos, dan yang arm64 membawa `gw` self-host
+polos yang `build`/`run`-nya memakai `cc` sistem. Satu
+berkas `gw` self-host Linux x86-64 itu membawa payload TinyCC/musl
 tertanam di dalamnya
 (build seed menanamnya secara default di Linux x86-64 --
 `make seed`; `--payload` memaksa penanaman dan
@@ -115,9 +117,10 @@ tersisa.
 ```sh
 git clone https://github.com/gwejhLabs/gwejh-code.git
 cd gwejh-code
-make seed       # ./gwc dari seed C (payload tertanam default di Linux x86-64)
-./gwc check examples/stock.gw
-./gwc run examples/stock.gw
+make seed       # gw self-host dari seed C (payload tertanam default di Linux x86-64)
+mv gwc gw       # perintahnya gw; gwc hanya nama build internal
+./gw check examples/stock.gw
+./gw run examples/stock.gw
 ```
 
 Untuk membangun `gw` Rust-nya sendiri butuh Rust/Cargo 1.77 atau
@@ -138,7 +141,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 2.1.2
+./gw --version  # Gwejh Code 2.1.3
 ```
 
 ## Langsung coba
@@ -158,7 +161,8 @@ mencetak satu diagnostik seperti
 dengan `gw check --json`. Perlu diingat: `gw run` dan `gw eval`
 menjalankan kode yang diberikan — keduanya bukan sandbox kecuali
 diminta: `gw run --allow=fs,net,env,process file.gw` (atau
-`gwc run` dengan flag yang sama, atau `--allow=none`) hanya
+`gw run` self-host dengan flag yang sama, atau
+`--allow=none`) hanya
 memberi kapabilitas runtime yang disebut dan menolak sisanya
 secara fail-closed (`R012`) sebelum operasi dimulai.
 `--allow-fs=DIR` (bisa diulang) memberi fs hanya di bawah
@@ -252,7 +256,8 @@ sendiri dan pemakaian resource tetap tak diatur.
   daun membuka lebih sedikit deklarasi karena kondisional
   dievaluasi sungguhan; tambah `--include-system` dan makro
   fitur seperti `-D_GNU_SOURCE` bila perlu. Hasilnya `.gw`
-  biasa yang dibuktikan `gw check --lib`, dan `gwc bindgen`
+  biasa yang dibuktikan `gw check --lib`, dan `gw bindgen`
+self-host
   menghasilkan output identik byte-per-byte
   (`selfhost/sweep-headers.sh` menyapu header sistem host
   dua arah).
@@ -306,7 +311,7 @@ sendiri dan pemakaian resource tetap tak diatur.
 
 ## Status dan batasan
 
-Versi 2.1.2 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 2.1.3 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -402,7 +407,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   dan pembagian nol atau kunci map yang tidak ada membuat modul
   trap. Sisanya error menyebut konstruksinya; lihat
   `examples/wasm.gw` sampai `examples/wasm12.gw`.
-  `gwc emit-wasm` self-hosted juga mencakup
+  `gw emit-wasm` self-host juga mencakup
   throw/catch/finally, nilai `bytes`, `type_name`, extern
   umum sebagai import host `env.<nama>`, `std:http` lewat
   import host (`http_serve` jalan di dalam modul di atas
@@ -422,6 +427,34 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   variabel diisi ulang di badan loop.
 
 ## Rilis terakhir
+
+- **2.1.3** — keluarga regex Wasm, capture reader
+  E233, dan build self-host lebih cepat: backend
+  Wasm meng-inline regex_find, regex_find_all,
+  regex_split, regex_replace, dan regex_valid di
+  atas prelude Pike VM dengan slot capture,
+  prioritas greedy/lazy, advance empty-match native,
+  grup capture split, template replacement, dan
+  pesan regex_valid identik byte-per-byte dengan
+  native; deklarasi user membayangi hanya nama
+  regex-nya sendiri (kasus 86-regex-shadow), dan
+  builder append tanpa alias tumbuh di tempat
+  alih-alih menyalin per append, sehingga loop
+  builder 200.000 elemen jalan di host Wasm cocok
+  dengan `gw run`. Batas persis step-limit masih
+  bisa beda pada pola ekstrem. Kedua checker kini
+  menjaga capture reader spawn transitif dan handler
+  field tersimpan tetap hidup, sehingga tulisan
+  enclosing sesudah spawn adalah E233 yang menyebut
+  closure spawn, dan await menggabungkan reader.
+  Pruner payload `gw` self-host kini linear-time:
+  build hello 4,47 detik ke 1,18 detik median
+  dengan keluaran identik byte-per-byte, sisanya
+  kebanyakan re-hash manifest payload yang
+  disengaja. Perintahnya `gw` di mana-mana; compiler
+  self-host (nama internal gwc) dikirim bernama
+  `gw` di arsip selfhost dan Android. Seed
+  disegarkan sekali di rilis ini.
 
 - **2.1.2** — sandbox tahap 2 dan scheduler M:N
   tahap 2: `--allow-fs=DIR` memberi fs hanya di
@@ -524,57 +557,4 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   dipin ke windows-2025, probe seed lintas platform
   ter-link lagi, dan workflow release dapat dry-run
   dengan tujuh arsip dan atestasi provenance.
-
-- **2.0.8** — sandbox kapabilitas di kedua compiler,
-  scheduler M:N, lapisan runtime Win32, dan bindgen
-  header C: `gw run --allow=fs,net,env,process file.gw`
-  dan `gwc run` dengan flag yang sama (atau
-  `--allow=none`; bisa diulang, daftar koma
-  terakumulasi) hanya memberi kapabilitas runtime yang
-  disebut ke program yang dijalankan -- builtin berkas
-  di fs, tcp/https_request di net, builtin lingkungan
-  di env, dan run_cmd, panggilan extern (FFI), serta
-  memori ptr mentah di process -- dan menolak sisanya
-  secara fail-closed dengan R012 sebelum operasi
-  dimulai; nilai tak dikenal dan `--allow` di build
-  atau perintah lain adalah E_CLI, tanpa `--allow`
-  program tetap tak terbatas, dan compiler-nya sendiri
-  tidak pernah di-sandbox. Ini gerbang kapabilitas
-  builtin, bukan isolasi OS. spawn/async kini
-  mengantre tugas coroutine di worker pool (CPU online
-  dibatasi 2..8, atau GW_WORKERS=1..64), bukan satu
-  thread per future: di dalam tugas, await, channel
-  recv/recv_timeout/select_recv, future.wait, sleep_ms,
-  dan yield_now men-suspend dan membebaskan worker,
-  spawn/await bersarang tetap maju bahkan dengan
-  GW_WORKERS=1, dan kedalaman panggilan per tugas
-  dibatasi 8192; tanpa preemption, thread utama tetap
-  memblokir, dan Windows aarch64/arsitektur lain tanpa context
-  switch tetap thread-per-future
-  (examples/scheduler.gw). runtime/gw_platform.h
-  menulis permukaan POSIX runtime dalam Winsock2/Win32
-  di belakang _WIN32 -- dlopen LoadLibrary, socket,
-  thread SRWLOCK/CONDITION_VARIABLE, subproses
-  CreateProcess dengan quoting command-line persis,
-  tanpa winpthreads -- dan gw.c memindahkan loader
-  https, thread future, situs socket, dan spawn
-  run_cmd ke sana; tools/check-platform.sh
-  membuktikannya secara native dan melawan header
-  Win32 stub (tanpa MinGW di sini). Program tetap
-  belum bisa dibangun di Windows: poll/epoll, fcntl,
-  sigaction, termios, dirent, internal pthread, dan
-  pemindaian stack GC tersisa untuk tahap berikutnya.
-  `gw bindgen [--lib NAME] FILE.h` (dan gwc, byte per
-  byte) mem-parse subset header C -- prototipe dengan
-  varargs dan callback, typedef, enum, konstanta
-  #define, record layout persis -- menjadi deklarasi
-  extern; apa pun di luar subset menjadi komentar
-  terlewat yang menyebut alasannya, return lebih
-  lebar/unsigned membawa catatan, dan #include tidak
-  diikuti. Paritas checker 536 kasus, parser
-  175 berkas, korpus emit 175 positif
-  dan 44 negatif plus 9 runtime-fail
-  dan 48 runtime-error, Wasm 18 positif
-  dan 65 superset. Seed diperbarui sekali di
-  rilis ini.
 
