@@ -2131,6 +2131,40 @@ fn gwc_c_chunks(data: bytes) -> GwcChunks {
         names: names, protos: protos, ok: true}
 }
 
+// Collect every identifier that appears between double
+// quotes in data into into, in one pass. This is the
+// exact set a per-name quoted-substring search over
+// the runtime would find, without rescanning the whole
+// runtime once per function name: the naive substring
+// search behind contains() made that guard quadratic
+// in the runtime size and dominated payload compile
+// time. The closing quote is rescanned as a possible
+// opening quote, so a quoted a directly followed by a
+// quoted b yields both, exactly as the substring
+// search would.
+fn gwc_c_quoted_idents(data: bytes,
+into: {str: bool}) -> void {
+    let n = len(data)
+    let i = 0
+    while i < n {
+        if data[i] == 34 && i + 1 < n
+            && gwc_c_ident_start(data[i + 1]) {
+            let j = i + 2
+            while j < n && gwc_c_ident_byte(data[j]) {
+                j += 1
+            }
+            if j < n && data[j] == 34 {
+                into[str(slice(data, i + 1, j))] = true
+                i = j
+                continue
+            }
+            i = j
+            continue
+        }
+        i += 1
+    }
+}
+
 // The emitted C with unreachable runtime function
 // definitions dropped, or the original text when the
 // runtime marker does not parse, the runtime is not
@@ -2165,15 +2199,27 @@ fn gwc_prune_runtime(c_text: str) -> str {
         || header_start + runtime_len > len(c_text) {
         return c_text
     }
-    let runtime = substr(c_text, header_start,
+    // Split on bytes, not substr: substr counts
+    // codepoints from the start of the string on every
+    // call, so slicing the runtime and program out of
+    // a large emitted C rescanned it several times.
+    // The marker line and the runtime are ASCII (the
+    // runtime is verified below), so the byte offsets
+    // are the substr offsets, and the program part is
+    // carried byte-exact whatever it contains.
+    let all_data = bytes(c_text)
+    if header_start + runtime_len > len(all_data) {
+        return c_text
+    }
+    let data = slice(all_data, header_start,
         header_start + runtime_len)
-    let program = substr(c_text, header_start + runtime_len,
-        len(c_text))
+    let runtime = str(data)
+    let program = str(slice(all_data,
+        header_start + runtime_len, len(all_data)))
     if count_substr(runtime, "##") > 0
         || count_substr(runtime, "constructor") > 0 {
         return c_text
     }
-    let data = bytes(runtime)
     let byte_at = 0
     while byte_at < len(data) {
         if data[byte_at] > 127 { return c_text }
@@ -2197,8 +2243,10 @@ fn gwc_prune_runtime(c_text: str) -> str {
     let runtime_asm: {str: bool} = {}
     gwc_c_asm_roots(data, runtime_asm)
     if count_substr(runtime, "dlsym") > 0 {
-        for name in map_keys(fn_names) {
-            if contains(runtime, "\"" + name + "\"")
+        let quoted: {str: bool} = {}
+        gwc_c_quoted_idents(data, quoted)
+        for name in map_keys(quoted) {
+            if map_has(fn_names, name)
                 && !map_has(runtime_asm, name) {
                 return c_text
             }
@@ -2254,20 +2302,29 @@ fn gwc_prune_runtime(c_text: str) -> str {
         }
     }
     if len(map_keys(keep)) == 0 { return c_text }
-    let pruned = ""
+    // Rebuild from byte slices joined once: a substr
+    // per kept chunk rescanned the runtime from offset
+    // zero counting codepoints, and a concat per chunk
+    // recopied the accumulator, so this loop alone was
+    // quadratic in the runtime size.
+    let parts: [str] = []
+    let pruned_len = 0
     idx = 0
     while idx < len(chunks.starts) {
         if chunks.names[idx] == ""
             || map_has(keep, chunks.names[idx]) {
-            pruned = pruned + substr(runtime,
-                chunks.starts[idx], chunks.ends[idx])
+            parts = append(parts, str(slice(data,
+                chunks.starts[idx], chunks.ends[idx])))
+            pruned_len += chunks.ends[idx]
+                - chunks.starts[idx]
         }
         idx += 1
     }
-    if len(pruned) >= runtime_len { return c_text }
-    return prefix + hex(sha256(bytes(pruned)))
-        + " bytes:" + str(len(pruned)) + " */\n"
-        + pruned + program
+    if pruned_len >= runtime_len { return c_text }
+    let pruned = join(parts, "")
+    return join([prefix, hex(sha256(bytes(pruned))),
+        " bytes:", str(pruned_len), " */\n",
+        pruned, program], "")
 }
 
 fn gwc_elf_u16(data: bytes, pos_at: int) -> int {
