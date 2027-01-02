@@ -664,8 +664,7 @@ fn run_cmd_helpers() -> str {
         "gw_rename_file(const char *from, const char *to) {\n" +
         "    gw_sandbox_require_fs_path(from);\n" +
         "    gw_sandbox_require_fs_path(to);\n" +
-        "    return rename(from, to) == 0;\n}\n"
-        "    return gw_rename_replace(from, to) == 0;\n}\n" +
+        "    return gw_rename_replace(from, to) == 0;\n}\n"
     // Non-overlapping occurrences, empty needle counts 0,
     // matching the native byte-oriented count_substr.
     out = out + "static __attribute__((unused)) long long " +
