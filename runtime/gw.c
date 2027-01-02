@@ -184,8 +184,8 @@ static char *gc_sandbox_canonical(const char *path) {
             for (;;) {
                 cwd = (char *)realloc(cwd, cap);
                 if (!cwd) gc_sandbox_die("R004 out of memory");
-                if (getcwd(cwd, cap)) break;
-                if (errno != ERANGE) {
+                if (gw_plat_cwd(cwd, cap) == 0) break;
+                if (cap > 65536) {
                     free(cwd);
                     free(current);
                     return NULL;
@@ -821,8 +821,8 @@ void gc_sandbox_require_fs_mkdir(const char *path) {
     char *prefix = gc_sandbox_dup_range(canon, strlen(canon));
     free(canon);
     for (;;) {
-        struct stat st;
-        if (stat(prefix, &st) == 0) break;
+        gw_plat_file_info info;
+        if (gw_plat_file_stat(prefix, &info) == 0) break;
         int ok = 0;
         for (int i = 0; i < gc_sandbox_fs_count; i++) {
             if (gc_sandbox_within(gc_sandbox_fs_roots[i],
@@ -1082,12 +1082,12 @@ void gc_sandbox_https_env_scrub(void) {
     gc_sandbox_init();
     if (gc_sandbox_mask < 0 || (gc_sandbox_mask & 8))
         return;
-    unsetenv("GW_LIBSSL");
-    unsetenv("OPENSSL_CONF");
-    unsetenv("OPENSSL_MODULES");
-    unsetenv("OPENSSL_ENGINES");
-    unsetenv("SSL_CERT_FILE");
-    unsetenv("SSL_CERT_DIR");
+    gw_plat_env_unset("GW_LIBSSL");
+    gw_plat_env_unset("OPENSSL_CONF");
+    gw_plat_env_unset("OPENSSL_MODULES");
+    gw_plat_env_unset("OPENSSL_ENGINES");
+    gw_plat_env_unset("SSL_CERT_FILE");
+    gw_plat_env_unset("SSL_CERT_DIR");
 }
 
 /* Immutable values can outlive the function that created them, and the

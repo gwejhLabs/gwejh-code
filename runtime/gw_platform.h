@@ -974,6 +974,22 @@ GW_PLAT_INLINE int gw_plat_env_set(const char *name,
 #endif
 }
 
+GW_PLAT_INLINE int gw_plat_env_unset(const char *name) {
+#if defined(_WIN32)
+    /* _putenv with an empty value deletes the variable. */
+    size_t cap = strlen(name) + 2;
+    char *pair = (char *)malloc(cap);
+    int rc;
+    if (!pair) return -1;
+    snprintf(pair, cap, "%s=", name);
+    rc = _putenv(pair);
+    free(pair);
+    return rc == 0 ? 0 : -1;
+#else
+    return unsetenv(name) == 0 ? 0 : -1;
+#endif
+}
+
 /* Current directory into buf; 0 on success. */
 GW_PLAT_INLINE int gw_plat_cwd(char *buf, size_t cap) {
 #if defined(_WIN32)
