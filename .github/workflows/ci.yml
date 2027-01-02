@@ -388,6 +388,26 @@ jobs:
           /tmp/gwc-seed check selfhost/fixture.gw; echo "::error title=seed-macos probe::fixture check exit $?"
           /tmp/gwc-seed check-internal selfhost/fixture.gw; echo "::error title=seed-macos probe::fixture internal exit $?"
           python3 -c "import subprocess,sys; r=subprocess.run(['/tmp/gwc-seed','check-internal','selfhost/gwc.gw'],capture_output=True,text=True,timeout=600); print('::error title=seed-macos probe::gwc internal exit',r.returncode,repr(r.stdout[:200]),repr(r.stderr[:200]))"
+          cat > /tmp/sec.c <<'EOF'
+          #include <stdio.h>
+          #include <stdint.h>
+          #include <mach-o/getsect.h>
+          static char data_var = 1;
+          static char bss_var;
+          char common_var;
+          int main(void) {
+              const char *names[6] = {"__data","__bss","__common","__thread_data","__thread_bss","__thread_vars"};
+              for (int i = 0; i < 6; i++) {
+                  unsigned long sz = 0;
+                  uint8_t *s = getsectdata("__DATA", names[i], &sz);
+                  printf("%s ptr=%p size=%lu first=%d\n", names[i], (void*)s, sz, s && sz ? s[0] : -1);
+                  if (s && sz) { volatile uint8_t last = s[sz-1]; printf("%s last=%d\n", names[i], last); }
+              }
+              printf("vars %p %p %p\n", (void*)&data_var, (void*)&bss_var, (void*)&common_var);
+              return 0;
+          }
+          EOF
+          cc -O1 -w -o /tmp/sec /tmp/sec.c && /tmp/sec | while IFS= read -r line; do echo "::error title=seed-macos sections::$line"; done
           cc -g -O1 -w -fsanitize=address -DGW_COMPILER_ENTRY=1 -o /tmp/gwc-seed-dbg /tmp/gwc-seed.c -pthread -lm
           sed 's/gw_gc_next_collect = (size_t)32 \* 1024 \* 1024/gw_gc_next_collect = (size_t)32 * 1024 * 1024 * 1024/' /tmp/gwc-seed.c > /tmp/seed-nogc.c
           cc -O1 -w -DGW_COMPILER_ENTRY=1 -o /tmp/gwc-nogc /tmp/seed-nogc.c -pthread -lm
