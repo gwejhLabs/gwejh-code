@@ -388,6 +388,8 @@ jobs:
           /tmp/gwc-seed check selfhost/fixture.gw; echo "::error title=seed-macos probe::fixture check exit $?"
           /tmp/gwc-seed check-internal selfhost/fixture.gw; echo "::error title=seed-macos probe::fixture internal exit $?"
           python3 -c "import subprocess,sys; r=subprocess.run(['/tmp/gwc-seed','check-internal','selfhost/gwc.gw'],capture_output=True,text=True,timeout=600); print('::error title=seed-macos probe::gwc internal exit',r.returncode,repr(r.stdout[:200]),repr(r.stderr[:200]))"
+          ulimit -s; ulimit -s 262144 2>/dev/null; ulimit -s
+          python3 -c "import subprocess,sys; r=subprocess.run(['/tmp/gwc-seed','check-internal','selfhost/gwc.gw'],capture_output=True,text=True,timeout=600); print('::error title=seed-macos probe::gwc internal bigstack exit',r.returncode,repr(r.stdout[:200]),repr(r.stderr[:200]))"
       # seed-build.sh itself gates on the fixed point (the
       # seed-built gwc re-emits the seed C byte-identically,
       # twice) and on the fixture; building to a named file
