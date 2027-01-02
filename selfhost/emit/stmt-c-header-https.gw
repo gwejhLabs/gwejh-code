@@ -44,7 +44,6 @@ fn c_header_https() -> str {
         "    }\n" +
         "    return 0;\n" +
         "}\n" +
-        "#endif\n" +
                 "static GwRes gw_https_request_impl(const char *, const char *, const char *, const char *, long long, long long);\n" +
         "struct GwHttpsJob { const char *method; const char *url; const char *headers; const char *body; long long timeout_ms; long long max_bytes; GwRes result; };\n" +
         "static void gw_https_job(void *p) { struct GwHttpsJob *j = p; j->result = gw_https_request_impl(j->method, j->url, j->headers, j->body, j->timeout_ms, j->max_bytes); }\n" +
