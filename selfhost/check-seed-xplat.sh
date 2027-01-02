@@ -1,6 +1,7 @@
 #!/bin/sh
-# Cross-platform probes for the seed's GC root scan and
-# its self-executable path: the parts of the emitted
+# Cross-platform probes for the seed's GC root scan, its
+# self-executable path, and its extern asm labels: the
+# parts of the emitted
 # runtime that used to be Linux-only
 # (pthread_getattr_np for the stack extent, __data_start/_end
 # for the data segment). The macOS and Windows spellings
@@ -30,7 +31,13 @@
 # simulated apple/win32 modes the platform call is stubbed
 # to fail on that second run, so the argv[0] fallback is
 # what proves itself there (on Linux the primary call
-# cannot be made to fail, so that run re-proves it).
+# cannot be made to fail, so that run re-proves it). A
+# third probe extracts every gw_ffi_<name> extern
+# prototype: Mach-O prefixes C symbols with an underscore,
+# so each __asm__ label must carry "_<name>" under
+# __APPLE__ and the bare "<name>" elsewhere; a bare label
+# alone is the undefined-fclose link failure that kept
+# the seed-macos leg red.
 #
 # On a matching host (macOS for apple, MinGW/MSYS for win32,
 # Linux for linux) the real platform headers and APIs are
@@ -461,4 +468,151 @@ else
          "compiled and ran simulated on $host ($cc, stub" \
          "APIs, argv0 fallback proven); not a native" \
          "$mode toolchain proof"
+fi
+
+# Extern asm-label probe: every gw_ffi_<name> prototype in
+# the seed reaches its symbol through an __asm__ label, and
+# Mach-O prefixes C symbols with an underscore, so each
+# declaration must carry the "_<name>" spelling under
+# __APPLE__ and the bare "<name>" elsewhere. A bare label
+# alone links on ELF and fails on macOS with undefined
+# fclose/fopen/... -- the seed-macos CI failure this probe
+# exists to catch on any host, before a macOS runner does.
+# The declarations are extracted verbatim, the pairing is
+# validated textually (an unguarded label, a mismatched
+# pair, or no declarations at all fails), and a main that
+# takes every declared address forces the link to resolve
+# each label: natively where the host matches the mode
+# (real libSystem on macOS, glibc on Linux), compile-only
+# in the simulated modes, where the forced branch's labels
+# name symbols the host libc does not export.
+awk '
+    /^#if defined\(__APPLE__\)$/ { inblock = 1; buf = $0 "\n"; ffi = 0; next }
+    inblock {
+        buf = buf $0 "\n"
+        if ($0 ~ /gw_ffi_[A-Za-z0-9_]+\(/ && $0 ~ /__asm__\(/) ffi = 1
+        if ($0 == "#endif") {
+            if (ffi) printf "%s", buf
+            inblock = 0; buf = ""
+        }
+        next
+    }
+    /gw_ffi_[A-Za-z0-9_]+\(/ && /__asm__\(/ {
+        print "UNGUARDED " $0 > "/dev/stderr"; bad = 1
+    }
+    END { exit bad }
+' "$work/seed.c" > "$work/extern-decls.c" || {
+    echo "check-seed-xplat FAIL: seed has an extern asm" >&2
+    echo "  label without the __APPLE__ underscore spelling" >&2
+    echo "  (Mach-O symbols are _-prefixed; refresh the seed" >&2
+    echo "  from an emitter that guards the label)" >&2
+    exit 1
+}
+# Pairing: each block is exactly
+#   #if defined(__APPLE__)
+#   extern ... gw_ffi_<name>(...) __asm__("_<name>");
+#   #else
+#   extern ... gw_ffi_<name>(...) __asm__("<name>");
+#   #endif
+# with both declaration lines identical but for the label.
+awk '
+    /^#if defined\(__APPLE__\)$/ { state = 1; next }
+    state == 1 {
+        apple = $0
+        if ($0 !~ /__asm__\("_[A-Za-z0-9_]+"\)/) bad = 1
+        state = 2; next
+    }
+    state == 2 { if ($0 != "#else") bad = 1; state = 3; next }
+    state == 3 {
+        bare = $0
+        sub(/__asm__\("_/, "__asm__(\"", apple)
+        if (apple != bare) bad = 1
+        if ($0 !~ /__asm__\("[A-Za-z0-9_]+"\)/) bad = 1
+        # The label must be the gw_ffi_ suffix itself.
+        name = $0
+        sub(/.*gw_ffi_/, "", name); sub(/\(.*/, "", name)
+        label = $0
+        sub(/.*__asm__\("/, "", label); sub(/".*/, "", label)
+        if (name != label) bad = 1
+        count++
+        print name
+        state = 4; next
+    }
+    state == 4 { if ($0 != "#endif") bad = 1; state = 0; next }
+    { bad = 1 }
+    END {
+        if (bad || state != 0 || count == 0) exit 1
+    }
+' "$work/extern-decls.c" > "$work/extern-names.txt" || {
+    echo "check-seed-xplat FAIL: seed extern asm labels" >&2
+    echo "  are not paired _<name>/<name> declarations" >&2
+    echo "  (seed stale for the emitter? refresh it)" >&2
+    exit 1
+}
+{
+    echo '#define _GNU_SOURCE'
+    if [ "$mode" = apple ]; then
+        echo '#define _DARWIN_C_SOURCE 1'
+    fi
+    echo '#include <stdio.h>'
+    echo '#include <stdlib.h>'
+    echo '#include <string.h>'
+    echo '#include <stdint.h>'
+    cat "$work/extern-decls.c"
+    # One declared symbol is the runtime's own
+    # (gwejh_gwc_self_exe_path, defined in the seed's
+    # runtime block, not libc); the probe defines it so
+    # the link resolves every label, and the definition's
+    # own symbol spelling is what the label must match --
+    # "_gwejh_gwc_self_exe_path" on Mach-O, bare on ELF.
+    echo 'const char *gwejh_gwc_self_exe_path(void) { return ""; }'
+    echo 'static void *gw_extern_addrs[] = {'
+    while IFS= read -r gw_name; do
+        echo "    (void *)gw_ffi_$gw_name,"
+    done < "$work/extern-names.txt"
+    echo '};'
+    cat <<'EOF'
+int main(void) {
+    size_t i;
+    for (i = 0; i < sizeof gw_extern_addrs /
+             sizeof gw_extern_addrs[0]; i++) {
+        if (!gw_extern_addrs[i]) return 1;
+    }
+    printf("seed-extern-label probe ok\n");
+    return 0;
+}
+EOF
+} > "$work/extern-probe.c"
+gw_extern_count=$(wc -l < "$work/extern-names.txt" | tr -d ' ')
+if [ "$native" = 1 ]; then
+    exe3="$work/extern-probe"
+    case $host in
+        MINGW*|MSYS*|CYGWIN*) exe3="$work/extern-probe.exe" ;;
+    esac
+    # $defs is intentionally word-split (empty when native).
+    # shellcheck disable=SC2086
+    run_bounded "$cc" $defs -O1 -w -o "$exe3" \
+        "$work/extern-probe.c"
+    got=$(run_bounded "$exe3")
+    [ "$got" = "seed-extern-label probe ok" ] || {
+        echo "check-seed-xplat FAIL: extern-label probe" >&2
+        echo "  printed '$got'" >&2
+        exit 1
+    }
+    echo "check-seed-xplat ok: $mode extern asm labels" \
+         "($gw_extern_count declarations) linked and ran" \
+         "natively ($host, $cc)"
+else
+    # Simulated: the forced branch labels symbols this
+    # host does not export (_fclose on ELF, say), so the
+    # proof here is the pairing above plus a compile of
+    # the extracted declarations under the forced macro;
+    # the native link is the matching runner's job.
+    # shellcheck disable=SC2086
+    run_bounded "$cc" $defs -O1 -w -c \
+        -o "$work/extern-probe.o" "$work/extern-probe.c"
+    echo "check-seed-xplat ok: $mode extern asm labels" \
+         "($gw_extern_count declarations) paired and" \
+         "compiled simulated on $host ($cc); native link" \
+         "not proven here"
 fi

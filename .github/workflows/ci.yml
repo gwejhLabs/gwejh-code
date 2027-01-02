@@ -401,12 +401,22 @@ jobs:
             exit "$status"
           fi
           echo "::notice title=seed-macos::seed-build.sh passed on macos-15; fixture and probe steps follow"
+      # The user-visible surface on this runner, through the
+      # exact seed-built binary: --version, check, run, and
+      # a build whose output runs -- the seed-build step
+      # above already gates the fixed point and fixture
+      # internally, this names each stage so a failure
+      # points at the stage, not the whole bootstrap.
       - name: Fixture through the seed-built gwc (system cc)
         run: |
           set -eu
+          ./gwc --version
           ./gwc check selfhost/fixture.gw
           test "$(GW_NO_CACHE=1 ./gwc run selfhost/fixture.gw)" = "12503"
-      - name: Probe the macOS GC root scan from the seed
+          GW_NO_CACHE=1 ./gwc build selfhost/fixture.gw -o fixture-bin
+          test "$(./fixture-bin)" = "12503"
+          rm -f fixture-bin
+      - name: Probe macOS GC roots, self-exe, extern labels
         run: sh selfhost/check-seed-xplat.sh apple
       - name: Package seed-built gwc artifact (plain, no payload)
         run: |

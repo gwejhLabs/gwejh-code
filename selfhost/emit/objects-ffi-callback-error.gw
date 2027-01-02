@@ -293,7 +293,13 @@ fn ffi_callback_code(name: str, index: int, ty: str,
 
 // An extern declaration becomes an asm-label prototype
 // gw_ffi_<name> (the real C name only in the label, so it cannot
-// clash with libc header declarations like abs/strlen) plus a
+// clash with libc header declarations like abs/strlen; Mach-O
+// prefixes every C symbol with an underscore, so the label
+// carries it under __APPLE__ -- a bare label there names a
+// symbol libSystem does not export and the link fails with
+// undefined fclose/fopen/... , which is what kept the
+// seed-macos CI leg red while the scheduler asm, already
+// underscore-aware via GW_ASM_LABEL, linked fine) plus a
 // wrapper gw_extern_<name> for a fixed signature: str arguments
 // are copied and freed, bool arguments normalised, a record
 // argument converted to its GwFfi_ twin and its str copies freed
@@ -506,9 +512,11 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
             (ret == "void" ? "    real(" : "    return real(") +
             join(shim_args, ", ") + ");\n}\n"
     } else {
-        out = out + "extern " + abi_type(ret, true, ctx) +
-            " gw_ffi_" + name + "(" + proto_params +
-            ") __asm__(\"" + name + "\");\n"
+        let decl = "extern " + abi_type(ret, true, ctx) +
+            " gw_ffi_" + name + "(" + proto_params + ") __asm__(\""
+        out = out + "#if defined(__APPLE__)\n" + decl +
+            "_" + name + "\");\n#else\n" + decl + name +
+            "\");\n#endif\n"
     }
     if variadic { return out }
     let wrapper_params: [str] = []
