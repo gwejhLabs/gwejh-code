@@ -616,6 +616,8 @@ fn cache_path(source: &str, release: bool, libs: &[String], ffi: bool) -> Option
     // Emitter revision: generated-code layout changes (gc_arr
     // field order) are not covered by the runtime hashes below.
     h = fnv(b"emit-arr-layout-1", h);
+    h = fnv(b"emit-mapkey-fused-1", h);
+    h = fnv(b"emit-unique-tip-1", h);
     h = fnv(env::consts::OS.as_bytes(), h);
     h = fnv(env::consts::ARCH.as_bytes(), h);
     h = fnv(source.as_bytes(), h);
@@ -744,7 +746,7 @@ const char gc_file").nth(1).unwrap_or(source);
     // Inline fast paths in gw.h call these only on the slow branch;
     // generated C names the wrapper, not the runtime symbol.
     let mut idents = idents;
-    if idents.contains("gc_append_int") || idents.contains("gc_append_inplace") || idents.contains("gc_append_int_inplace") {
+    if idents.contains("gc_append_int") || idents.contains("gc_append_inplace") || idents.contains("gc_append_int_inplace") || idents.contains("gc_append_inplace_unique") || idents.contains("gc_append_int_inplace_unique") {
         idents.insert("gc_append");
     }
     if idents.contains("gc_concat_fast")
@@ -752,6 +754,8 @@ const char gc_file").nth(1).unwrap_or(source);
         || idents.contains("gc_int_concat_fast")
         || idents.contains("gc_concat_inplace")
         || idents.contains("gc_concat_int_inplace")
+        || idents.contains("gc_concat_inplace_unique")
+        || idents.contains("gc_concat_int_inplace_unique")
     {
         idents.insert("gc_concat");
     }

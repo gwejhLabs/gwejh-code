@@ -43,6 +43,7 @@ pub fn emit(
         loop_try_depth: Vec::new(),
         chain_values: HashMap::new(),
         chain_level: false,
+        unique_cache: HashMap::new(),
     };
     c.line(format!("\nconst char gc_file[] = {};", quoted_bytes(file)));
     c.record_helpers();
@@ -436,6 +437,13 @@ struct Emitter<'a> {
     loop_try_depth: Vec<usize>,
     chain_values: HashMap<usize, String>,
     chain_level: bool,
+    unique_cache: HashMap<(String, String), bool>,
+}
+
+struct UniqueScan {
+    decls: usize,
+    fresh: bool,
+    bad: bool,
 }
 
 impl<'a> Emitter<'a> {
@@ -514,6 +522,386 @@ impl<'a> Emitter<'a> {
             }
         }
         None
+    }
+
+    // A map key of the form `prefix + str(n)` or `str(n) + suffix`:
+    // returns (string part, int argument, int-first). Such a key
+    // consumed directly by a map operation is built in a stack
+    // buffer by the gc_map_*_concat_int runtime helpers instead
+    // of arena-allocating a fresh string per insert/lookup.
+    fn concat_int_key<'e>(
+        &self,
+        e: &'e Expr,
+    ) -> Option<(&'e Expr, &'e Expr, bool)> {
+        if let ExprKind::Binary(op, left, right) = &e.kind {
+            if op == "+" {
+                if self.ty(left) == &Type::Str {
+                    if let Some(arg) = self.str_int_arg(right) {
+                        return Some((left, arg, false));
+                    }
+                }
+                if self.ty(right) == &Type::Str {
+                    if let Some(arg) = self.str_int_arg(left) {
+                        return Some((right, arg, true));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    // Stage the two key parts in the original left-to-right
+    // evaluation order; returns (string part, int argument).
+    fn stage_concat_int_key(
+        &mut self,
+        part: &Expr,
+        arg: &Expr,
+        int_first: bool,
+    ) -> (String, String) {
+        if int_first {
+            let n = self.stage(arg);
+            let part = self.stage(part);
+            (part, n)
+        } else {
+            let part = self.stage(part);
+            let n = self.stage(arg);
+            (part, n)
+        }
+    }
+
+
+    // Unique-owner proof for the tip-free append/concat fast
+    // paths: `name` is a fresh local (array/string literal
+    // initializer, declared exactly once, not a parameter,
+    // capture, or boxed cell) whose every occurrence in the
+    // function is a self-append/self-concat or a read-only use
+    // (len/sum/min/max/cumsum/print argument, index container,
+    // iteration source, equality operand). Anything else --
+    // aliasing assignment, passing, returning, storing,
+    // capturing, shadowing -- disqualifies it, and the general
+    // tip-checked path runs instead. Conservative by design:
+    // a missed proof only costs the tip check.
+    fn is_unique_local(&mut self, name: &str) -> bool {
+        let key = (self.current_fn.clone(), name.to_string());
+        if let Some(hit) = self.unique_cache.get(&key) {
+            return *hit;
+        }
+        let result = self.prove_unique_local(name);
+        self.unique_cache.insert(key, result);
+        result
+    }
+
+    fn prove_unique_local(&self, name: &str) -> bool {
+        if self.is_boxed(name)
+            || self.current_captures.iter().any(|(n, _)| n == name)
+        {
+            return false;
+        }
+        let Some(func) = self.program.get(self.current_fn.as_str()) else {
+            return false;
+        };
+        if func.args.iter().any(|(n, _)| n == name) {
+            return false;
+        }
+        let mut scan = UniqueScan {
+            decls: 0,
+            fresh: false,
+            bad: false,
+        };
+        self.scan_stmts(&func.body, name, &mut scan, 0);
+        scan.decls == 1 && scan.fresh && !scan.bad
+    }
+
+    fn scan_stmts(
+        &self,
+        stmts: &[Stmt],
+        name: &str,
+        scan: &mut UniqueScan,
+        depth: usize,
+    ) {
+        if depth > 512 {
+            scan.bad = true;
+            return;
+        }
+        for stmt in stmts {
+            match &stmt.kind {
+                StmtKind::Let(var, _, init) => {
+                    if var == name {
+                        scan.decls += 1;
+                        scan.fresh = matches!(
+                            init.kind,
+                            ExprKind::Array(_) | ExprKind::Str(_)
+                        );
+                    }
+                    self.scan_expr(init, name, scan, depth + 1);
+                }
+                StmtKind::LetPattern(vars, _, init) => {
+                    if vars.iter().any(|v| v == name) {
+                        scan.decls += 1;
+                        scan.bad = true;
+                    }
+                    self.scan_expr(init, name, scan, depth + 1);
+                }
+                StmtKind::Assign(target, op, value) => {
+                    let self_append = op.is_none()
+                        && matches!(&target.kind,
+                            ExprKind::Var(var) if var == name)
+                        && matches!(&value.kind,
+                            ExprKind::Call(callee, args)
+                            if callee == "append"
+                                && args.len() == 2
+                                && matches!(&args[0].kind,
+                                    ExprKind::Var(var) if var == name));
+                    let self_concat = matches!(&target.kind,
+                            ExprKind::Var(var) if var == name)
+                        && (op.as_deref() == Some("+")
+                            || matches!(&value.kind,
+                                ExprKind::Binary(op2, left, _)
+                                if op2 == "+"
+                                    && matches!(&left.kind,
+                                        ExprKind::Var(var)
+                                        if var == name)));
+                    if self_append {
+                        if let ExprKind::Call(_, args) = &value.kind {
+                            self.scan_expr(&args[1], name, scan, depth + 1);
+                        }
+                    } else if self_concat {
+                        if op.is_some() {
+                            self.scan_expr(value, name, scan, depth + 1);
+                        } else if let ExprKind::Binary(_, _, right) =
+                            &value.kind
+                        {
+                            self.scan_expr(right, name, scan, depth + 1);
+                        }
+                    } else {
+                        self.scan_expr(target, name, scan, depth + 1);
+                        self.scan_expr(value, name, scan, depth + 1);
+                    }
+                }
+                StmtKind::If(cond, yes, no) => {
+                    self.scan_expr(cond, name, scan, depth + 1);
+                    self.scan_stmts(yes, name, scan, depth + 1);
+                    self.scan_stmts(no, name, scan, depth + 1);
+                }
+                StmtKind::While(cond, body) => {
+                    self.scan_expr(cond, name, scan, depth + 1);
+                    self.scan_stmts(body, name, scan, depth + 1);
+                }
+                StmtKind::For(var, source, body) => {
+                    if var == name {
+                        scan.decls += 1;
+                        scan.bad = true;
+                    }
+                    self.scan_source(source, name, scan, depth + 1);
+                    self.scan_stmts(body, name, scan, depth + 1);
+                }
+                StmtKind::ForPair(a, b, source, body) => {
+                    if a == name || b == name {
+                        scan.decls += 1;
+                        scan.bad = true;
+                    }
+                    self.scan_source(source, name, scan, depth + 1);
+                    self.scan_stmts(body, name, scan, depth + 1);
+                }
+                StmtKind::Break | StmtKind::Continue => {}
+                StmtKind::Match(subject, arms, otherwise) => {
+                    self.scan_expr(subject, name, scan, depth + 1);
+                    for (pattern, body) in arms {
+                        self.scan_expr(pattern, name, scan, depth + 1);
+                        self.scan_stmts(body, name, scan, depth + 1);
+                    }
+                    self.scan_stmts(otherwise, name, scan, depth + 1);
+                }
+                StmtKind::IfLet(var, expr, yes, no, _) => {
+                    if var == name {
+                        scan.decls += 1;
+                        scan.bad = true;
+                    }
+                    self.scan_expr(expr, name, scan, depth + 1);
+                    self.scan_stmts(yes, name, scan, depth + 1);
+                    self.scan_stmts(no, name, scan, depth + 1);
+                }
+                StmtKind::Return(expr) => {
+                    if let Some(expr) = expr {
+                        self.scan_expr(expr, name, scan, depth + 1);
+                    }
+                }
+                StmtKind::Expr(expr) | StmtKind::Throw(expr) => {
+                    self.scan_expr(expr, name, scan, depth + 1);
+                }
+                StmtKind::TryCatch(body, var, _, catch, finally) => {
+                    if var == name {
+                        scan.decls += 1;
+                        scan.bad = true;
+                    }
+                    self.scan_stmts(body, name, scan, depth + 1);
+                    self.scan_stmts(catch, name, scan, depth + 1);
+                    self.scan_stmts(finally, name, scan, depth + 1);
+                }
+                StmtKind::Provide(_, body) => {
+                    self.scan_stmts(body, name, scan, depth + 1);
+                }
+            }
+        }
+    }
+
+    // Iteration/comprehension source: reading the value itself
+    // is safe, anything built from it is scanned normally.
+    fn scan_source(
+        &self,
+        source: &Expr,
+        name: &str,
+        scan: &mut UniqueScan,
+        depth: usize,
+    ) {
+        if matches!(&source.kind, ExprKind::Var(var) if var == name) {
+            return;
+        }
+        self.scan_expr(source, name, scan, depth);
+    }
+
+    fn scan_expr(
+        &self,
+        e: &Expr,
+        name: &str,
+        scan: &mut UniqueScan,
+        depth: usize,
+    ) {
+        if depth > 512 {
+            scan.bad = true;
+            return;
+        }
+        match &e.kind {
+            ExprKind::Var(var) => {
+                if var == name {
+                    scan.bad = true;
+                }
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::NoneLit => {}
+            ExprKind::Array(items) | ExprKind::Tuple(items)
+            | ExprKind::Template(items) => {
+                for item in items {
+                    self.scan_expr(item, name, scan, depth + 1);
+                }
+            }
+            ExprKind::Index(container, index) => {
+                // Indexing reads an element; the container itself
+                // is not aliased by the read.
+                if !matches!(&container.kind,
+                    ExprKind::Var(var) if var == name)
+                {
+                    self.scan_expr(container, name, scan, depth + 1);
+                }
+                self.scan_expr(index, name, scan, depth + 1);
+            }
+            ExprKind::Field(object, _)
+            | ExprKind::OptField(object, _)
+            | ExprKind::Await(object)
+            | ExprKind::Move(object)
+            | ExprKind::Borrow(object)
+            | ExprKind::Spread(object)
+            | ExprKind::Try(object)
+            | ExprKind::Unary(_, object) => {
+                self.scan_expr(object, name, scan, depth + 1);
+            }
+            ExprKind::Record(_, fields) => {
+                for (_, value) in fields {
+                    self.scan_expr(value, name, scan, depth + 1);
+                }
+            }
+            ExprKind::Map(entries) => {
+                for (key, value) in entries {
+                    self.scan_expr(key, name, scan, depth + 1);
+                    self.scan_expr(value, name, scan, depth + 1);
+                }
+            }
+            ExprKind::Binary(op, left, right) => {
+                if op == "==" || op == "!=" {
+                    // Equality reads both sides, aliases neither.
+                    for side in [left, right] {
+                        if !matches!(&side.kind,
+                            ExprKind::Var(var) if var == name)
+                        {
+                            self.scan_expr(side, name, scan, depth + 1);
+                        }
+                    }
+                } else {
+                    self.scan_expr(left, name, scan, depth + 1);
+                    self.scan_expr(right, name, scan, depth + 1);
+                }
+            }
+            ExprKind::Choose(cond, yes, no) => {
+                self.scan_expr(cond, name, scan, depth + 1);
+                self.scan_expr(yes, name, scan, depth + 1);
+                self.scan_expr(no, name, scan, depth + 1);
+            }
+            ExprKind::Call(callee, args) => {
+                let read_only = matches!(
+                    callee.as_str(),
+                    "len" | "sum" | "min" | "max" | "cumsum" | "print"
+                ) && !self.program.contains_key(callee.as_str())
+                    && !self.types.local_calls.contains_key(&(
+                        self.current_fn.clone(),
+                        e.pos,
+                    ));
+                for arg in args {
+                    if read_only
+                        && matches!(&arg.kind,
+                            ExprKind::Var(var) if var == name)
+                    {
+                        continue;
+                    }
+                    self.scan_expr(arg, name, scan, depth + 1);
+                }
+            }
+            ExprKind::CallExpr(callee, args) => {
+                self.scan_expr(callee, name, scan, depth + 1);
+                for arg in args {
+                    self.scan_expr(arg, name, scan, depth + 1);
+                }
+            }
+            ExprKind::MethodCall(receiver, _, args, _) => {
+                self.scan_expr(receiver, name, scan, depth + 1);
+                for arg in args {
+                    self.scan_expr(arg, name, scan, depth + 1);
+                }
+            }
+            ExprKind::Slice(container, start, end) => {
+                self.scan_expr(container, name, scan, depth + 1);
+                if let Some(start) = start {
+                    self.scan_expr(start, name, scan, depth + 1);
+                }
+                if let Some(end) = end {
+                    self.scan_expr(end, name, scan, depth + 1);
+                }
+            }
+            ExprKind::Comprehension(projection, var, source, pred) => {
+                if var == name {
+                    scan.decls += 1;
+                    scan.bad = true;
+                }
+                self.scan_expr(projection, name, scan, depth + 1);
+                self.scan_source(source, name, scan, depth + 1);
+                if let Some(pred) = pred {
+                    self.scan_expr(pred, name, scan, depth + 1);
+                }
+            }
+            ExprKind::Reduce(_, projection, var, source, pred) => {
+                if var == name {
+                    scan.decls += 1;
+                    scan.bad = true;
+                }
+                self.scan_expr(projection, name, scan, depth + 1);
+                self.scan_source(source, name, scan, depth + 1);
+                if let Some(pred) = pred {
+                    self.scan_expr(pred, name, scan, depth + 1);
+                }
+            }
+        }
     }
 
     fn line(&mut self, text: impl AsRef<str>) {
@@ -1727,13 +2115,18 @@ impl<'a> Emitter<'a> {
                         {
                             let element = element_type(&ty).clone();
                             let elem = self.stage(&args[1]);
+                            let unique = if self.is_unique_local(name) {
+                                "_unique"
+                            } else {
+                                ""
+                            };
                             if element == Type::Int {
                                 self.line(format!(
-                                    "gc_append_int_inplace(&{place}, {elem});"
+                                    "gc_append_int_inplace{unique}(&{place}, {elem});"
                                 ));
                             } else {
                                 self.line(format!(
-                                    "gc_append_inplace(&{place}, &{elem}, {});",
+                                    "gc_append_inplace{unique}(&{place}, &{elem}, {});",
                                     tag_of(&element)
                                 ));
                             }
@@ -1761,15 +2154,25 @@ impl<'a> Emitter<'a> {
                         {
                             if Self::is_pure(&arg) {
                                 let n = self.stage(&arg);
+                                let unique = if self.is_unique_local(name) {
+                                    "_unique"
+                                } else {
+                                    ""
+                                };
                                 self.line(format!(
-                                    "gc_concat_int_inplace(&{place}, {n});"
+                                    "gc_concat_int_inplace{unique}(&{place}, {n});"
                                 ));
                                 return;
                             }
                         } else if Self::is_pure(rhs) {
                             let piece = self.stage(rhs);
+                            let unique = if self.is_unique_local(name) {
+                                "_unique"
+                            } else {
+                                ""
+                            };
                             self.line(format!(
-                                "gc_concat_inplace(&{place}, {piece});"
+                                "gc_concat_inplace{unique}(&{place}, {piece});"
                             ));
                             return;
                         }
@@ -1831,6 +2234,65 @@ impl<'a> Emitter<'a> {
             }
             ExprKind::Index(container, key) => {
                 // Checked: only map entries are assignable through [].
+                if let Some((part, arg, int_first)) = self
+                    .concat_int_key(key)
+                    .map(|(p, a, f)| (p.clone(), a.clone(), f))
+                {
+                    let map = self.stage(container);
+                    let (part, n) =
+                        self.stage_concat_int_key(&part, &arg, int_first);
+                    let first = if int_first { 1 } else { 0 };
+                    let value = match op {
+                        None => self.stage(e),
+                        Some(op) => {
+                            let current = self.fresh();
+                            self.line(format!(
+                                "{} {current} = gc_map_get_concat_int({map}, {part}, {n}, {first}, {pos}).{};",
+                                c_type(&ty),
+                                slot_member(&ty)
+                            ));
+                            let combined = if op == "+" && ty == Type::Str {
+                                if let Some(arg) =
+                                    self.str_int_arg(e).map(|a| a.clone())
+                                {
+                                    let n = self.stage(&arg);
+                                    format!(
+                                        "gc_concat_int_fast({current}, {n})"
+                                    )
+                                } else {
+                                    let rhs = self.stage(e);
+                                    self.apply_op(op, &current, &rhs, &ty, pos)
+                                }
+                            } else {
+                                let rhs = self.stage(e);
+                                self.apply_op_lit(
+                                    op,
+                                    &current,
+                                    &rhs,
+                                    &ty,
+                                    pos,
+                                    const_int(e),
+                                )
+                            };
+                            let staged = self.fresh();
+                            self.line(format!(
+                                "{} {staged} = {combined};",
+                                c_type(&ty)
+                            ));
+                            staged
+                        }
+                    };
+                    let slot = self.fresh();
+                    self.line(format!("gc_slot {slot};"));
+                    self.line(format!(
+                        "{slot}.{} = {value};",
+                        slot_member(&ty)
+                    ));
+                    self.line(format!(
+                        "gc_map_set_concat_int({map}, {part}, {n}, {first}, {slot});"
+                    ));
+                    return;
+                }
                 let map = self.stage(container);
                 let key = self.stage(key);
                 let value = match op {
@@ -2352,6 +2814,21 @@ impl<'a> Emitter<'a> {
             }
             ExprKind::Index(container, index) => {
                 let container_ty = self.ty(container).clone();
+                if let Type::Map(value) = &container_ty {
+                    if let Some((part, arg, int_first)) = self
+                        .concat_int_key(index)
+                        .map(|(p, a, f)| (p.clone(), a.clone(), f))
+                    {
+                        let member = slot_member(value);
+                        let container = self.stage(container);
+                        let (part, n) = self
+                            .stage_concat_int_key(&part, &arg, int_first);
+                        let first = if int_first { 1 } else { 0 };
+                        return format!(
+                            "gc_map_get_concat_int({container}, {part}, {n}, {first}, {pos}).{member}"
+                        );
+                    }
+                }
                 let tuple_index = match &index.kind { ExprKind::Int(n) => *n, _ => 0 };
                 let container = self.stage(container);
                 let index = self.stage(index);
@@ -2940,6 +3417,20 @@ impl<'a> Emitter<'a> {
             return result;
         }
         if op == "in" {
+            if matches!(self.ty(right), Type::Map(_)) {
+                if let Some((part, arg, int_first)) = self
+                    .concat_int_key(left)
+                    .map(|(p, a, f)| (p.clone(), a.clone(), f))
+                {
+                    let (part, n) =
+                        self.stage_concat_int_key(&part, &arg, int_first);
+                    let b = self.stage(right);
+                    let first = if int_first { 1 } else { 0 };
+                    return format!(
+                        "gc_map_has_concat_int({b}, {part}, {n}, {first})"
+                    );
+                }
+            }
             let a = self.stage(left);
             let b = self.stage(right);
             return match self.ty(right) {
@@ -3191,6 +3682,45 @@ impl<'a> Emitter<'a> {
             self.line(format!("{} {result} = {call};", c_type(&ret)));
             self.leave();
             return result;
+        }
+        if matches!(name, "map_get" | "map_has" | "map_del")
+            && !self.types.externs.iter().any(|decl| decl.name == name)
+            && args.len() == if name == "map_get" { 3 } else { 2 }
+        {
+            if let Some((part, arg, int_first)) = self
+                .concat_int_key(&args[1])
+                .map(|(p, a, f)| (p.clone(), a.clone(), f))
+            {
+                let map = self.stage(&args[0]);
+                let (part, n) =
+                    self.stage_concat_int_key(&part, &arg, int_first);
+                let first = if int_first { 1 } else { 0 };
+                return match name {
+                    "map_has" => format!(
+                        "gc_map_has_concat_int({map}, {part}, {n}, {first})"
+                    ),
+                    "map_del" => format!(
+                        "gc_map_del_concat_int({map}, {part}, {n}, {first})"
+                    ),
+                    _ => {
+                        let ty = match self.ty(&args[0]) {
+                            Type::Map(value) => (**value).clone(),
+                            _ => unreachable!("checked get"),
+                        };
+                        let fallback = self.stage(&args[2]);
+                        let slot = self.fresh();
+                        self.line(format!("gc_slot {slot};"));
+                        self.line(format!(
+                            "{slot}.{} = {fallback};",
+                            slot_member(&ty)
+                        ));
+                        format!(
+                            "gc_map_get_or_concat_int({map}, {part}, {n}, {first}, {slot}).{}",
+                            slot_member(&ty)
+                        )
+                    }
+                };
+            }
         }
         let values: Vec<_> = args.iter().map(|e| self.stage(e)).collect();
         if let Some(decl) = self

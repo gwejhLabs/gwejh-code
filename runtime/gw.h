@@ -59,6 +59,17 @@ struct gc_map {
     void *aux;
     unsigned int *table;
     gc_int tcap;
+    /* Owned copies of keys inserted through the fused
+     * concat-int path (gc_map_set_concat_int): the caller built
+     * that key in a stack buffer, so the map copies it here,
+     * 8-byte aligned and padded so the cap>=8 masked-word
+     * hash/eq loads stay inside the blob. Keys inserted the
+     * general way keep pointing at the caller's arena buffer;
+     * both kinds coexist, and gc_map_keys copies blob keys back
+     * to the arena so a materialized key outlives the map. */
+    char *key_blob;
+    gc_int blob_len;
+    gc_int blob_cap;
 };
 typedef struct gc_map gc_map;
 /* Growable scratch buffer (malloc, freed by gc_sb_finish) used to build
@@ -583,6 +594,39 @@ static inline void gc_concat_int_inplace(gc_str *a, gc_int n) {
     }
     *a = gc_concat_int_fast(*a, n);
 }
+/* Unique-owner variants of the in-place append/concat fast
+ * paths: the emitter proves the variable is a fresh local
+ * that is never aliased, captured, passed, or returned (only
+ * self-append/self-concat and read-only uses), so no stale
+ * alias can exist and the tip load/compare/store per
+ * iteration -- a dependent store-to-load chain through the
+ * header -- can be skipped. The tip is left stale on purpose:
+ * any later general-path extension of the same buffer sees
+ * tip != len and copies, which stays correct. */
+static inline void gc_concat_inplace_unique(gc_str *a, gc_str b) {
+    gc_int n = a->len + b.len;
+    if (b.len > 0 && a->len >= 0 && n >= 0 && a->cap >= n) {
+        __builtin_memmove((char *)a->data + a->len, b.data,
+            (unsigned long)b.len);
+        a->len = n;
+        a->cp += b.cp;
+        return;
+    }
+    *a = gc_concat_fast(*a, b);
+}
+static inline void gc_concat_int_inplace_unique(gc_str *a, gc_int n) {
+    char tmp[20];
+    int digits = gc_int_digits(n, tmp);
+    gc_int total = a->len + digits;
+    if (total >= 0 && a->cap >= total) {
+        char *buf = (char *)a->data;
+        for (int i = 0; i < digits; i++) buf[a->len + i] = tmp[digits - 1 - i];
+        a->len = total;
+        a->cp += digits;
+        return;
+    }
+    *a = gc_concat_int_fast(*a, n);
+}
 #ifdef GW_RUNTIME_IMPL
 gc_bool gc_eq(gc_str, gc_str);
 #else
@@ -834,12 +878,24 @@ static inline unsigned long long gc_map_hash(gc_str key) {
     return gc_map_hash_data(key.data, key.len, key.cap);
 }
 void gc_map_set_slow(gc_map *, gc_str, gc_slot, unsigned long long);
+/* Insert a key known absent, copying it into the map's key
+ * blob (the fused concat-int set path). empty_at is the probe's
+ * empty slot, or -1 when the table must be (re)built. */
+void gc_map_insert_blob(gc_map *, gc_str, gc_slot,
+                        unsigned long long, gc_int);
 gc_slot gc_map_get_fail(gc_map *, gc_str, gc_int);
+gc_bool gc_map_del(gc_map *, gc_str);
 #ifdef GW_RUNTIME_IMPL
 void gc_map_set(gc_map *, gc_str, gc_slot);
 gc_slot gc_map_get(gc_map *, gc_str, gc_int);
 gc_slot gc_map_get_or(gc_map *, gc_str, gc_slot);
 gc_bool gc_map_has(gc_map *, gc_str);
+void gc_map_set_concat_int(gc_map *, gc_str, gc_int, int, gc_slot);
+gc_slot gc_map_get_concat_int(gc_map *, gc_str, gc_int, int, gc_int);
+gc_slot gc_map_get_or_concat_int(gc_map *, gc_str, gc_int, int,
+                                 gc_slot);
+gc_bool gc_map_has_concat_int(gc_map *, gc_str, gc_int, int);
+gc_bool gc_map_del_concat_int(gc_map *, gc_str, gc_int, int);
 #else
 static inline gc_int gc_map_probe(gc_map *map, gc_str key,
                                   unsigned long long hash,
@@ -892,6 +948,90 @@ static inline gc_slot gc_map_get(gc_map *map, gc_str key, gc_int loc) {
 static inline gc_bool gc_map_has(gc_map *map, gc_str key) {
     return map->tcap &&
            gc_map_probe(map, key, gc_map_hash(key), 0) >= 0;
+}
+#endif
+/* Fused "prefix" + str(n) map keys: building that key the
+ * general way arena-allocates a fresh string (plus a GC
+ * registry entry) on every insert and every lookup, and the
+ * lookup copies are pure garbage the arena retains. When the
+ * key is consumed directly by a map operation, build it in a
+ * caller stack buffer instead: lookups allocate nothing, and
+ * an insert copies the key into the map's own key blob. A
+ * prefix too long for the stack buffer falls back to the
+ * general heap concat, unchanged. cap is reported as 8 (the
+ * buffer really has room) so hash/eq take the masked-word
+ * path; the value never escapes the map operation, so the
+ * missing tip header before the buffer is never consulted. */
+static inline gc_str gc_map_stack_key(gc_str a, gc_int n,
+                                      int int_first, char *buf) {
+    char tmp[20];
+    int digits = gc_int_digits(n, tmp);
+    gc_int total = a.len + digits;
+    if (total > 64)
+        return int_first ? gc_int_concat_fast(n, a)
+                         : gc_concat_int_fast(a, n);
+    char *at = buf;
+    if (int_first) {
+        for (int i = 0; i < digits; i++) *at++ = tmp[digits - 1 - i];
+        __builtin_memcpy(at, a.data, (unsigned long)a.len);
+    } else {
+        __builtin_memcpy(at, a.data, (unsigned long)a.len);
+        at += a.len;
+        for (int i = 0; i < digits; i++) *at++ = tmp[digits - 1 - i];
+    }
+    if (total < 8)
+        __builtin_memset(buf + total, 0, (unsigned long)(8 - total));
+    gc_str out;
+    out.data = buf; out.len = total; out.cap = 8;
+    out.cp = a.cp + digits;
+    return out;
+}
+#ifndef GW_RUNTIME_IMPL
+static inline void gc_map_set_concat_int(gc_map *map, gc_str a,
+                                         gc_int n, int int_first,
+                                         gc_slot value) {
+    char buf[64];
+    gc_str key = gc_map_stack_key(a, n, int_first, buf);
+    unsigned long long hash = gc_map_hash(key);
+    gc_int empty_at = -1;
+    if (map->tcap) {
+        gc_int found = gc_map_probe(map, key, hash, &empty_at);
+        if (found >= 0) { gc_map_val_set(map, found, value); return; }
+    }
+    gc_map_insert_blob(map, key, value, hash, empty_at);
+}
+static inline gc_slot gc_map_get_or_concat_int(gc_map *map, gc_str a,
+                                               gc_int n, int int_first,
+                                               gc_slot fallback) {
+    if (!map->tcap) return fallback;
+    char buf[64];
+    gc_str key = gc_map_stack_key(a, n, int_first, buf);
+    gc_int found = gc_map_probe(map, key, gc_map_hash(key), 0);
+    return found >= 0 ? gc_map_val_get(map, found) : fallback;
+}
+static inline gc_slot gc_map_get_concat_int(gc_map *map, gc_str a,
+                                            gc_int n, int int_first,
+                                            gc_int loc) {
+    char buf[64];
+    gc_str key = gc_map_stack_key(a, n, int_first, buf);
+    if (map->tcap) {
+        gc_int found = gc_map_probe(map, key, gc_map_hash(key), 0);
+        if (found >= 0) return gc_map_val_get(map, found);
+    }
+    return gc_map_get_fail(map, key, loc);
+}
+static inline gc_bool gc_map_has_concat_int(gc_map *map, gc_str a,
+                                            gc_int n, int int_first) {
+    if (!map->tcap) return 0;
+    char buf[64];
+    gc_str key = gc_map_stack_key(a, n, int_first, buf);
+    return gc_map_probe(map, key, gc_map_hash(key), 0) >= 0;
+}
+static inline gc_bool gc_map_del_concat_int(gc_map *map, gc_str a,
+                                            gc_int n, int int_first) {
+    char buf[64];
+    gc_str key = gc_map_stack_key(a, n, int_first, buf);
+    return gc_map_del(map, key);
 }
 #endif
 gc_bool gc_map_del(gc_map *, gc_str);
@@ -963,6 +1103,32 @@ static inline void gc_append_int_inplace(gc_arr *a, gc_int v) {
         ((gc_int *)a->data)[a->len] = v;
         a->len += 1;
         ((gc_int *)a->data)[-1] = a->len;
+        return;
+    }
+    *a = gc_append_int(*a, v);
+}
+static inline void gc_append_inplace_unique(gc_arr *a,
+                                            const void *elem,
+                                            int tag) {
+    if (a->cap > a->len) {
+        unsigned long w;
+        switch (tag) {
+        case GC_BOOL: w = sizeof(gc_bool); break;
+        case GC_STR:
+        case GC_BYTES: w = sizeof(gc_str); break;
+        case GC_ARR: w = sizeof(gc_arr); break;
+        default: w = sizeof(gc_int); break;
+        }
+        __builtin_memcpy((char *)a->data + a->len * (gc_int)w, elem, w);
+        a->len += 1;
+        return;
+    }
+    *a = gc_append(*a, elem, tag);
+}
+static inline void gc_append_int_inplace_unique(gc_arr *a, gc_int v) {
+    if (a->cap > a->len) {
+        ((gc_int *)a->data)[a->len] = v;
+        a->len += 1;
         return;
     }
     *a = gc_append_int(*a, v);

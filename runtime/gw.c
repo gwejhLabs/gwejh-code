@@ -18,6 +18,8 @@
 #include <errno.h>
 #if defined(__linux__)
 #include <sys/prctl.h>
+#include <sys/epoll.h>
+#include <sys/mman.h>
 #endif
 #include <math.h>
 #include <ctype.h>
@@ -1223,6 +1225,21 @@ static void *allocate_locked(size_t bytes) {
          * remaining space of the small bump block, nor vice versa. */
         Block *block = malloc(sizeof(Block) + size);
         if (!block) fail(0, "R004 out of memory");
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+        /* A multi-MiB growable buffer is written end to end:
+         * transparent huge pages cut its page faults (and TLB
+         * pressure on the sum/scan that follows) by up to 512x.
+         * Advisory only; a kernel without THP ignores it. */
+        if (size >= 1024 * 1024) {
+            /* madvise needs a page-aligned address; the malloc
+             * chunk header leaves the returned pointer offset
+             * into its first page. */
+            uintptr_t start = (uintptr_t)block & ~(uintptr_t)4095;
+            (void)madvise((void *)start,
+                          sizeof(Block) + size + 4096,
+                          MADV_HUGEPAGE);
+        }
+#endif
         block->prev = pool;
         block->left = 0;
         block->capacity = size;
@@ -4165,6 +4182,11 @@ static gc_int grow_cap(gc_int len, gc_int need) {
         if (cap > LLONG_MAX / 8) fail(0, "R004 allocation too large");
         cap *= 8;
     }
+    /* Once a string has already grown past 8 KiB it is a
+     * builder, not a value: jump straight to 1 MiB instead of
+     * copying/faulting through every x8 step below it. The
+     * spare capacity is virtual until written. */
+    if (len >= 8192 && cap < 1024 * 1024) cap = 1024 * 1024;
     return cap;
 }
 
@@ -4506,6 +4528,15 @@ GW_HOT gc_arr gc_append(gc_arr a, const void *elem, int tag) {
     while (cap < n) {
         if (cap > LLONG_MAX / 16) fail(0, "R004 allocation too large");
         cap *= 16;
+    }
+    /* Same builder jump as strings, sized in bytes: an array
+     * that has already appended 2048 elements grows straight
+     * to a 4 MiB buffer, skipping the intermediate copies and
+     * page faults; past that the x16 rule bounds the waste
+     * ratio as before and the spare stays virtual. */
+    if (a.len >= 2048) {
+        gc_int jump = (gc_int)(4 * 1024 * 1024 / w);
+        if (cap < jump) cap = jump;
     }
     gc_arr out = {grow_alloc(cap, w, n), n, cap, 0, tag, a.aux};
     if (a.tag == GC_RANGE) {
@@ -5477,10 +5508,13 @@ static void map_free_internals(struct gc_map *map) {
     free(map->keys);
     free(map->vals);
     free(map->table);
+    free(map->key_blob);
     map->keys = NULL;
     map->vals = NULL;
     map->table = NULL;
+    map->key_blob = NULL;
     map->len = map->cap = map->tcap = 0;
+    map->blob_len = map->blob_cap = 0;
     map->tbits = 0;
 }
 
@@ -5544,8 +5578,13 @@ GW_HOT void gc_map_set_slow(gc_map *map, gc_str key, gc_slot value,
     }
     if (map->len >= (1LL << 30) * 7 / 8) fail(0, "R004 map too large");
     if (map->len == map->cap) {
-        if (map->cap > LLONG_MAX / 2) fail(0, "R004 allocation too large");
-        gc_int cap = map->cap ? map->cap * 2 : 8;
+        /* x1.5, not x2: keys+vals are 24 bytes per slot of
+         * capacity, so doubling strands up to half of them as
+         * touched RSS at the final size; x1.5 keeps the same
+         * amortized copy bound with a third less slack. */
+        if (map->cap > LLONG_MAX / 3 * 2)
+            fail(0, "R004 allocation too large");
+        gc_int cap = map->cap ? map->cap + map->cap / 2 : 8;
         map->keys = scratch_realloc_array(map->keys, cap, sizeof(gc_map_key));
         map->vals = scratch_realloc_array(map->vals, cap,
             gc_map_val_width(map->tag));
@@ -5562,6 +5601,116 @@ GW_HOT void gc_map_set_slow(gc_map *map, gc_str key, gc_slot value,
         while (map->table[at]) at = (at + 1) & mask;
         map->table[at] = gc_map_entry(map, hash, map->len - 1);
     }
+}
+
+/* Copy a fused-path key into the map's key blob (see gw.h).
+ * Each key is padded to an 8-byte stride (minimum 8) so the
+ * masked-word hash/eq loads never read past the blob. A blob
+ * realloc moves earlier keys: adjust every key pointer that
+ * pointed into the old blob by the move delta. */
+static const char *map_blob_copy(gc_map *map, gc_str key) {
+    gc_int stride = key.len < 8 ? 8 : (key.len + 7) & ~(gc_int)7;
+    if (stride < 0 || map->blob_len > LLONG_MAX - stride)
+        fail(0, "R004 allocation too large");
+    if (map->blob_len + stride > map->blob_cap) {
+        gc_int cap = map->blob_cap ? map->blob_cap : 256;
+        while (cap < map->blob_len + stride) {
+            if (cap > LLONG_MAX / 2) fail(0, "R004 allocation too large");
+            cap *= 2;
+        }
+        char *old = map->key_blob;
+        gc_int old_len = map->blob_len;
+        char *blob = scratch_realloc(map->key_blob, (size_t)cap);
+        if (old && blob != old) {
+            gc_int delta = blob - old;
+            for (gc_int i = 0; i < map->len; i++) {
+                const char *data = map->keys[i].data;
+                if (data >= old && data < old + old_len)
+                    map->keys[i].data = data + delta;
+            }
+        }
+        map->key_blob = blob;
+        map->blob_cap = cap;
+    }
+    char *at = map->key_blob + map->blob_len;
+    memcpy(at, key.data, (size_t)key.len);
+    if (stride > key.len) memset(at + key.len, 0, (size_t)(stride - key.len));
+    map->blob_len += stride;
+    return at;
+}
+
+GW_HOT void gc_map_insert_blob(gc_map *map, gc_str key, gc_slot value,
+                               unsigned long long hash,
+                               gc_int empty_at) {
+    if (map->len >= (1LL << 30) * 7 / 8) fail(0, "R004 map too large");
+    if (map->len == map->cap) {
+        if (map->cap > LLONG_MAX / 3 * 2)
+            fail(0, "R004 allocation too large");
+        gc_int cap = map->cap ? map->cap + map->cap / 2 : 8;
+        map->keys = scratch_realloc_array(map->keys, cap, sizeof(gc_map_key));
+        map->vals = scratch_realloc_array(map->vals, cap,
+            gc_map_val_width(map->tag));
+        map->cap = cap;
+    }
+    gc_str stored;
+    stored.data = map_blob_copy(map, key);
+    stored.len = key.len;
+    stored.cap = 8; /* blob stride guarantees the padded room */
+    stored.cp = key.cp;
+    gc_map_key_set(map, map->len, stored);
+    gc_map_val_set(map, map->len, value);
+    map->len++;
+    if (map->len > map->tcap - map->tcap / 8)
+        map_reindex(map, map->tcap ? map->tcap * 2 : 16);
+    else
+        map->table[empty_at] =
+            gc_map_entry(map, hash, map->len - 1);
+}
+
+/* Non-inline fused versions: the runtime object carries these
+ * symbols so the backend pruner keeps the slow paths the
+ * header inlines call (same pattern as gc_map_set above). */
+void gc_map_set_concat_int(gc_map *map, gc_str a, gc_int n,
+                           int int_first, gc_slot value) {
+    char buf[64];
+    gc_str key = gc_map_stack_key(a, n, int_first, buf);
+    unsigned long long hash = gc_map_hash(key);
+    gc_int empty_at = -1;
+    if (map->tcap) {
+        gc_int found = map_find_hash(map, key, hash);
+        if (found >= 0) { gc_map_val_set(map, found, value); return; }
+        gc_int mask = map->tcap - 1;
+        empty_at = (gc_int)hash & mask;
+        while (map->table[empty_at]) empty_at = (empty_at + 1) & mask;
+    }
+    gc_map_insert_blob(map, key, value, hash, empty_at);
+}
+gc_slot gc_map_get_or_concat_int(gc_map *map, gc_str a, gc_int n,
+                                 int int_first, gc_slot fallback) {
+    char buf[64];
+    gc_str key = gc_map_stack_key(a, n, int_first, buf);
+    gc_int found = map_find(map, key);
+    return found >= 0 ? gc_map_val_get(map, found) : fallback;
+}
+gc_slot gc_map_get_concat_int(gc_map *map, gc_str a, gc_int n,
+                              int int_first, gc_int loc) {
+    char buf[64];
+    gc_str key = gc_map_stack_key(a, n, int_first, buf);
+    gc_int found = map_find(map, key);
+    if (found < 0) return gc_map_get_fail(map, key, loc);
+    return gc_map_val_get(map, found);
+}
+gc_bool gc_map_has_concat_int(gc_map *map, gc_str a, gc_int n,
+                              int int_first) {
+    char buf[64];
+    gc_str key = gc_map_stack_key(a, n, int_first, buf);
+    return map_find(map, key) >= 0;
+}
+gc_bool gc_map_del_concat_int(gc_map *map, gc_str a, gc_int n,
+                              int int_first) {
+    char buf[64];
+    gc_str key = gc_map_stack_key(a, n, int_first, buf);
+    return gc_map_del(map, key);
 }
 
 void gc_map_set(gc_map *map, gc_str key, gc_slot value) {
@@ -5611,6 +5760,16 @@ gc_arr gc_map_keys(gc_map *map) {
     for (gc_int i = 0; i < map->len; ++i) {
         gc_str key = gc_map_key_str(map, i);
         key.cp = count_cp(key.data, key.len);
+        /* A blob key dies with the map's internals; copy it to
+         * the arena so the materialized key outlives the map,
+         * exactly like a general-path key does. */
+        if (map->key_blob && key.data >= map->key_blob &&
+            key.data < map->key_blob + map->blob_len) {
+            char *copy = allocate(key.len ? (size_t)key.len : 1);
+            memcpy(copy, key.data, (size_t)key.len);
+            key.data = copy;
+            key.cap = 0;
+        }
         ((gc_str *)out.data)[i] = key;
     }
     return out;
