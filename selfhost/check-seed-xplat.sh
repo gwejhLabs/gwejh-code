@@ -120,6 +120,7 @@ case $mode:$host in
 esac
 [ "$mode" = apple ] && [ "$native" = 0 ] && defs="-D__APPLE__=1"
 [ "$mode" = win32 ] && [ "$native" = 0 ] && defs="-D_WIN32=1"
+[ "$mode" = win32 ] && [ "$native" = 1 ] && defs="-DGW_PROBE_WIN_NATIVE=1"
 
 {
     echo '#define _GNU_SOURCE'
@@ -381,7 +382,7 @@ static char *gw_argv_storage[2];
 int main(int argc, char **argv) {
     char want[4096];
     const char *got;
-#ifdef _WIN32
+#ifdef GW_PROBE_WIN_NATIVE
     if (!gw_realpath(argv[0], want)) return 2;
 #else
     if (!realpath(argv[0], want)) return 2;
@@ -404,7 +405,7 @@ int main(int argc, char **argv) {
         }
         if (!slash) return 2;
         *slash = 0;
-#ifdef _WIN32
+#ifdef GW_PROBE_WIN_NATIVE
         _putenv_s("PATH", dir);
         _putenv_s("GW_PROBE_FAIL_PRIMARY", "1");
 #else
