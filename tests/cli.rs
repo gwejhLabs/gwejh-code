@@ -3820,3 +3820,304 @@ fn sandbox_built_binary_marker() {
         assert!(text.contains(needle), "{marker}: {text}");
     }
 }
+
+// ---- sandbox stage 2: --allow-fs / --allow-net / --sandbox-os ----
+
+#[test]
+fn sandbox_fs_allowlist_paths() {
+    let project = Project::new(
+        "fn main() { print(write_file(\"allowed/out.txt\", \"hi\")) \
+         print(read_file(\"allowed/out.txt\")) \
+         print(make_dir(\"allowed/sub/deep\")) }",
+    );
+    fs::create_dir(project.0.join("allowed")).unwrap();
+    fs::create_dir(project.0.join("outside")).unwrap();
+    fs::write(project.0.join("outside/secret.txt"), "secret").unwrap();
+    let out = sandbox_run(&project, &["--allow-fs=allowed"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("hi"));
+
+    // Outside, dot-dot, and absolute escapes are refused
+    // before the operation, with the grant hint.
+    for source in [
+        "fn main() { print(read_file(\"outside/secret.txt\")) }",
+        "fn main() { print(read_file(\"allowed/../outside/secret.txt\")) }",
+        "fn main() { print(write_file(\"outside/new.txt\", \"x\")) }",
+        "fn main() { print(rename_file(\"allowed/out.txt\", \"outside/out.txt\")) }",
+        "fn main() { print(copy_file(\"outside/secret.txt\", \"allowed/copy.txt\")) }",
+        "fn main() { print(list_dir(\"outside\")) }",
+        "fn main() { print(exists(\"outside/secret.txt\")) }",
+    ] {
+        let project2 = Project::new(source);
+        // Same tree shape in the fresh project dir.
+        fs::create_dir(project2.0.join("allowed")).unwrap();
+        fs::create_dir(project2.0.join("outside")).unwrap();
+        fs::write(project2.0.join("outside/secret.txt"), "secret").unwrap();
+        fs::write(project2.0.join("allowed/out.txt"), "hi").unwrap();
+        let out = sandbox_run(&project2, &["--allow-fs=allowed"]);
+        assert!(!out.status.success(), "{source}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr)
+                .contains("R012 sandbox: fs path '"),
+            "{source}: {out:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("--allow-fs=DIR"),
+            "{source}: {out:?}"
+        );
+    }
+
+    // A second root accumulates; the space form works.
+    let out = sandbox_run(
+        &project,
+        &["--allow-fs", "allowed", "--allow-fs=outside"],
+    );
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn sandbox_fs_allowlist_symlink_escapes() {
+    let project = Project::new("fn main() { print(read_file(args()[0])) }");
+    fs::create_dir(project.0.join("allowed")).unwrap();
+    fs::create_dir(project.0.join("outside")).unwrap();
+    fs::write(project.0.join("outside/secret.txt"), "secret").unwrap();
+    std::os::unix::fs::symlink(
+        "../outside/secret.txt",
+        project.0.join("allowed/link.txt"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        project.0.join("outside/new.txt"),
+        project.0.join("allowed/dangle.txt"),
+    )
+    .unwrap();
+    for arg in ["allowed/link.txt", "allowed/dangle.txt"] {
+        let out = execute(
+            Command::new(GW)
+                .current_dir(&project.0)
+                .args(["run", "--allow-fs=allowed", SOURCE, "--", arg]),
+            false,
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("fs path"),
+            "{arg}: {out:?}"
+        );
+    }
+    assert!(!project.0.join("outside/new.txt").exists());
+}
+
+#[test]
+fn sandbox_net_allowlist_endpoints() {
+    // Listen ephemeral + connect loopback under wildcard
+    // port entries; the accepted fd is usable.
+    let project = Project::new(
+        "fn main() { let l = tcp_listen(0) \
+         let c = tcp_connect(\"127.0.0.1\", tcp_port(l)) \
+         let s = tcp_accept(l) \
+         print(tcp_send(c, bytes(\"hi\"))) \
+         print(str(tcp_recv(s, 10))) \
+         tcp_close(c) tcp_close(s) tcp_close(l) }",
+    );
+    let out = sandbox_run(
+        &project,
+        &["--allow-net=localhost:*", "--allow-net=127.0.0.1:*"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("hi"));
+
+    // Ephemeral listen under a specific-port entry, a
+    // connect to an ungranted endpoint, and an https
+    // request to an ungranted endpoint are refused before
+    // DNS/connect.
+    for (source, allow, needle) in [
+        (
+            "fn main() { print(tcp_listen(0)) }",
+            "--allow-net=localhost:8080",
+            "net listen port 0 (ephemeral) not allowed",
+        ),
+        (
+            "fn main() { print(tcp_connect(\"127.0.0.1\", 9)) }",
+            "--allow-net=example.com:443",
+            "net endpoint '127.0.0.1:9' not allowed",
+        ),
+        (
+            "fn main() { print(tcp_connect(\"sub.example.com\", 443)) }",
+            "--allow-net=example.com:443",
+            "net endpoint 'sub.example.com:443' not allowed",
+        ),
+        (
+            "fn main() { print(https_request(\"GET\", \"https://127.0.0.1:9/\", \"\", \"\", 1000, 1024)) }",
+            "--allow-net=example.com:443",
+            "net endpoint '127.0.0.1:9' not allowed",
+        ),
+    ] {
+        let project = Project::new(source);
+        let out = sandbox_run(&project, &[allow]);
+        assert!(!out.status.success(), "{source}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(needle),
+            "{source}: {out:?}"
+        );
+    }
+}
+
+#[test]
+fn sandbox_forged_fd_and_ptr_escapes_are_gated() {
+    // A guessed fd (stdout) is not a tcp fd this program
+    // created; closing it is a no-op, so print still works.
+    let project = Project::new(
+        "fn main() { tcp_close(1) print(\"alive\") }",
+    );
+    let out = sandbox_run(&project, &["--allow=net"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"alive\n");
+
+    for source in [
+        "fn main() { print(tcp_send(1, bytes(\"x\"))) }",
+        "fn main() { print(tcp_recv(0, 10)) }",
+        "fn main() { print(fd_poll([1], 0)) }",
+        "fn main() { ptr_free(str_ptr(\"x\")) print(\"done\") }",
+        "fn main() { print(ptr_to_int(str_ptr(\"x\")) > 0) }",
+    ] {
+        let project = Project::new(source);
+        let out = sandbox_run(&project, &["--allow=net"]);
+        assert!(!out.status.success(), "{source}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("R012 sandbox:"),
+            "{source}: {out:?}"
+        );
+    }
+
+    // env_set cannot plant loader/grant variables while
+    // sandboxed without process.
+    let project = Project::new(
+        "fn main() { print(env_set(\"GW_LIBSSL\", \"/tmp/evil.so\")) \
+         print(env_set(\"GW_SANDBOX_FS\", \"/\")) \
+         print(env_set(\"PLAIN\", \"ok\")) }",
+    );
+    let out = sandbox_run(&project, &["--allow=env"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"false\nfalse\ntrue\n");
+}
+
+#[test]
+fn sandbox_stage2_cli_misuse_is_e_cli() {
+    let project = Project::new("fn main() { print(\"ran\") }");
+    for args in [
+        vec!["run", "--allow=fs", "--allow-fs=.", SOURCE],
+        vec!["run", "--allow-fs=.", "--allow=fs", SOURCE],
+        vec!["run", "--allow=net", "--allow-net=localhost:*", SOURCE],
+        vec!["run", "--allow-net=localhost:*", "--allow=net", SOURCE],
+        vec!["run", "--allow=none", "--allow-fs=.", SOURCE],
+        vec!["run", "--allow-fs=.", "--allow=none", SOURCE],
+        vec!["run", "--allow=none", "--allow=fs", SOURCE],
+        vec!["run", "--allow-fs=", SOURCE],
+        vec!["run", "--allow-fs",],
+        vec!["run", "--allow-net=example.com", SOURCE],
+        vec!["run", "--allow-net=example.com:0", SOURCE],
+        vec!["run", "--allow-net=example.com:99999", SOURCE],
+        vec!["run", "--allow-net=:443", SOURCE],
+        vec!["run", "--allow-net=exa mple.com:443", SOURCE],
+        vec!["run", "--allow-net=*example.com:443", SOURCE],
+        vec!["run", "--sandbox-os", "--allow=fs", SOURCE],
+        vec!["run", "--allow=net", "--sandbox-os", SOURCE],
+        vec!["build", "--allow-fs=.", SOURCE],
+        vec!["build", "--sandbox-os", SOURCE],
+        vec!["test", "--allow-net=localhost:*", SOURCE],
+    ] {
+        let out = execute(
+            Command::new(GW).current_dir(&project.0).args(&args),
+            false,
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("E_CLI"),
+            "{args:?}: {out:?}"
+        );
+        assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
+    }
+}
+
+#[test]
+fn sandbox_built_binary_list_markers() {
+    let project = Project::new(
+        "fn main() { print(read_file(\"allowed/ok.txt\")) }",
+    );
+    fs::create_dir(project.0.join("allowed")).unwrap();
+    fs::write(project.0.join("allowed/ok.txt"), "hi").unwrap();
+    let name = format!("sandboxed2{EXE_SUFFIX}");
+    execute(project.gw("build").args(["-o", &name]), true);
+    let app = project.0.join(&name);
+    let root = project.0.join("allowed").to_string_lossy().into_owned();
+    // Matching list marker grants the root.
+    let out = execute(
+        Command::new(&app)
+            .current_dir(&project.0)
+            .env("GW_SANDBOX_ALLOW", "fs")
+            .env("GW_SANDBOX_FS", &root),
+        true,
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("hi"));
+    // A list without its capability, a list with no grant
+    // at all, and a malformed list all refuse to run.
+    for (allow, fs_marker) in [
+        (Some("net"), root.as_str()),
+        (None, root.as_str()),
+        (Some("fs"), ""),
+        (Some("fs"), "/tmp\u{1f}/tmp"),
+    ] {
+        let mut cmd = Command::new(&app);
+        cmd.current_dir(&project.0).env("GW_SANDBOX_FS", fs_marker);
+        if let Some(allow) = allow {
+            cmd.env("GW_SANDBOX_ALLOW", allow);
+        }
+        let out = execute(&mut cmd, false);
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("R012 sandbox:"),
+            "{allow:?} {fs_marker:?}: {out:?}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sandbox_os_landlock_confines_subprocess() {
+    // Skip where the kernel has no Landlock; the runtime
+    // itself refuses --sandbox-os there (fail-closed).
+    let lsm = fs::read_to_string("/sys/kernel/security/lsm")
+        .unwrap_or_default();
+    if !lsm.contains("landlock") {
+        return;
+    }
+    let project = Project::new(
+        "fn main() { let r = run_cmd([\"/bin/cat\", args()[0]], 5000, 4096) \
+         print(r[0]) print(r[1]) }",
+    );
+    fs::create_dir(project.0.join("allowed")).unwrap();
+    fs::create_dir(project.0.join("outside")).unwrap();
+    fs::write(project.0.join("allowed/ok.txt"), "hi").unwrap();
+    fs::write(project.0.join("outside/secret.txt"), "secret").unwrap();
+    for (arg, want) in [("allowed/ok.txt", "hi"), ("outside/secret.txt", "")] {
+        let out = execute(
+            Command::new(GW)
+                .current_dir(&project.0)
+                .args([
+                    "run",
+                    "--allow-fs=allowed",
+                    "--allow=process",
+                    "--sandbox-os",
+                    SOURCE,
+                    "--",
+                    arg,
+                ]),
+            true,
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if want.is_empty() {
+            assert!(!stdout.contains("secret"), "{arg}: {out:?}");
+            assert!(!stdout.starts_with("0\n"), "{arg}: {out:?}");
+        } else {
+            assert!(stdout.contains(want), "{arg}: {out:?}");
+        }
+    }
+}

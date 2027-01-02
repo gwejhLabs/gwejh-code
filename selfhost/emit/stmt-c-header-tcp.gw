@@ -9,6 +9,7 @@ fn c_header_tcp() -> str {
         "}\n" +
         "static __attribute__((unused)) long long gw_tcp_listen(long long port) {\n    gw_sandbox_require_net();\n" +
         "    if (port < 0 || port > 65535) return -1;\n" +
+        "    gw_sandbox_require_net_listen(port);\n" +
         "    int fd = socket(AF_INET, SOCK_STREAM, 0);\n" +
         "    if (fd < 0) return -1;\n" +
         "    int yes = 1;\n" +
@@ -23,17 +24,17 @@ fn c_header_tcp() -> str {
         "        close(fd);\n" +
         "        return -1;\n" +
         "    }\n" +
-        "    return fd;\n" +
+        "    return gw_sandbox_register_fd(fd);\n" +
         "}\n" +
-        "static __attribute__((unused)) long long gw_tcp_accept(long long fd) {\n    gw_sandbox_require_net();\n" +
+        "static __attribute__((unused)) long long gw_tcp_accept(long long fd) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
         "    int client;\n" +
         "    do {\n" +
         "        client = accept((int)fd, NULL, NULL);\n" +
         "    } while (client < 0 && errno == EINTR);\n" +
-        "    return client;\n" +
+        "    return gw_sandbox_register_fd(client);\n" +
         "}\n" +
-        "static __attribute__((unused)) long long gw_tcp_send(long long fd, GwBytes data) {\n    gw_sandbox_require_net();\n" +
+        "static __attribute__((unused)) long long gw_tcp_send(long long fd, GwBytes data) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
         "    long long done = 0;\n" +
         "    while (done < data.len) {\n" +
@@ -46,7 +47,7 @@ fn c_header_tcp() -> str {
         "    return done;\n"
     out = out +
         "}\n" +
-        "static __attribute__((unused)) GwBytes gw_tcp_recv_exact(long long fd, long long max) {\n    gw_sandbox_require_net();\n" +
+        "static __attribute__((unused)) GwBytes gw_tcp_recv_exact(long long fd, long long max) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    GwBytes out; out.data = (unsigned char *)\"\"; out.len = 0;\n" +
         "    if (!gw_tcp_valid_fd(fd) || max <= 0) return out;\n" +
         "    if (max > 67108864) max = 67108864;\n" +
@@ -63,7 +64,7 @@ fn c_header_tcp() -> str {
         "static __attribute__((unused)) GwBytes gw_tcp_recv(long long fd, long long max) {\n" +
         "    return gw_tcp_recv_exact(fd, max);\n" +
         "}\n" +
-        "static __attribute__((unused)) int gw_tcp_poll(long long fd, long long timeout_ms) {\n    gw_sandbox_require_net();\n" +
+        "static __attribute__((unused)) int gw_tcp_poll(long long fd, long long timeout_ms) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
         "    struct pollfd pfd;\n" +
         "    pfd.fd = (int)fd;\n" +
@@ -84,11 +85,12 @@ fn c_header_tcp() -> str {
         "    return gw_tcp_recv_exact(fd, max);\n" +
         "}\n" +
         "static __attribute__((unused)) void gw_tcp_close(long long fd) {\n" +
-        "    if (gw_tcp_valid_fd(fd)) close((int)fd);\n"
+        "    if (gw_tcp_valid_fd(fd) && gw_sandbox_close_fd(fd)) close((int)fd);\n"
     out = out +
         "}\n" +
         "static __attribute__((unused)) long long gw_tcp_connect_timeout(const char *host, long long port, long long timeout_ms) {\n    gw_sandbox_require_net();\n" +
         "    if (port < 0 || port > 65535) return -1;\n" +
+        "    gw_sandbox_require_net_endpoint(host, port);\n" +
         "    char port_text[16];\n" +
         "    snprintf(port_text, sizeof(port_text), \"%lld\", port);\n" +
         "    struct addrinfo hints;\n" +
@@ -135,12 +137,12 @@ fn c_header_tcp() -> str {
         "        }\n" +
         "    }\n" +
         "    freeaddrinfo(result);\n" +
-        "    return fd;\n" +
+        "    return gw_sandbox_register_fd(fd);\n" +
         "}\n" +
         "static __attribute__((unused)) long long gw_tcp_connect(const char *host, long long port) {\n" +
         "    return gw_tcp_connect_timeout(host, port, 30000);\n" +
         "}\n" +
-        "static __attribute__((unused)) long long gw_tcp_port(long long fd) {\n    gw_sandbox_require_net();\n" +
+        "static __attribute__((unused)) long long gw_tcp_port(long long fd) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
         "    struct sockaddr_in addr;\n" +
         "    socklen_t size = sizeof(addr);\n" +
@@ -153,7 +155,7 @@ fn c_header_tcp() -> str {
         "#ifndef MSG_DONTWAIT\n" +
         "#define MSG_DONTWAIT 0\n" +
         "#endif\n" +
-        "static __attribute__((unused)) long long gw_tcp_send_nb(long long fd, GwBytes data) {\n    gw_sandbox_require_net();\n" +
+        "static __attribute__((unused)) long long gw_tcp_send_nb(long long fd, GwBytes data) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    if (!gw_tcp_valid_fd(fd)) return -1;\n" +
         "    if (!data.len) return 0;\n" +
         "    ssize_t sent;\n" +
@@ -164,14 +166,14 @@ fn c_header_tcp() -> str {
         "    if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;\n" +
         "    return sent < 0 ? -1 : sent;\n" +
         "}\n" +
-        "static __attribute__((unused)) int gw_tcp_set_nonblocking(long long fd, int on) {\n    gw_sandbox_require_net();\n" +
+        "static __attribute__((unused)) int gw_tcp_set_nonblocking(long long fd, int on) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    if (!gw_tcp_valid_fd(fd)) return 0;\n" +
         "    int flags = fcntl((int)fd, F_GETFL, 0);\n" +
         "    if (flags < 0) return 0;\n" +
         "    flags = on ? flags | O_NONBLOCK : flags & ~O_NONBLOCK;\n" +
         "    return fcntl((int)fd, F_SETFL, flags) == 0;\n" +
         "}\n" +
-        "static __attribute__((unused)) GwArrBytes gw_tcp_recv_nb(long long fd, long long max) {\n    gw_sandbox_require_net();\n" +
+        "static __attribute__((unused)) GwArrBytes gw_tcp_recv_nb(long long fd, long long max) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    GwArrBytes out; out.data = NULL; out.len = 0;\n" +
         "    if (!gw_tcp_valid_fd(fd) || max <= 0) {\n" +
         "        out.data = malloc(sizeof(GwBytes));\n" +
@@ -311,17 +313,20 @@ fn c_header_tcp() -> str {
         "    pthread_mutex_unlock(&gw_reactor_mutex);\n" +
         "    return 1;\n" +
         "}\n" +
-        "static __attribute__((unused)) int gw_tcp_reactor_add(long long handle, long long fd, int want_write) {\n    gw_sandbox_require_net();\n" +
+        "static __attribute__((unused)) int gw_tcp_reactor_add(long long handle, long long fd, int want_write) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    return gw_reactor_ctl(handle, fd, want_write, 0);\n" +
         "}\n"
     out = out +
-        "static __attribute__((unused)) int gw_tcp_reactor_mod(long long handle, long long fd, int want_write) {\n    gw_sandbox_require_net();\n" +
+        "static __attribute__((unused)) int gw_tcp_reactor_mod(long long handle, long long fd, int want_write) {\n    gw_sandbox_require_net_fd(fd);\n" +
         "    return gw_reactor_ctl(handle, fd, want_write, 1);\n" +
         "}\n" +
         "static __attribute__((unused)) int gw_tcp_reactor_del(long long handle, long long fd) {\n" +
+        "    gw_sandbox_require_net();\n" +
+        "    if (!gw_sandbox_fd_is_registered(fd)) return 0;\n" +
         "    return gw_reactor_ctl(handle, fd, 0, 2);\n" +
         "}\n" +
         "static __attribute__((unused)) void gw_tcp_reactor_close(long long handle) {\n" +
+        "    gw_sandbox_require_net();\n" +
         "    pthread_mutex_lock(&gw_reactor_mutex);\n" +
         "    GwReactor *reactor = gw_reactor_of(handle);\n" +
         "    if (reactor) {\n" +

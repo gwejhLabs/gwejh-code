@@ -77,29 +77,67 @@ extern const char gc_file[];
 
 void gc_cleanup(void);
 void gc_init(int, char **);
-/* Capability sandbox (gw run --allow=fs,net,env,process),
+/* Capability sandbox (gw run --allow=fs,net,env,process,
+ * --allow-fs=DIR, --allow-net=HOST:PORT, --sandbox-os),
  * mirroring gwc: the driver hands the granted set to the
- * program it runs in GW_SANDBOX_ALLOW; unset means
- * unrestricted (a plain build/run), set -- even empty --
- * means only the listed capabilities may be used, everything
- * else is refused fail-closed with R012 before the operation
- * starts. The mask is parsed once, in gc_init before user
- * code (and lazily on first use), so env_set or a later
- * environment change cannot widen it. fs covers the file
- * builtins, net the tcp and https_request builtins, env the
- * environment builtins (env/env_get/env_has/env_set/cwd/
- * home_dir/temp_dir; args and exit stay available), and
- * process run_cmd/run_cmd_input, extern (FFI) calls, and the
+ * program it runs in GW_SANDBOX_ALLOW, the optional fs
+ * path allowlist in GW_SANDBOX_FS and the net host/port
+ * allowlist in GW_SANDBOX_NET (unit-separator joined),
+ * and GW_SANDBOX_OS=1 for the Landlock layer; unset
+ * GW_SANDBOX_ALLOW means unrestricted (a plain
+ * build/run), set -- even empty -- means only the listed
+ * capabilities may be used, everything else is refused
+ * fail-closed with R012 before the operation starts. The
+ * grant is parsed once, in gc_init before user code (and
+ * lazily on first use), so env_set or a later environment
+ * change cannot widen it; env_set of the marker and
+ * loader variables is refused while sandboxed without
+ * process. fs covers the file builtins (with an
+ * allowlist, the canonical path -- symlinks resolved,
+ * including a dangling final symlink -- must lie under a
+ * granted root), net the tcp and https_request builtins
+ * (with an allowlist, the endpoint host/port must match
+ * before DNS, listening needs a local/wildcard entry,
+ * and socket operations need an fd this program created
+ * through an allowed tcp operation, never a guessed
+ * inherited fd), env the environment builtins
+ * (env/env_get/env_has/env_set/cwd/home_dir/temp_dir;
+ * args and exit stay available), and process
+ * run_cmd/run_cmd_input, extern (FFI) calls, and the
  * raw ptr_* memory builtins, because native code can do
- * anything. This is a runtime capability gate on the
- * language builtins, not OS isolation: a granted process
- * capability is full trust, and io/clock/random are not
- * governed by these four names. */
+ * anything. The https loader ignores GW_LIBSSL and
+ * scrubs OPENSSL and SSL_CERT variables while sandboxed without
+ * process, so a net grant cannot dlopen native code.
+ * This is a runtime capability gate on the language
+ * builtins, not OS isolation: a granted process
+ * capability is full trust, io/clock/random are not
+ * governed by these four names, the path check and the
+ * open are not atomic against a symlink swap by another
+ * process, a hardlink inside a root reaches its inode,
+ * and a granted hostname that resolves to an internal
+ * address is not rechecked after DNS. --sandbox-os adds
+ * the one OS layer: Linux Landlock confines file access
+ * to the granted roots (plus read-only runtime system
+ * exceptions) and TCP bind/connect to the granted ports
+ * at kernel level, inherited by threads/subprocesses,
+ * and refuses to run where Landlock cannot enforce it;
+ * UDP/DNS itself and resource use stay ungoverned. */
 void gc_sandbox_init(void);
 void gc_sandbox_require_fs(void);
 void gc_sandbox_require_net(void);
 void gc_sandbox_require_env(void);
 void gc_sandbox_require_process(void);
+void gc_sandbox_require_fs_path(const char *path);
+void gc_sandbox_require_fs_mkdir(const char *path);
+void gc_sandbox_require_net_endpoint(const char *host, gc_int port);
+void gc_sandbox_require_net_listen(gc_int port);
+void gc_sandbox_require_net_fd(gc_int fd);
+gc_int gc_sandbox_register_fd(gc_int fd);
+int gc_sandbox_close_fd(gc_int fd);
+int gc_sandbox_fd_is_registered(gc_int fd);
+int gc_sandbox_env_set_allowed(const char *name);
+const char *gc_sandbox_lib_env(const char *name);
+void gc_sandbox_https_env_scrub(void);
 /* FFI thread guard: callback trampolines call
  * gc_note_foreign_thread first, so a foreign thread disables
  * collection (its stack is never scanned) before it allocates.

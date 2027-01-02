@@ -73,7 +73,7 @@ const PLATFORM_NOTE: &str =
 
 const HELP: &str = "Gwejh Code
   gw check FILE [--json] [--lib] [--strict-effects]  check a program or functions only
-  gw run FILE [--strict-effects] [--allow=fs,net,env,process] [-- ARGS...]  compile and run with program args (--allow sandboxes it: ungranted capabilities are refused, R012)
+  gw run FILE [--strict-effects] [--allow=fs,net,env,process] [--allow-fs=DIR] [--allow-net=HOST:PORT] [--sandbox-os] [-- ARGS...]  compile and run with program args (the --allow flags sandbox it: ungranted capabilities, paths, and endpoints are refused, R012; --sandbox-os adds Linux Landlock confinement)
   gw test FILE [--strict-effects] [-- ARGS...]  run a test file (assert failures exit nonzero)
   gw eval '1 + 2' [--strict-effects] [-- ARGS...]  run a snippet, print its last value
   gw build FILE [-o PATH] [--release] [--target aarch64] [--strict-effects]  build a standalone binary
@@ -134,7 +134,13 @@ fn main() -> ExitCode {
 /// is E_CLI: a typo must refuse the run, never widen or
 /// silently drop the grant. `none` combined with a grant, in
 /// either order or in one list, is refused the same way.
-fn allow_add(granted: &mut Vec<&'static str>, allow_none: &mut bool, spec: &str) -> Result<(), String> {
+fn allow_add(
+    granted: &mut Vec<&'static str>,
+    allow_none: &mut bool,
+    spec: &str,
+    fs_restricted: bool,
+    net_restricted: bool,
+) -> Result<(), String> {
     if spec.is_empty() {
         return Err("--allow needs a value (fs,net,env,process or none)".into());
     }
@@ -158,12 +164,144 @@ fn allow_add(granted: &mut Vec<&'static str>, allow_none: &mut bool, spec: &str)
                 "unknown capability '{part}' in --allow; supported: fs, net, env, process, none"
             )),
         };
+        if cap == "fs" && fs_restricted {
+            return Err(
+                "--allow=fs cannot be combined with --allow-fs=DIR; use --allow-fs=DIR alone to restrict fs"
+                    .into(),
+            );
+        }
+        if cap == "net" && net_restricted {
+            return Err(
+                "--allow=net cannot be combined with --allow-net=HOST:PORT; use --allow-net=HOST:PORT alone to restrict net"
+                    .into(),
+            );
+        }
         if *allow_none {
             return Err("--allow=none cannot be combined with granted capabilities".into());
         }
         if !granted.contains(&cap) {
             granted.push(cap);
         }
+    }
+    Ok(())
+}
+
+
+/// One `--allow-fs=DIR` value: grants fs restricted to DIR
+/// (repeatable; the canonical path must lie under a granted
+/// root). A relative DIR is absolutized against the
+/// compiler's working directory, which the program
+/// inherits. Empty or control-character paths are E_CLI,
+/// and unrestricted `--allow=fs` or `--allow=none` cannot
+/// be combined with it, in either order.
+fn allow_fs_add(
+    granted: &mut Vec<&'static str>,
+    allow_none: bool,
+    roots: &mut Vec<String>,
+    spec: &str,
+) -> Result<(), String> {
+    if spec.is_empty() {
+        return Err("--allow-fs needs a path value (for example --allow-fs=.)".into());
+    }
+    if spec.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f) {
+        return Err("--allow-fs path contains a control character".into());
+    }
+    if allow_none {
+        return Err("--allow=none cannot be combined with granted capabilities".into());
+    }
+    if granted.contains(&"fs") && roots.is_empty() {
+        return Err(
+            "--allow=fs cannot be combined with --allow-fs=DIR; use --allow-fs=DIR alone to restrict fs"
+                .into(),
+        );
+    }
+    let path = Path::new(spec);
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        env::current_dir()
+            .map_err(|e| format!("--allow-fs cannot resolve '{spec}': {e}"))?
+            .join(path)
+    };
+    let text = absolute.to_string_lossy().into_owned();
+    if !roots.contains(&text) {
+        roots.push(text);
+    }
+    if !granted.contains(&"fs") {
+        granted.push("fs");
+    }
+    Ok(())
+}
+
+/// One `--allow-net=HOST:PORT` value: grants net restricted
+/// to that endpoint (repeatable). HOST is an exact name or
+/// IP, `*.suffix` for subdomains, or `*`; PORT is 1..65535
+/// or `*`; an IPv6 host is bracketed (`[::1]:8080`).
+/// Anything else is E_CLI, and unrestricted `--allow=net`
+/// or `--allow=none` cannot be combined with it.
+fn allow_net_add(
+    granted: &mut Vec<&'static str>,
+    allow_none: bool,
+    entries: &mut Vec<String>,
+    spec: &str,
+) -> Result<(), String> {
+    let hint = "--allow-net needs HOST:PORT (for example --allow-net=example.com:443 or --allow-net=localhost:*)";
+    if spec.is_empty() {
+        return Err(hint.into());
+    }
+    if allow_none {
+        return Err("--allow=none cannot be combined with granted capabilities".into());
+    }
+    if granted.contains(&"net") && entries.is_empty() {
+        return Err(
+            "--allow=net cannot be combined with --allow-net=HOST:PORT; use --allow-net=HOST:PORT alone to restrict net"
+                .into(),
+        );
+    }
+    let (host, port_text, bracketed) = if let Some(rest) = spec.strip_prefix('[') {
+        let Some((host, port)) = rest.split_once("]:") else {
+            return Err(hint.into());
+        };
+        (host, port, true)
+    } else {
+        let Some((host, port)) = spec.rsplit_once(':') else {
+            return Err(hint.into());
+        };
+        (host, port, false)
+    };
+    let host = host.to_ascii_lowercase();
+    let host = host.strip_suffix('.').unwrap_or(&host).to_owned();
+    let host_ok = !host.is_empty()
+        && host.len() <= 253
+        && host.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '*' | ':')
+        })
+        && (host == "*"
+            || !host.contains('*')
+            || (host.starts_with("*.") && host.len() > 2 && !host[2..].contains('*')));
+    if !host_ok {
+        return Err(format!("invalid host in --allow-net '{spec}'; {hint}"));
+    }
+    let port = if port_text == "*" {
+        "*".to_owned()
+    } else {
+        match port_text.parse::<u32>() {
+            Ok(port) if (1..=65535).contains(&port) && port_text.bytes().all(|b| b.is_ascii_digit()) => {
+                port.to_string()
+            }
+            _ => return Err(format!("invalid port in --allow-net '{spec}'; {hint}")),
+        }
+    };
+    let entry = if bracketed {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    if !entries.contains(&entry) {
+        entries.push(entry);
+    }
+    if !granted.contains(&"net") {
+        granted.push("net");
     }
     Ok(())
 }
@@ -313,6 +451,9 @@ fn cli() -> Result<u8, String> {
     let mut granted: Vec<&str> = Vec::new();
     let mut have_allow = false;
     let mut allow_none = false;
+    let mut allow_fs_roots: Vec<String> = Vec::new();
+    let mut allow_net_entries: Vec<String> = Vec::new();
+    let mut sandbox_os = false;
     let mut program_args: Vec<OsString> = Vec::new();
     let mut args = rest.into_iter();
     while let Some(arg) = args.next() {
@@ -340,13 +481,45 @@ fn cli() -> Result<u8, String> {
             Some("--allow") if action == "run" => {
                 let value = args.next().and_then(|a| a.to_str().map(str::to_owned))
                     .ok_or_else(|| cli_error(&input, "--allow needs a value (fs,net,env,process or none)".into()))?;
-                allow_add(&mut granted, &mut allow_none, &value)
+                allow_add(&mut granted, &mut allow_none, &value,
+                          !allow_fs_roots.is_empty(), !allow_net_entries.is_empty())
                     .map_err(|message| cli_error(&input, message))?;
                 have_allow = true;
             }
             Some(flag) if action == "run" && flag.starts_with("--allow=") => {
-                allow_add(&mut granted, &mut allow_none, &flag["--allow=".len()..])
+                allow_add(&mut granted, &mut allow_none, &flag["--allow=".len()..],
+                          !allow_fs_roots.is_empty(), !allow_net_entries.is_empty())
                     .map_err(|message| cli_error(&input, message))?;
+                have_allow = true;
+            }
+            Some("--allow-fs") if action == "run" => {
+                let value = args.next().and_then(|a| a.to_str().map(str::to_owned))
+                    .ok_or_else(|| cli_error(&input, "--allow-fs needs a path value (for example --allow-fs=.)".into()))?;
+                allow_fs_add(&mut granted, allow_none, &mut allow_fs_roots, &value)
+                    .map_err(|message| cli_error(&input, message))?;
+                have_allow = true;
+            }
+            Some(flag) if action == "run" && flag.starts_with("--allow-fs=") => {
+                allow_fs_add(&mut granted, allow_none, &mut allow_fs_roots,
+                             &flag["--allow-fs=".len()..])
+                    .map_err(|message| cli_error(&input, message))?;
+                have_allow = true;
+            }
+            Some("--allow-net") if action == "run" => {
+                let value = args.next().and_then(|a| a.to_str().map(str::to_owned))
+                    .ok_or_else(|| cli_error(&input, "--allow-net needs HOST:PORT (for example --allow-net=example.com:443 or --allow-net=localhost:*)".into()))?;
+                allow_net_add(&mut granted, allow_none, &mut allow_net_entries, &value)
+                    .map_err(|message| cli_error(&input, message))?;
+                have_allow = true;
+            }
+            Some(flag) if action == "run" && flag.starts_with("--allow-net=") => {
+                allow_net_add(&mut granted, allow_none, &mut allow_net_entries,
+                              &flag["--allow-net=".len()..])
+                    .map_err(|message| cli_error(&input, message))?;
+                have_allow = true;
+            }
+            Some("--sandbox-os") if action == "run" && !sandbox_os => {
+                sandbox_os = true;
                 have_allow = true;
             }
             _ if action == "fuzz" && input.is_some() && program_args.is_empty() => { program_args.push(arg); }
@@ -365,6 +538,21 @@ fn cli() -> Result<u8, String> {
             }
         }
     }
+    if sandbox_os
+        && ((granted.contains(&"fs") && allow_fs_roots.is_empty())
+            || (granted.contains(&"net") && allow_net_entries.is_empty()))
+    {
+        return Err(cli_error(
+            &input,
+            "--sandbox-os cannot be combined with unrestricted --allow=fs/--allow=net; use --allow-fs=DIR/--allow-net=HOST:PORT".into(),
+        ));
+    }
+    let sandbox_grant = have_allow.then(|| backend::SandboxGrant {
+        allow: allow_canonical(&granted),
+        fs: (!allow_fs_roots.is_empty()).then(|| allow_fs_roots.join("\u{1f}")),
+        net: (!allow_net_entries.is_empty()).then(|| allow_net_entries.join("\u{1f}")),
+        os: sandbox_os,
+    });
     let input = match input {
         Some(input) => input,
         None => return Err(cli_error(&None, "missing input; see gw --help".into())),
@@ -497,10 +685,9 @@ fn cli() -> Result<u8, String> {
             // --allow any inherited marker is cleared.
             let mut command = std::process::Command::new(&cached);
             command.args(&program_args);
-            if have_allow {
-                command.env("GW_SANDBOX_ALLOW", allow_canonical(&granted));
-            } else {
-                command.env_remove("GW_SANDBOX_ALLOW");
+            match &sandbox_grant {
+                Some(grant) => grant.apply(&mut command),
+                None => backend::sandbox_clear(&mut command),
             }
             let status = command.status()
                 .map_err(|e| format!("E_RUN {e}"))?;
@@ -589,8 +776,7 @@ fn cli() -> Result<u8, String> {
         }
         Ok(0)
     } else {
-        let allow = have_allow.then(|| allow_canonical(&granted));
-        let code = backend::run(&program, &program_args, &libs, ffi, cache_material.as_deref(), allow.as_deref())?;
+        let code = backend::run(&program, &program_args, &libs, ffi, cache_material.as_deref(), sandbox_grant.as_ref())?;
         if action == "test" && code == 0 {
             write_stdout(&format!("ok {file}\n"))?;
         }

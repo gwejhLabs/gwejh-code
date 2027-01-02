@@ -153,12 +153,28 @@ diagnostic such as `main.gw:2:11 E205 unknown variable 'missing_var'`, or
 structured JSON with `gw check --json`. Note that `gw run` and `gw eval`
 execute the code you give them — they are not a sandbox unless you
 ask for one: `gw run --allow=fs,net,env,process file.gw` (or
-`gwc run` with the same flag, or
-`--allow=none`) grants only the listed runtime capabilities and
-refuses the rest fail-closed (`R012`) before the operation starts.
-It is a capability gate on the language builtins, not OS
-isolation: a granted `process` capability (subprocesses, FFI
-externs, raw `ptr_*` memory) is full trust.
+`gwc run` with the same flags, or `--allow=none`) grants only
+the listed runtime capabilities and refuses the rest
+fail-closed (`R012`) before the operation starts.
+`--allow-fs=DIR` (repeatable) grants fs only under those
+roots — the canonical path, symlinks resolved, must lie
+inside one — and `--allow-net=HOST:PORT` (repeatable; exact
+host, `*.suffix`, or `*`, port or `*`) grants net only to
+those endpoints, checked before DNS; listening needs a
+local/wildcard entry, and socket operations need an fd the
+program created through an allowed tcp operation, never a
+guessed inherited fd. It is a capability gate on the
+language builtins, not OS isolation: a granted `process`
+capability (subprocesses, FFI externs, raw `ptr_*` memory)
+is full trust, the path check and the open are not atomic
+against a symlink swap by another process, and a granted
+hostname is not rechecked after DNS. `--sandbox-os` adds
+the one OS layer on Linux: Landlock confines file access
+to the granted roots (plus read-only runtime system
+exceptions) and TCP bind/connect to the granted ports at
+kernel level, inherited by subprocesses, and refuses to
+run where Landlock cannot enforce it; UDP/DNS itself and
+resource use stay ungoverned.
 
 ## Features
 

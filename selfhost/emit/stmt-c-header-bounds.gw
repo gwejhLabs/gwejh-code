@@ -227,7 +227,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     out = out + "    fwrite(s, 1, (size_t)gw_str_byte_len(s), stdout);\n" +
         "    fflush(stdout);\n"
     out = out + "}\n"
-    out = out + "static __attribute__((unused)) const char *gw_read_file(const char *path, long long loc) {\n    gw_sandbox_require_fs();\n"
+    out = out + "static __attribute__((unused)) const char *gw_read_file(const char *path, long long loc) {\n    gw_sandbox_require_fs_path(path);\n"
     out = out + "    struct stat st;\n"
     out = out + "    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return \"\";\n"
     out = out + "    FILE *f = fopen(path, \"rb\");\n"
@@ -242,7 +242,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     out = out + "    }\n"
     out = out + "    fclose(f); return gw_str_finish(buf, (long long)n);\n"
     out = out + "}\n"
-    out = out + "static __attribute__((unused)) int gw_write_file_mode(const char *path, const char *text, const char *mode) {\n    gw_sandbox_require_fs();\n"
+    out = out + "static __attribute__((unused)) int gw_write_file_mode(const char *path, const char *text, const char *mode) {\n    gw_sandbox_require_fs_path(path);\n"
     out = out + "    FILE *f = fopen(path, mode);\n"
     out = out + "    if (!f) return 0;\n"
     out = out + "    size_t n = (size_t)gw_str_byte_len(text);\n"
@@ -262,7 +262,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     // fsync, rename over the target, then a best-effort fsync
     // of the containing directory. Any failure unlinks the temp
     // file and returns false; the old target stays untouched.
-    out = out + "static __attribute__((unused)) int gw_write_file_atomic(const char *path, const char *text, long long mode) {\n    gw_sandbox_require_fs();\n" +
+    out = out + "static __attribute__((unused)) int gw_write_file_atomic(const char *path, const char *text, long long mode) {\n    gw_sandbox_require_fs_path(path);\n" +
         "    if (!path[0] || mode < 0 || mode > 07777) return 0;\n" +
         "    size_t path_len = strlen(path);\n" +
         "    char *temp = (char *)malloc(path_len + 64);\n" +
@@ -307,7 +307,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     // binary copy capped at 1 GiB, make_dir creates parents and
     // is true only when the result is a directory, chmod mode
     // must be 0..07777, home_dir is $HOME or "".
-    out = out + "static __attribute__((unused)) int gw_copy_file(const char *from, const char *to) {\n    gw_sandbox_require_fs();\n" +
+    out = out + "static __attribute__((unused)) int gw_copy_file(const char *from, const char *to) {\n    gw_sandbox_require_fs_path(from);\n    gw_sandbox_require_fs_path(to);\n" +
         "    FILE *in = fopen(from, \"rb\");\n" +
         "    if (!in) return 0;\n" +
         "    FILE *out_f = fopen(to, \"wb\");\n" +
@@ -322,7 +322,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    fclose(in);\n" +
         "    if (fclose(out_f) != 0) ok = 0;\n" +
         "    return ok;\n}\n"
-    out = out + "static __attribute__((unused)) int gw_make_dir(const char *path) {\n    gw_sandbox_require_fs();\n" +
+    out = out + "static __attribute__((unused)) int gw_make_dir(const char *path) {\n    gw_sandbox_require_fs_mkdir(path);\n" +
         "    if (!path[0]) return 0;\n" +
         "    size_t len = strlen(path);\n" +
         "    char *copy = (char *)malloc(len + 1);\n" +
@@ -339,7 +339,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    int ok = stat(copy, &st) == 0 && S_ISDIR(st.st_mode);\n" +
         "    free(copy);\n" +
         "    return ok;\n}\n"
-    out = out + "static __attribute__((unused)) int gw_chmod_file(const char *path, long long mode) {\n    gw_sandbox_require_fs();\n" +
+    out = out + "static __attribute__((unused)) int gw_chmod_file(const char *path, long long mode) {\n    gw_sandbox_require_fs_path(path);\n" +
         "    if (mode < 0 || mode > 07777) return 0;\n" +
         "    return chmod(path, (mode_t)mode) == 0;\n}\n"
     out = out + "static __attribute__((unused)) const char *gw_home_dir(void) {\n    gw_sandbox_require_env();\n" +
@@ -488,7 +488,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    return gw_buf;\n" +
         "}\n" +
         "/* gwc-self-exe: end */\n"
-    out = out + "static __attribute__((unused)) GwArrS gw_list_dir(const char *path) {\n    gw_sandbox_require_fs();\n" +
+    out = out + "static __attribute__((unused)) GwArrS gw_list_dir(const char *path) {\n    gw_sandbox_require_fs_path(path);\n" +
         "    GwArrS r; r.data = NULL; r.len = 0;\n" +
         "    DIR *dir = opendir(path);\n" +
         "    if (!dir) return r;\n" +
@@ -508,19 +508,19 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    }\n" +
         "    closedir(dir);\n" +
         "    return r;\n}\n"
-    out = out + "static __attribute__((unused)) GwOptI gw_file_size(const char *path) {\n    gw_sandbox_require_fs();\n" +
+    out = out + "static __attribute__((unused)) GwOptI gw_file_size(const char *path) {\n    gw_sandbox_require_fs_path(path);\n" +
         "    GwOptI r; r.has = 0; r.val = 0;\n" +
         "    struct stat st;\n" +
         "    if (stat(path, &st) != 0) return r;\n" +
         "    r.has = 1; r.val = (long long)st.st_size;\n" +
         "    return r;\n}\n"
-    out = out + "static __attribute__((unused)) long long gw_file_mode(const char *path) {\n    gw_sandbox_require_fs();\n" +
+    out = out + "static __attribute__((unused)) long long gw_file_mode(const char *path) {\n    gw_sandbox_require_fs_path(path);\n" +
         "    if ((long long)strlen(path) != gw_str_byte_len(path))\n" +
         "        return -1;\n" +
         "    struct stat st;\n" +
         "    if (stat(path, &st) != 0) return -1;\n" +
         "    return (long long)(st.st_mode & 07777);\n}\n"
-    out = out + "static __attribute__((unused)) int gw_write_bytes(const char *path, GwBytes data) {\n    gw_sandbox_require_fs();\n" +
+    out = out + "static __attribute__((unused)) int gw_write_bytes(const char *path, GwBytes data) {\n    gw_sandbox_require_fs_path(path);\n" +
         "    FILE *f = fopen(path, \"wb\");\n" +
         "    if (!f) return 0;\n" +
         "    int ok = fwrite(data.data, 1, (size_t)data.len, f) == (size_t)data.len;\n" +
@@ -531,7 +531,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
     // bytes, fchmod to the requested mode, fsync, rename over
     // the target, then a best-effort fsync of the directory.
     // An empty path or a mode outside 0..07777 is refused.
-    out = out + "static __attribute__((unused)) int gw_write_bytes_atomic(const char *path, GwBytes data, long long mode) {\n    gw_sandbox_require_fs();\n" +
+    out = out + "static __attribute__((unused)) int gw_write_bytes_atomic(const char *path, GwBytes data, long long mode) {\n    gw_sandbox_require_fs_path(path);\n" +
         "    if (!path[0] || mode < 0 || mode > 07777) return 0;\n" +
         "    size_t plen = strlen(path);\n" +
         "    char *temp = (char *)malloc(plen + 64);\n" +
@@ -569,7 +569,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "        free(copy);\n" +
         "    }\n" +
         "    return 1;\n}\n"
-    out = out + "static __attribute__((unused)) GwBytes gw_read_bytes(const char *path, long long loc) {\n    gw_sandbox_require_fs();\n" +
+    out = out + "static __attribute__((unused)) GwBytes gw_read_bytes(const char *path, long long loc) {\n    gw_sandbox_require_fs_path(path);\n" +
         "    FILE *f = fopen(path, \"rb\");\n" +
         "    if (!f) gw_fail(loc, \"R007 cannot read file\");\n" +
         "    size_t cap = 8192, n = 0;\n" +
@@ -909,13 +909,13 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    }\n" +
         "    return out;\n" +
         "}\n"
-    out = out + "static __attribute__((unused)) int gw_is_file(const char *path) {\n    gw_sandbox_require_fs();\n"
+    out = out + "static __attribute__((unused)) int gw_is_file(const char *path) {\n    gw_sandbox_require_fs_path(path);\n"
     out = out + "    struct stat st; return stat(path, &st) == 0 && S_ISREG(st.st_mode);\n"
     out = out + "}\n"
-    out = out + "static __attribute__((unused)) int gw_is_dir(const char *path) {\n    gw_sandbox_require_fs();\n"
+    out = out + "static __attribute__((unused)) int gw_is_dir(const char *path) {\n    gw_sandbox_require_fs_path(path);\n"
     out = out + "    struct stat st; return stat(path, &st) == 0 && S_ISDIR(st.st_mode);\n"
     out = out + "}\n"
-    out = out + "static __attribute__((unused)) int gw_exists(const char *path) {\n    gw_sandbox_require_fs();\n"
+    out = out + "static __attribute__((unused)) int gw_exists(const char *path) {\n    gw_sandbox_require_fs_path(path);\n"
     out = out + "    struct stat st; return stat(path, &st) == 0;\n"
     out = out + "}\n"
     out = out + "static __attribute__((unused)) long long gw_index_of(const char *s, const char *sub) {\n"

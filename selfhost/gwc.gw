@@ -53,6 +53,8 @@
 //             payload build still says so -- see below)
 //   gwc run [--no-check] [--static] [--strict-effects]
 //             [--allow=fs,net,env,process]
+//             [--allow-fs=DIR] [--allow-net=HOST:PORT]
+//             [--sandbox-os]
 //             file.gw [-- program-args...]
 //             ('-' reads the program from stdin for both;
 //             build from stdin needs an output, as in gw)
@@ -88,13 +90,28 @@
 // before the operation starts -- fs the file builtins, net
 // tcp_*/https_request, env the environment builtins, and
 // process run_cmd, extern (FFI) calls, and the raw ptr_*
-// memory builtins. Without --allow the program is
-// unrestricted, as before. An unknown, empty, or combined
-// --allow value is E_CLI before anything is checked or
-// built, and --allow on build is unexpected, so a grant can
-// never be silently dropped. gwc clears an inherited
-// GW_SANDBOX_ALLOW at startup: the marker sandboxes the
-// program gwc runs, never the compiler itself.
+// memory builtins. --allow-fs=DIR (repeatable) grants fs
+// restricted to those roots (canonical path, symlinks
+// resolved, must lie under one) and --allow-net=HOST:PORT
+// (repeatable; exact host, *.suffix, or *, port or *)
+// grants net restricted to those endpoints, checked
+// before DNS; listening needs a local/wildcard entry and
+// socket operations need an fd the program created
+// through an allowed tcp operation. --sandbox-os adds
+// Linux Landlock confinement to the granted roots/ports
+// and refuses to run where Landlock cannot enforce it.
+// It is a builtin capability gate, not OS isolation,
+// except for that Landlock layer; a granted process
+// capability is full trust. Without any --allow flag the
+// program is unrestricted, as before. An unknown, empty,
+// or combined --allow value (unrestricted fs/net with a
+// restricted list, none with a grant, --sandbox-os with
+// unrestricted fs/net) is E_CLI before anything is
+// checked or built, and the flags on build are
+// unexpected, so a grant can never be silently dropped.
+// gwc clears inherited GW_SANDBOX_* markers at startup:
+// they sandbox the program gwc runs, never the compiler
+// itself.
 // The generic instantiation convergence check is the one
 // exception --no-check cannot skip: emit, emit-wasm/wasm,
 // and --no-check build/run still refuse a recursively
@@ -318,7 +335,8 @@ import "wasm/main.gw"
 // but a comma list of fs/net/env/process (or none alone)
 // is E_CLI: a typo must refuse the run, never widen or
 // silently drop the grant.
-fn gwc_allow_add(granted: [str], spec: str) -> [str] {
+fn gwc_allow_add(granted: [str], spec: str,
+    fs_restricted: bool, net_restricted: bool) -> [str] {
     if spec == "" {
         gwc_cli_error("--allow needs a value "
             + "(fs,net,env,process or none)")
@@ -340,11 +358,164 @@ fn gwc_allow_add(granted: [str], spec: str) -> [str] {
                 + "' in --allow; supported: fs, net, env, "
                 + "process, none")
         }
+        if part == "fs" && fs_restricted {
+            gwc_cli_error("--allow=fs cannot be combined "
+                + "with --allow-fs=DIR; use --allow-fs=DIR "
+                + "alone to restrict fs")
+        }
+        if part == "net" && net_restricted {
+            gwc_cli_error("--allow=net cannot be combined "
+                + "with --allow-net=HOST:PORT; use "
+                + "--allow-net=HOST:PORT alone to restrict "
+                + "net")
+        }
         if !(part in granted) {
             granted = append(granted, part)
         }
     }
     return granted
+}
+
+
+// One --allow-fs=DIR value folded into the root list,
+// mirroring gw: grants fs restricted to DIR, a relative
+// DIR absolutized against the working directory the
+// program inherits; empty/control-character paths and
+// combining with unrestricted --allow=fs or --allow=none
+// are E_CLI. The caller adds "fs" to the granted set.
+fn gwc_allow_fs_add(granted: [str], allow_none: bool,
+    roots: [str], spec: str) -> [str] {
+    if spec == "" {
+        gwc_cli_error("--allow-fs needs a path value "
+            + "(for example --allow-fs=.)")
+    }
+    let i = 0
+    while i < len(spec) {
+        let code = ord(substr(spec, i, i + 1))
+        if code < 32 || code == 127 {
+            gwc_cli_error("--allow-fs path contains a "
+                + "control character")
+        }
+        i += 1
+    }
+    if allow_none {
+        gwc_cli_error("--allow=none cannot be combined "
+            + "with granted capabilities")
+    }
+    if "fs" in granted && len(roots) == 0 {
+        gwc_cli_error("--allow=fs cannot be combined "
+            + "with --allow-fs=DIR; use --allow-fs=DIR "
+            + "alone to restrict fs")
+    }
+    let absolute = path_is_absolute(spec) ? spec
+        : path_join(cwd(), spec)
+    if !(absolute in roots) {
+        roots = append(roots, absolute)
+    }
+    return roots
+}
+
+// One --allow-net=HOST:PORT value folded into the entry
+// list, mirroring gw: exact host, *.suffix, or *; port
+// 1..65535 or *; an IPv6 host is bracketed. The caller
+// adds "net" to the granted set.
+fn gwc_allow_net_add(granted: [str], allow_none: bool,
+    entries: [str], spec: str) -> [str] {
+    let hint = "--allow-net needs HOST:PORT (for example "
+        + "--allow-net=example.com:443 or "
+        + "--allow-net=localhost:*)"
+    if spec == "" {
+        gwc_cli_error(hint)
+    }
+    if allow_none {
+        gwc_cli_error("--allow=none cannot be combined "
+            + "with granted capabilities")
+    }
+    if "net" in granted && len(entries) == 0 {
+        gwc_cli_error("--allow=net cannot be combined "
+            + "with --allow-net=HOST:PORT; use "
+            + "--allow-net=HOST:PORT alone to restrict "
+            + "net")
+    }
+    let host = ""
+    let port_text = ""
+    let bracketed = false
+    if starts_with(spec, "[") {
+        let close = index_of(spec, "]:")
+        if close < 0 {
+            gwc_cli_error(hint)
+        }
+        host = substr(spec, 1, close)
+        port_text = substr(spec, close + 2, len(spec))
+        bracketed = true
+    } else {
+        let colon = -1
+        let i = 0
+        while i < len(spec) {
+            if substr(spec, i, i + 1) == ":" {
+                colon = i
+            }
+            i += 1
+        }
+        if colon < 0 {
+            gwc_cli_error(hint)
+        }
+        host = substr(spec, 0, colon)
+        port_text = substr(spec, colon + 1, len(spec))
+    }
+    host = lower(host)
+    if ends_with(host, ".") {
+        host = substr(host, 0, len(host) - 1)
+    }
+    let host_ok = host != "" && len(host) <= 253
+    let i = 0
+    while i < len(host) {
+        let code = ord(substr(host, i, i + 1))
+        let ok = (code >= 97 && code <= 122)
+            || (code >= 48 && code <= 57)
+            || code == 46 || code == 45 || code == 42
+            || code == 58
+        if !ok {
+            host_ok = false
+        }
+        i += 1
+    }
+    if count_substr(host, "*") > 0 && host != "*"
+        && !(starts_with(host, "*.") && len(host) > 2
+            && count_substr(substr(host, 2, len(host)),
+                "*") == 0) {
+        host_ok = false
+    }
+    if !host_ok {
+        gwc_cli_error("invalid host in --allow-net '"
+            + spec + "'; " + hint)
+    }
+    let port = "*"
+    if port_text != "*" {
+        let value = 0
+        let digits = port_text != ""
+        let j = 0
+        while j < len(port_text) {
+            let code = ord(substr(port_text, j, j + 1))
+            if code < 48 || code > 57 {
+                digits = false
+            } else {
+                value = value * 10 + (code - 48)
+            }
+            j += 1
+        }
+        if !digits || value < 1 || value > 65535 {
+            gwc_cli_error("invalid port in --allow-net '"
+                + spec + "'; " + hint)
+        }
+        port = str(value)
+    }
+    let entry = bracketed ? "[" + host + "]:" + port
+        : host + ":" + port
+    if !(entry in entries) {
+        entries = append(entries, entry)
+    }
+    return entries
 }
 
 // The granted set in canonical order, "" for none: the
@@ -362,7 +533,7 @@ fn gwc_usage() -> str {
     + "|signatures|fuzz> file.gw\n"
     + "       gwc check file.gw [--json] [--lib] [--strict-effects]\n"
     + "       gwc build [--no-check] [--release] [-g] [--static] [--target aarch64] [--strict-effects] file.gw [-o output | output]\n"
-    + "       gwc run [--no-check] [--static] [--strict-effects] [--allow=fs,net,env,process] file.gw [-- program-args...]\n"
+    + "       gwc run [--no-check] [--static] [--strict-effects] [--allow=fs,net,env,process] [--allow-fs=DIR] [--allow-net=HOST:PORT] [--sandbox-os] file.gw [-- program-args...]\n"
     + "       gwc test file.gw [--strict-effects] [-- program-args...]\n"
     + "       gwc eval 'snippet' [--strict-effects] [-- program-args...]\n"
     + "       gwc fmt file.gw [--check] | gwc pkg ... | gwc lsp\n"
@@ -382,7 +553,7 @@ fn gwc_usage() -> str {
     + "  signatures  print function signatures as JSON lines\n"
     + "  fuzz   deterministic parse mutations, count parsed/rejected\n"
     + "  build  check, emit, then payload/cc, silent on success (payload builds say so; -O2, --release -O3+gc+strip, -g DWARF debug -O0 unstripped, --static, --target aarch64; no -o: file name without extension)\n"
-    + "  run    check, emit, payload/cc, then execute the program (--allow=fs,net,env,process|none sandboxes it: ungranted capabilities are refused, R012)\n"
+    + "  run    check, emit, payload/cc, then execute the program (the --allow flags sandbox it: ungranted capabilities, paths, and endpoints are refused, R012; --sandbox-os adds Linux Landlock confinement)\n"
     + "  test   run a test file, print ok FILE on success\n"
     + "  eval   run a snippet, print its last value\n"
     + "  fmt    format a file in place (or --check)\n"
@@ -3117,7 +3288,8 @@ have_target: bool, strict: bool, debug: bool) -> void {
 // that stage's message, before anything runs.
 fn gwc_run_code(src: str, prog_args: [str], do_check: bool,
 static_link: bool, strict: bool, allow: str,
-have_allow: bool) -> int {
+have_allow: bool, allow_fs: str, allow_net: str,
+sandbox_os: bool) -> int {
     let c_path = src + ".gw-run.c"
     let bin_path = src + ".gw-run-bin"
     if exists(c_path) || exists(bin_path) {
@@ -3149,20 +3321,48 @@ have_allow: bool) -> int {
     let max_output = gwc_env_positive("GW_DRIVER_MAX_OUTPUT",
         67108864)
     // The sandbox grant, set only around the child exec:
-    // the emitted runtime parses GW_SANDBOX_ALLOW once in
-    // main and refuses ungranted capabilities (R012). If
-    // the grant cannot be set, refuse to run at all rather
-    // than run unsandboxed.
-    if have_allow
-        && setenv("GW_SANDBOX_ALLOW", allow, 1) != 0 {
-        delete_file(bin_path)
-        gwc_write_err("error: gwc run: cannot set the "
-            + "sandbox capability environment; refusing "
-            + "to run unsandboxed\n")
-        return 1
+    // the emitted runtime parses the GW_SANDBOX_* markers
+    // once in main and refuses ungranted capabilities,
+    // paths, and endpoints (R012). If the grant cannot be
+    // set, refuse to run at all rather than run
+    // unsandboxed.
+    if have_allow {
+        let set_ok = setenv("GW_SANDBOX_ALLOW", allow, 1)
+            == 0
+        if allow_fs != "" {
+            set_ok = set_ok
+                && setenv("GW_SANDBOX_FS", allow_fs, 1) == 0
+        } else {
+            unsetenv("GW_SANDBOX_FS")
+        }
+        if allow_net != "" {
+            set_ok = set_ok
+                && setenv("GW_SANDBOX_NET", allow_net, 1)
+                    == 0
+        } else {
+            unsetenv("GW_SANDBOX_NET")
+        }
+        if sandbox_os {
+            set_ok = set_ok
+                && setenv("GW_SANDBOX_OS", "1", 1) == 0
+        } else {
+            unsetenv("GW_SANDBOX_OS")
+        }
+        if !set_ok {
+            delete_file(bin_path)
+            gwc_write_err("error: gwc run: cannot set "
+                + "the sandbox capability environment; "
+                + "refusing to run unsandboxed\n")
+            return 1
+        }
     }
     let result = run_cmd(argv, timeout_ms, max_output)
-    if have_allow { unsetenv("GW_SANDBOX_ALLOW") }
+    if have_allow {
+        unsetenv("GW_SANDBOX_ALLOW")
+        unsetenv("GW_SANDBOX_FS")
+        unsetenv("GW_SANDBOX_NET")
+        unsetenv("GW_SANDBOX_OS")
+    }
     delete_file(bin_path)
     if result[0] == -1 {
         gwc_write_err("error: gwc run: program '" + src
@@ -3179,9 +3379,11 @@ have_allow: bool) -> int {
 
 fn gwc_run(src: str, prog_args: [str], do_check: bool,
 static_link: bool, strict: bool, allow: str,
-have_allow: bool) -> void {
+have_allow: bool, allow_fs: str, allow_net: str,
+sandbox_os: bool) -> void {
     exit(gwc_run_code(src, prog_args, do_check,
-        static_link, strict, allow, have_allow))
+        static_link, strict, allow, have_allow, allow_fs,
+        allow_net, sandbox_os))
 }
 
 // gwc run - [-- program-args...]: the program comes
@@ -3194,7 +3396,8 @@ have_allow: bool) -> void {
 // are forwarded exactly.
 fn gwc_run_stdin(prog_args: [str], do_check: bool,
 static_link: bool, strict: bool, allow: str,
-have_allow: bool) -> void {
+have_allow: bool, allow_fs: str, allow_net: str,
+sandbox_os: bool) -> void {
     let path = gwc_temp_source("<stdin>",
         gwc_read_stdin_text())
     let sub_argv = [gwc_self_exe(), "run"]
@@ -3208,8 +3411,36 @@ have_allow: bool) -> void {
         sub_argv = append(sub_argv, "--strict-effects")
     }
     if have_allow {
-        sub_argv = append(sub_argv,
-            "--allow=" + (allow == "" ? "none" : allow))
+        let forwarded: [str] = []
+        if allow != "" {
+            for cap in split(allow, ",") {
+                if !(cap == "fs" && allow_fs != "")
+                    && !(cap == "net" && allow_net != "") {
+                    forwarded = append(forwarded, cap)
+                }
+            }
+        }
+        if len(forwarded) > 0 {
+            sub_argv = append(sub_argv,
+                "--allow=" + join(forwarded, ","))
+        } else if allow_fs == "" && allow_net == "" {
+            sub_argv = append(sub_argv, "--allow=none")
+        }
+        if allow_fs != "" {
+            for root in split(allow_fs, chr(31)) {
+                sub_argv = append(sub_argv,
+                    "--allow-fs=" + root)
+            }
+        }
+        if allow_net != "" {
+            for entry in split(allow_net, chr(31)) {
+                sub_argv = append(sub_argv,
+                    "--allow-net=" + entry)
+            }
+        }
+        if sandbox_os {
+            sub_argv = append(sub_argv, "--sandbox-os")
+        }
     }
     sub_argv = append(sub_argv, path)
     sub_argv = append(sub_argv, "--")
@@ -3285,10 +3516,14 @@ debug: bool) -> void {
 }
 
 fn main() {
-    // An inherited sandbox marker never sandboxes the
-    // compiler itself; --allow sets it again, only around
-    // the program being run (see gwc_run_code).
+    // Inherited sandbox markers never sandbox the
+    // compiler itself; the --allow flags set them again,
+    // only around the program being run (see
+    // gwc_run_code).
     unsetenv("GW_SANDBOX_ALLOW")
+    unsetenv("GW_SANDBOX_FS")
+    unsetenv("GW_SANDBOX_NET")
+    unsetenv("GW_SANDBOX_OS")
     let argv = args()
     if len(argv) == 0 {
         write_str(gwc_usage())
@@ -3408,6 +3643,10 @@ fn main() {
         let prog_args: [str] = []
         let granted: [str] = []
         let have_allow = false
+        let allow_none = false
+        let allow_fs_roots: [str] = []
+        let allow_net_entries: [str] = []
+        let sandbox_os = false
         let i = 1
         while i < len(argv) {
             let arg = argv[i]
@@ -3419,16 +3658,101 @@ fn main() {
                 }
                 break
             } else if !is_build
+                && starts_with(arg, "--allow-fs=") {
+                allow_fs_roots = gwc_allow_fs_add(granted,
+                    allow_none, allow_fs_roots,
+                    substr(arg, 11, len(arg)))
+                if !("fs" in granted) {
+                    granted = append(granted, "fs")
+                }
+                have_allow = true
+            } else if !is_build && arg == "--allow-fs" {
+                if i + 1 >= len(argv) {
+                    gwc_cli_error("--allow-fs needs a "
+                        + "path value (for example "
+                        + "--allow-fs=.)")
+                }
+                allow_fs_roots = gwc_allow_fs_add(granted,
+                    allow_none, allow_fs_roots, argv[i + 1])
+                if !("fs" in granted) {
+                    granted = append(granted, "fs")
+                }
+                have_allow = true
+                i += 1
+            } else if !is_build
+                && starts_with(arg, "--allow-net=") {
+                allow_net_entries = gwc_allow_net_add(
+                    granted, allow_none, allow_net_entries,
+                    substr(arg, 12, len(arg)))
+                if !("net" in granted) {
+                    granted = append(granted, "net")
+                }
+                have_allow = true
+            } else if !is_build && arg == "--allow-net" {
+                if i + 1 >= len(argv) {
+                    gwc_cli_error("--allow-net needs "
+                        + "HOST:PORT (for example "
+                        + "--allow-net=example.com:443 or "
+                        + "--allow-net=localhost:*)")
+                }
+                allow_net_entries = gwc_allow_net_add(
+                    granted, allow_none, allow_net_entries,
+                    argv[i + 1])
+                if !("net" in granted) {
+                    granted = append(granted, "net")
+                }
+                have_allow = true
+                i += 1
+            } else if !is_build && arg == "--sandbox-os"
+                && !sandbox_os {
+                sandbox_os = true
+                have_allow = true
+            } else if !is_build
                 && starts_with(arg, "--allow=") {
-                granted = gwc_allow_add(granted,
-                    substr(arg, 8, len(arg)))
+                let spec = substr(arg, 8, len(arg))
+                if allow_none && spec != "none" {
+                    gwc_cli_error("--allow=none cannot be "
+                        + "combined with granted "
+                        + "capabilities")
+                }
+                if spec == "none"
+                    && (len(allow_fs_roots) > 0
+                        || len(allow_net_entries) > 0) {
+                    gwc_cli_error("--allow=none cannot be "
+                        + "combined with granted "
+                        + "capabilities")
+                }
+                granted = gwc_allow_add(granted, spec,
+                    len(allow_fs_roots) > 0,
+                    len(allow_net_entries) > 0)
+                if spec == "none" {
+                    allow_none = true
+                }
                 have_allow = true
             } else if !is_build && arg == "--allow" {
                 if i + 1 >= len(argv) {
                     gwc_cli_error("--allow needs a value "
                         + "(fs,net,env,process or none)")
                 }
-                granted = gwc_allow_add(granted, argv[i + 1])
+                let spec = argv[i + 1]
+                if allow_none && spec != "none" {
+                    gwc_cli_error("--allow=none cannot be "
+                        + "combined with granted "
+                        + "capabilities")
+                }
+                if spec == "none"
+                    && (len(allow_fs_roots) > 0
+                        || len(allow_net_entries) > 0) {
+                    gwc_cli_error("--allow=none cannot be "
+                        + "combined with granted "
+                        + "capabilities")
+                }
+                granted = gwc_allow_add(granted, spec,
+                    len(allow_fs_roots) > 0,
+                    len(allow_net_entries) > 0)
+                if spec == "none" {
+                    allow_none = true
+                }
                 have_allow = true
                 i += 1
             } else if arg == "--no-check" && !have_no_check {
@@ -3483,6 +3807,16 @@ fn main() {
         if !have_input {
             gwc_cli_error("missing input; see gw --help")
         }
+        if sandbox_os
+            && (("fs" in granted
+                    && len(allow_fs_roots) == 0)
+                || ("net" in granted
+                    && len(allow_net_entries) == 0)) {
+            gwc_cli_error("--sandbox-os cannot be "
+                + "combined with unrestricted "
+                + "--allow=fs/--allow=net; use "
+                + "--allow-fs=DIR/--allow-net=HOST:PORT")
+        }
         if debug && release {
             gwc_cli_error("-g/--debug and --release "
                 + "cannot be combined; -g is an "
@@ -3506,11 +3840,17 @@ fn main() {
         } else if input == "-" {
             gwc_run_stdin(prog_args, do_check, static_link,
                 strict, gwc_allow_canonical(granted),
-                have_allow)
+                have_allow,
+                join(allow_fs_roots, chr(31)),
+                join(allow_net_entries, chr(31)),
+                sandbox_os)
         } else {
             gwc_run(input, prog_args, do_check,
                 static_link, strict,
-                gwc_allow_canonical(granted), have_allow)
+                gwc_allow_canonical(granted), have_allow,
+                join(allow_fs_roots, chr(31)),
+                join(allow_net_entries, chr(31)),
+                sandbox_os)
         }
         return
     }

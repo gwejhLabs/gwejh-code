@@ -52,14 +52,29 @@ fn c_header_https() -> str {
         "    rest += 8;\n" +
         "    const char *slash = strchr(rest, '/');\n" +
         "    const char *host_end = slash ? slash : rest + strlen(rest);\n" +
-        "    const char *colon = memchr(rest, ':', (size_t)(host_end - rest));\n" +
-        "    size_t host_len = colon ? (size_t)(colon - rest)\n" +
-        "                            : (size_t)(host_end - rest);\n" +
+        "    const char *colon = NULL;\n" +
+        "    const char *host_at = rest;\n" +
+        "    size_t host_len;\n" +
+        "    if (rest[0] == '[') {\n" +
+        "        const char *close = memchr(rest, ']', (size_t)(host_end - rest));\n" +
+        "        if (!close || (close + 1 < host_end && close[1] != ':'))\n" +
+        "            return gw_https_err(\"bad host in url\");\n" +
+        "        host_at = rest + 1;\n" +
+        "        host_len = (size_t)(close - host_at);\n" +
+        "        if (close + 1 < host_end) colon = close + 1;\n" +
+        "    } else {\n" +
+        "        colon = memchr(rest, ':', (size_t)(host_end - rest));\n" +
+        "        host_len = colon ? (size_t)(colon - rest)\n" +
+        "                         : (size_t)(host_end - rest);\n" +
+        "    }\n" +
         "    if (host_len == 0 || host_len >= sizeof(host))\n" +
         "        return gw_https_err(\"bad host in url\");\n" +
-        "    memcpy(host, rest, host_len);\n" +
+        "    memcpy(host, host_at, host_len);\n" +
         "    host[host_len] = 0;\n" +
         "    if (colon) port = atoi(colon + 1);\n" +
+        "    if (port < 1 || port > 65535)\n" +
+        "        return gw_https_err(\"bad port in url\");\n" +
+        "    gw_sandbox_require_net_endpoint(host, port);\n" +
         "    snprintf(path, sizeof(path), \"%s\", slash ? slash : \"/\");\n" +
         "    static void *lib = NULL;\n" +
         "    static const GwSslMethod *(*p_method)(void) = NULL;\n" +
@@ -78,7 +93,8 @@ fn c_header_https() -> str {
         "    static int (*p_write)(GwSsl *, const void *, int) = NULL;\n" +
         "    static int (*p_shutdown)(GwSsl *) = NULL;\n" +
         "    if (!lib) {\n" +
-        "        const char *env = getenv(\"GW_LIBSSL\");\n" +
+        "        gw_sandbox_https_env_scrub();\n" +
+        "        const char *env = gw_sandbox_lib_env(\"GW_LIBSSL\");\n" +
         "        if (env && *env) {\n" +
         "            lib = dlopen(env, RTLD_NOW | RTLD_GLOBAL);\n" +
         "        } else {\n" +

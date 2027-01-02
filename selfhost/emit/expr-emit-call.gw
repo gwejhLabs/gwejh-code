@@ -1279,7 +1279,8 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         let arg = emit_expr(node.kids[0], ctx)
         if name == "ptr_free" { return "gw_ptr_free(" + arg + ")" }
         if name == "ptr_to_int" {
-            return "((long long)(" + arg + "))"
+            return "({ gw_sandbox_require_process(); " +
+                "((long long)(" + arg + ")); })"
         }
         if name == "ptr_is_null" { return "(" + arg + " == 0)" }
         return "({ gw_sandbox_require_process(); " +
@@ -1291,8 +1292,9 @@ fn emit_call(node: Node, ctx: EmitCtx, want: str) -> str {
         if node_type(node.kids[0], ctx) != "str" {
             return emit_fail("str_ptr needs str")
         }
-        return "((void *)gw_concat(" +
-            emit_expr(node.kids[0], ctx) + ", \"\"))"
+        return "({ gw_sandbox_require_process(); " +
+            "((void *)gw_concat(" +
+            emit_expr(node.kids[0], ctx) + ", \"\")); })"
     }
     if name == "ptr_read_int" || name == "ptr_read_byte" ||
         name == "ptr_read_ptr" || name == "ptr_read_float" {

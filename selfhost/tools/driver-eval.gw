@@ -211,7 +211,7 @@ fn gwc_cmd_test(argv: [str]) -> void {
         code = result[0] < 0 ? 1 : result[0]
     } else {
         code = gwc_run_code(path, prog_args, true, false,
-            strict, "", false)
+            strict, "", false, "", "", false)
     }
     if code == 0 {
         write_str("ok " + label + "\n")

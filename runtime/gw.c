@@ -16,6 +16,9 @@
 #include <string.h>
 #include <time.h>
 #include <errno.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
 #include <math.h>
 #include <ctype.h>
 #if !defined(_WIN32)
@@ -58,51 +61,1034 @@ static void fail(gc_int loc, const char *error) {
     exit(1);
 }
 
-/* Capability sandbox: see gw.h. The mask is -1 while
- * unrestricted; a set GW_SANDBOX_ALLOW (even empty) turns it
- * into the granted bit set, parsed once so nothing the
- * program does later can widen it. An invalid marker --
- * unknown, empty, or duplicated names -- refuses to run at
- * all (R012) rather than guessing a wider grant. */
+/* Capability sandbox, stage 2: see the header comment at
+ * the declarations. The mask is -1 while unrestricted; a
+ * set GW_SANDBOX_ALLOW (even empty) turns it into the
+ * granted bit set, parsed once so nothing the program does
+ * later can widen it. GW_SANDBOX_FS / GW_SANDBOX_NET hold
+ * the optional allowlists (unit-separator joined, set by
+ * --allow-fs=DIR / --allow-net=HOST:PORT) and
+ * GW_SANDBOX_OS=1 asks for the Landlock layer. An invalid
+ * marker -- unknown, empty, or duplicated names, a list
+ * without its capability, a list with no grant at all --
+ * refuses to run at all (R012) rather than guessing a
+ * wider grant. */
 static int gc_sandbox_mask = -1;
 static int gc_sandbox_ready = 0;
+static char **gc_sandbox_fs_roots = NULL;
+static int gc_sandbox_fs_count = 0;
+static char **gc_sandbox_net_hosts = NULL;
+static long long *gc_sandbox_net_ports = NULL;
+static int gc_sandbox_net_count = 0;
+static int gc_sandbox_os = 0;
+static int *gc_sandbox_fds = NULL;
+static int gc_sandbox_fd_count = 0;
+static int gc_sandbox_fd_cap = 0;
+static gw_plat_mutex gc_sandbox_fd_mutex =
+    GW_PLAT_MUTEX_INIT;
+
+static void gc_sandbox_die(const char *message) {
+    fprintf(stderr, "%s\n", message);
+    fflush(stderr);
+    exit(1);
+}
+
+static char *gc_sandbox_dup_range(const char *at,
+                                          size_t len) {
+    char *out = (char *)malloc(len + 1);
+    if (!out) gc_sandbox_die("R004 out of memory");
+    memcpy(out, at, len);
+    out[len] = 0;
+    return out;
+}
+
+static char *gc_sandbox_join2(const char *a,
+                                      const char *b) {
+    size_t la = strlen(a), lb = strlen(b);
+    char *out = (char *)malloc(la + lb + 1);
+    if (!out) gc_sandbox_die("R004 out of memory");
+    memcpy(out, a, la);
+    memcpy(out + la, b, lb + 1);
+    return out;
+}
+
+/* Lexically normalize an absolute path: collapse repeated
+ * separators and "." and resolve ".." without touching the
+ * filesystem. Returns a fresh string, "/" at the least. */
+static char *gc_sandbox_normalize(const char *path) {
+    char *copy = gc_sandbox_dup_range(path, strlen(path));
+    char **parts = NULL;
+    int count = 0, cap = 0;
+    char *at = copy;
+    while (*at) {
+        while (*at == '/') at++;
+        if (!*at) break;
+        char *start = at;
+        while (*at && *at != '/') at++;
+        size_t len = (size_t)(at - start);
+        if (len == 1 && start[0] == '.') continue;
+        if (len == 2 && start[0] == '.' && start[1] == '.') {
+            if (count > 0) count--;
+            continue;
+        }
+        if (count == cap) {
+            cap = cap ? cap * 2 : 16;
+            parts = (char **)realloc(parts,
+                                     sizeof(char *) * (size_t)cap);
+            if (!parts) gc_sandbox_die("R004 out of memory");
+        }
+        parts[count++] = gc_sandbox_dup_range(start, len);
+    }
+    free(copy);
+    size_t total = 1;
+    for (int i = 0; i < count; i++) total += strlen(parts[i]) + 1;
+    char *out = (char *)malloc(total + 1);
+    if (!out) gc_sandbox_die("R004 out of memory");
+    char *w = out;
+    if (count == 0) *w++ = '/';
+    for (int i = 0; i < count; i++) {
+        *w++ = '/';
+        size_t len = strlen(parts[i]);
+        memcpy(w, parts[i], len);
+        w += len;
+        free(parts[i]);
+    }
+    *w = 0;
+    free(parts);
+    return out;
+}
+
+/* Canonical form of a path for the allowlist check:
+ * absolute (relative to the current directory), lexically
+ * normalized, with every existing symlink component
+ * resolved, including a dangling final symlink (whose
+ * target a write would follow out of the root). A suffix
+ * that does not exist yet is appended to the resolved
+ * existing ancestor, so creating a file or directory
+ * under a granted root works while ".." and symlink
+ * escapes do not. NULL when resolution is impossible
+ * (permission, symlink loop): the caller refuses, fail
+ * closed. The check and the later open are not atomic, so
+ * a symlink swapped in between by another process is a
+ * residual race only the Landlock layer closes. */
+static char *gc_sandbox_canonical(const char *path) {
+    if (!path || !*path) return NULL;
+    char *current = gc_sandbox_dup_range(path, strlen(path));
+    for (int iter = 0; iter < 40; iter++) {
+        char *absolute;
+        if (current[0] == '/') {
+            absolute = current;
+        } else {
+            size_t cap = 256;
+            char *cwd = NULL;
+            for (;;) {
+                cwd = (char *)realloc(cwd, cap);
+                if (!cwd) gc_sandbox_die("R004 out of memory");
+                if (getcwd(cwd, cap)) break;
+                if (errno != ERANGE) {
+                    free(cwd);
+                    free(current);
+                    return NULL;
+                }
+                cap *= 2;
+            }
+            char *joined = gc_sandbox_join2(cwd, "/");
+            free(cwd);
+            absolute = gc_sandbox_join2(joined, current);
+            free(joined);
+            free(current);
+        }
+        char *norm = gc_sandbox_normalize(absolute);
+        free(absolute);
+#if defined(_WIN32)
+        /* No realpath symlink resolution on the Windows
+         * runtime yet: the lexical form is the check, and
+         * junctions/symlinks are a documented residual. */
+        return norm;
+#else
+        char resolved[4096];
+        if (realpath(norm, resolved)) {
+            free(norm);
+            return gc_sandbox_dup_range(resolved,
+                                         strlen(resolved));
+        }
+        /* Longest prefix that exists (lstat, so a dangling
+         * symlink counts as existing and is resolved by
+         * hand below). */
+        char *prefix = gc_sandbox_dup_range(norm, strlen(norm));
+        char *suffix = NULL;
+        int restart = 0;
+        for (;;) {
+            struct stat st;
+            if (lstat(prefix, &st) == 0) {
+                if (S_ISLNK(st.st_mode)) {
+                    char target[4096];
+                    ssize_t n = readlink(prefix, target,
+                                         sizeof(target) - 1);
+                    if (n < 0) {
+                        free(prefix);
+                        free(suffix);
+                        free(norm);
+                        return NULL;
+                    }
+                    target[n] = 0;
+                    char *base;
+                    if (target[0] == '/') {
+                        base = gc_sandbox_dup_range(
+                            target, strlen(target));
+                    } else {
+                        char *slash = strrchr(prefix, '/');
+                        char *dir = slash == prefix
+                            ? gc_sandbox_dup_range("/", 1)
+                            : gc_sandbox_dup_range(
+                                  prefix,
+                                  (size_t)(slash - prefix));
+                        char *joined =
+                            gc_sandbox_join2(dir, "/");
+                        free(dir);
+                        base = gc_sandbox_join2(joined, target);
+                        free(joined);
+                    }
+                    if (suffix) {
+                        char *joined =
+                            gc_sandbox_join2(base, suffix);
+                        free(base);
+                        base = joined;
+                    }
+                    free(prefix);
+                    free(suffix);
+                    free(norm);
+                    current = base;
+                    restart = 1;
+                    break;
+                }
+                if (!realpath(prefix, resolved)) {
+                    free(prefix);
+                    free(suffix);
+                    free(norm);
+                    return NULL;
+                }
+                char *out = suffix
+                    ? gc_sandbox_join2(resolved, suffix)
+                    : gc_sandbox_dup_range(resolved,
+                                           strlen(resolved));
+                free(prefix);
+                free(suffix);
+                free(norm);
+                /* The resolved ancestor plus a normalized
+                 * suffix is already canonical; normalize
+                 * once more for the "/" ancestor case. */
+                char *done = gc_sandbox_normalize(out);
+                free(out);
+                return done;
+            }
+            if (errno != ENOENT && errno != ENOTDIR) {
+                free(prefix);
+                free(suffix);
+                free(norm);
+                return NULL;
+            }
+            char *slash = strrchr(prefix, '/');
+            if (!slash || slash == prefix) {
+                /* Only "/" is left and even it did not
+                 * lstat: give up, fail closed. */
+                if (strcmp(prefix, "/") == 0) {
+                    free(prefix);
+                    free(suffix);
+                    free(norm);
+                    return NULL;
+                }
+                char *grown = gc_sandbox_join2(prefix, suffix
+                                                    ? suffix
+                                                    : "");
+                free(prefix);
+                free(suffix);
+                suffix = grown;
+                prefix = gc_sandbox_dup_range("/", 1);
+                continue;
+            }
+            char *grown = gc_sandbox_join2(slash,
+                                            suffix ? suffix : "");
+            free(suffix);
+            suffix = grown;
+            *slash = 0;
+        }
+        if (!restart) return NULL;
+#endif
+    }
+    free(current);
+    return NULL;
+}
+
+static int gc_sandbox_within(const char *root,
+                                      const char *path) {
+    size_t len = strlen(root);
+    if (len == 1 && root[0] == '/') return path[0] == '/';
+    if (strncmp(root, path, len) != 0) return 0;
+    return path[len] == 0 || path[len] == '/';
+}
+
+static void gc_sandbox_invalid_list(
+    const char *name, const char *spec, const char *hint) {
+    fprintf(stderr, "R012 sandbox: invalid %s '%s'; %s\n",
+            name, spec, hint);
+    fflush(stderr);
+    exit(1);
+}
+
+/* Split a unit-separator list marker into fresh strings.
+ * Empty entries and control characters are invalid: the
+ * drivers reject them at the CLI, so one here means a
+ * hand-set marker guessing at a grant. */
+static char **gc_sandbox_split_list(
+    const char *name, const char *spec, const char *hint,
+    int *count_out) {
+    char **items = NULL;
+    int count = 0, cap = 0;
+    const char *at = spec;
+    for (;;) {
+        const char *sep = strchr(at, '\x1f');
+        size_t len = sep ? (size_t)(sep - at) : strlen(at);
+        if (len == 0)
+            gc_sandbox_invalid_list(name, spec, hint);
+        for (size_t i = 0; i < len; i++) {
+            unsigned char c = (unsigned char)at[i];
+            if (c < 0x20 || c == 0x7f)
+                gc_sandbox_invalid_list(name, spec, hint);
+        }
+        char *item = gc_sandbox_dup_range(at, len);
+        for (int i = 0; i < count; i++) {
+            if (strcmp(items[i], item) == 0)
+                gc_sandbox_invalid_list(name, spec, hint);
+        }
+        if (count == cap) {
+            cap = cap ? cap * 2 : 8;
+            items = (char **)realloc(items,
+                                     sizeof(char *) * (size_t)cap);
+            if (!items) gc_sandbox_die("R004 out of memory");
+        }
+        items[count++] = item;
+        if (!sep) break;
+        at = sep + 1;
+    }
+    *count_out = count;
+    return items;
+}
+
+static void gc_sandbox_parse_net_entry(
+    const char *entry, const char *spec) {
+    const char *hint =
+        "use --allow-net=HOST:PORT (repeatable)";
+    const char *colon = NULL;
+    const char *host_at = entry;
+    size_t host_len = 0;
+    if (entry[0] == '[') {
+        const char *close = strchr(entry, ']');
+        if (!close || close[1] != ':')
+            gc_sandbox_invalid_list("GW_SANDBOX_NET", spec,
+                                     hint);
+        host_at = entry + 1;
+        host_len = (size_t)(close - host_at);
+        colon = close + 1;
+    } else {
+        colon = strrchr(entry, ':');
+        if (!colon)
+            gc_sandbox_invalid_list("GW_SANDBOX_NET", spec,
+                                     hint);
+        host_len = (size_t)(colon - entry);
+    }
+    if (host_len == 0 || host_len > 253)
+        gc_sandbox_invalid_list("GW_SANDBOX_NET", spec, hint);
+    char *host = gc_sandbox_dup_range(host_at, host_len);
+    for (size_t i = 0; host[i]; i++) {
+        unsigned char c = (unsigned char)host[i];
+        if (c >= 'A' && c <= 'Z') host[i] = (char)(c - 'A' + 'a');
+        else if (!((c >= 'a' && c <= 'z') ||
+                   (c >= '0' && c <= '9') || c == '.' ||
+                   c == '-' || c == '*' || c == ':'))
+            gc_sandbox_invalid_list("GW_SANDBOX_NET", spec,
+                                     hint);
+    }
+    if (host[host_len - 1] == '.') host[host_len - 1] = 0;
+    const char *star = strchr(host, '*');
+    if (star && strcmp(host, "*") != 0 &&
+        !(strncmp(host, "*.", 2) == 0 && !strchr(host + 2, '*') &&
+          host[2] != 0))
+        gc_sandbox_invalid_list("GW_SANDBOX_NET", spec, hint);
+    const char *port_at = colon + 1;
+    long long port = -1;
+    if (strcmp(port_at, "*") != 0) {
+        if (!*port_at)
+            gc_sandbox_invalid_list("GW_SANDBOX_NET", spec,
+                                     hint);
+        port = 0;
+        for (const char *p = port_at; *p; p++) {
+            if (*p < '0' || *p > '9')
+                gc_sandbox_invalid_list("GW_SANDBOX_NET", spec,
+                                         hint);
+            port = port * 10 + (*p - '0');
+            if (port > 65535)
+                gc_sandbox_invalid_list("GW_SANDBOX_NET", spec,
+                                         hint);
+        }
+        if (port < 1)
+            gc_sandbox_invalid_list("GW_SANDBOX_NET", spec,
+                                     hint);
+    }
+    for (int i = 0; i < gc_sandbox_net_count; i++) {
+        if (strcmp(gc_sandbox_net_hosts[i], host) == 0 &&
+            gc_sandbox_net_ports[i] == port)
+            gc_sandbox_invalid_list("GW_SANDBOX_NET", spec,
+                                     hint);
+    }
+    int at = gc_sandbox_net_count++;
+    gc_sandbox_net_hosts = (char **)realloc(
+        gc_sandbox_net_hosts,
+        sizeof(char *) * (size_t)gc_sandbox_net_count);
+    gc_sandbox_net_ports = (long long *)realloc(
+        gc_sandbox_net_ports,
+        sizeof(long long) * (size_t)gc_sandbox_net_count);
+    if (!gc_sandbox_net_hosts || !gc_sandbox_net_ports)
+        gc_sandbox_die("R004 out of memory");
+    gc_sandbox_net_hosts[at] = host;
+    gc_sandbox_net_ports[at] = port;
+}
+
+#if defined(__linux__)
+/* Landlock layer (--sandbox-os): kernel-enforced fs roots
+ * and TCP ports on top of the builtin gate, applied once
+ * in init before user code (and inherited by threads and
+ * subprocesses). This is the only part that is OS
+ * isolation, and only for what Landlock governs: file
+ * access under the granted roots (plus the read-only
+ * system exceptions below) and TCP bind/connect ports.
+ * UDP, DNS resolution itself, signals, and resource use
+ * are not governed. Seccomp was evaluated and not used:
+ * a syscall filter cannot express "open only under this
+ * root" or "connect only to this host", and an arch
+ * specific BPF program that still lets glibc/musl DNS,
+ * threads, and the granted operations run is a
+ * portability liability next to Landlock's path rules. */
+#ifndef __NR_landlock_create_ruleset
+#define __NR_landlock_create_ruleset 444
+#define __NR_landlock_add_rule 445
+#define __NR_landlock_restrict_self 446
+#endif
+struct gc_ll_ruleset {
+    unsigned long long handled_access_fs;
+    unsigned long long handled_access_net;
+};
+struct gc_ll_path {
+    unsigned long long allowed_access;
+    int parent_fd;
+} __attribute__((packed));
+struct gc_ll_net {
+    unsigned long long allowed_access;
+    unsigned long long port;
+};
+/* FS rights by ABI: 1 execute, 2 write-file, 3 read-file,
+ * 4 read-dir, 5 remove-dir, 6 remove-file, 7 make-char,
+ * 8 make-dir, 9 make-reg, 10 make-sock, 11 make-fifo,
+ * 12 make-block, 13 make-sym (ABI 1), 14 refer (ABI 2),
+ * 15 truncate (ABI 3). Net rights (ABI 4): bind, connect. */
+#define gc_LL_FS_ALL ((1ULL << 13) - 1)
+#define gc_LL_FS_READ \
+    ((1ULL << 0) | (1ULL << 2) | (1ULL << 3))
+static int gc_sandbox_ll_add_path(
+    int ruleset, const char *path,
+    unsigned long long access) {
+    int fd = open(path, O_PATH | O_CLOEXEC);
+    if (fd < 0) return 0;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && !S_ISDIR(st.st_mode)) {
+        /* Directory-only rights on a file rule are
+         * EINVAL; keep the file rights (execute, write,
+         * read, truncate). */
+        access &= (1ULL << 0) | (1ULL << 1) | (1ULL << 2) |
+                  (1ULL << 14);
+    }
+    struct gc_ll_path rule;
+    rule.allowed_access = access;
+    rule.parent_fd = fd;
+    long rc = syscall(__NR_landlock_add_rule, ruleset, 1,
+                      &rule, 0);
+    close(fd);
+    return rc == 0;
+}
+static void gc_sandbox_apply_os(void) {
+    long abi = syscall(__NR_landlock_create_ruleset, NULL,
+                       0, 1 /* LANDLOCK_CREATE_RULESET_VERSION */);
+    int net_governed = (gc_sandbox_mask & 2) != 0;
+    if (abi < 1 || (net_governed && abi < 4)) {
+        fprintf(stderr,
+                "R012 sandbox: --sandbox-os needs Linux "
+                "Landlock (kernel 5.13+ for fs, 6.7+ for "
+                "net ports); refusing to run without OS "
+                "confinement\n");
+        fflush(stderr);
+        exit(1);
+    }
+    unsigned long long fs_all = gc_LL_FS_ALL;
+    if (abi >= 2) fs_all |= 1ULL << 13;
+    if (abi >= 3) fs_all |= 1ULL << 14;
+    struct gc_ll_ruleset attr;
+    attr.handled_access_fs = fs_all;
+    attr.handled_access_net = abi >= 4 ? 3ULL : 0;
+    int ruleset = (int)syscall(
+        __NR_landlock_create_ruleset, &attr,
+        abi >= 4 ? sizeof(attr) : sizeof(attr.handled_access_fs),
+        0);
+    if (ruleset < 0)
+        gc_sandbox_die("R012 sandbox: --sandbox-os "
+                        "Landlock ruleset failed; refusing "
+                        "to run without OS confinement");
+    for (int i = 0; i < gc_sandbox_fs_count; i++) {
+        if (!gc_sandbox_ll_add_path(ruleset,
+                                     gc_sandbox_fs_roots[i],
+                                     fs_all)) {
+            fprintf(stderr,
+                    "R012 sandbox: --sandbox-os fs root "
+                    "'%s' does not exist or cannot be "
+                    "opened; create it first or grant an "
+                    "existing parent with --allow-fs=DIR\n",
+                    gc_sandbox_fs_roots[i]);
+            fflush(stderr);
+            exit(1);
+        }
+    }
+    /* Read-only system exceptions the runtime itself needs:
+     * randomness, resolver and timezone data, and (only
+     * when net is granted) the CA store and system library
+     * directories the dlopened libssl and NSS modules load
+     * from. Read+execute only, never write. */
+    static const char *const base_read[] = {
+        "/dev/null", "/dev/zero", "/dev/urandom",
+        "/dev/random", "/etc/localtime", NULL
+    };
+    static const char *const net_read[] = {
+        "/etc/resolv.conf", "/etc/hosts",
+        "/etc/nsswitch.conf", "/etc/ssl/certs",
+        "/etc/ca-certificates", "/usr/share/ca-certificates",
+        "/usr/lib", "/usr/lib64", "/lib", "/lib64",
+        "/etc/ld.so.cache", NULL
+    };
+    unsigned long long read_access = gc_LL_FS_READ;
+    if (abi >= 3) read_access |= 1ULL << 14;
+    for (int i = 0; base_read[i]; i++) {
+        unsigned long long access = read_access;
+        if (strcmp(base_read[i], "/dev/null") == 0 ||
+            strcmp(base_read[i], "/dev/zero") == 0)
+            access |= 1ULL << 1; /* write-file */
+        (void)gc_sandbox_ll_add_path(ruleset, base_read[i],
+                                      access);
+    }
+    if (net_governed) {
+        for (int i = 0; net_read[i]; i++)
+            (void)gc_sandbox_ll_add_path(ruleset, net_read[i],
+                                          read_access);
+    }
+    if (gc_sandbox_mask & 8) {
+        /* A granted subprocess must still exec: system
+         * binary/library directories are read+execute
+         * only, so the child stays confined to the
+         * granted roots for everything it writes and to
+         * the granted ports for TCP. */
+        static const char *const process_read[] = {
+            "/bin", "/usr/bin", "/sbin", "/usr/sbin",
+            "/lib", "/lib64", "/usr/lib", "/usr/lib64",
+            "/etc/ld.so.cache", "/etc/passwd", "/etc/group",
+            NULL
+        };
+        for (int i = 0; process_read[i]; i++)
+            (void)gc_sandbox_ll_add_path(ruleset,
+                                          process_read[i],
+                                          read_access);
+    }
+    for (int i = 0; i < gc_sandbox_net_count; i++) {
+        long long port = gc_sandbox_net_ports[i];
+        if (port < 0) {
+            fprintf(stderr,
+                    "R012 sandbox: --sandbox-os cannot "
+                    "confine --allow-net=%s:* (Landlock "
+                    "has no wildcard port); grant "
+                    "specific ports\n",
+                    gc_sandbox_net_hosts[i]);
+            fflush(stderr);
+            exit(1);
+        }
+        const char *host = gc_sandbox_net_hosts[i];
+        unsigned long long access = 2ULL; /* connect */
+        if (strcmp(host, "*") == 0 ||
+            strcmp(host, "localhost") == 0 ||
+            strcmp(host, "127.0.0.1") == 0 ||
+            strcmp(host, "::1") == 0 ||
+            strcmp(host, "0.0.0.0") == 0 ||
+            strcmp(host, "::") == 0)
+            access |= 1ULL; /* bind */
+        struct gc_ll_net rule;
+        rule.allowed_access = access;
+        rule.port = (unsigned long long)port;
+        if (syscall(__NR_landlock_add_rule, ruleset, 2,
+                    &rule, 0) != 0)
+            gc_sandbox_die("R012 sandbox: --sandbox-os "
+                            "Landlock net rule failed; "
+                            "refusing to run without OS "
+                            "confinement");
+    }
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+        syscall(__NR_landlock_restrict_self, ruleset, 0) != 0)
+        gc_sandbox_die("R012 sandbox: --sandbox-os "
+                        "Landlock restrict failed; refusing "
+                        "to run without OS confinement");
+    close(ruleset);
+}
+#else
+static void gc_sandbox_apply_os(void) {
+    gc_sandbox_die("R012 sandbox: --sandbox-os needs "
+                    "Linux Landlock (kernel 5.13+ for fs, "
+                    "6.7+ for net ports); refusing to run "
+                    "without OS confinement");
+}
+#endif
+
 void gc_sandbox_init(void) {
     if (gc_sandbox_ready) return;
     gc_sandbox_ready = 1;
     const char *spec = getenv("GW_SANDBOX_ALLOW");
-    if (!spec) return;
+    const char *fs_spec = getenv("GW_SANDBOX_FS");
+    const char *net_spec = getenv("GW_SANDBOX_NET");
+    const char *os_spec = getenv("GW_SANDBOX_OS");
+    if (!spec) {
+        if (fs_spec || net_spec || os_spec)
+            gc_sandbox_die(
+                "R012 sandbox: GW_SANDBOX_FS/NET/OS set "
+                "without GW_SANDBOX_ALLOW; refusing to "
+                "guess a grant");
+        return;
+    }
     gc_sandbox_mask = 0;
-    if (!*spec) return;
-    const char *at = spec;
-    for (;;) {
-        const char *comma = strchr(at, ',');
-        size_t len = comma ? (size_t)(comma - at) : strlen(at);
-        int bit = 0;
-        if (len == 2 && strncmp(at, "fs", 2) == 0) bit = 1;
-        else if (len == 3 && strncmp(at, "net", 3) == 0) bit = 2;
-        else if (len == 3 && strncmp(at, "env", 3) == 0) bit = 4;
-        else if (len == 7 && strncmp(at, "process", 7) == 0) bit = 8;
-        if (!bit || (gc_sandbox_mask & bit)) {
-            fprintf(stderr, "R012 sandbox: invalid GW_SANDBOX_ALLOW '%s'; use a comma list of fs,net,env,process\n", spec);
-            exit(1);
+    if (*spec) {
+        const char *at = spec;
+        for (;;) {
+            const char *comma = strchr(at, ',');
+            size_t len = comma ? (size_t)(comma - at)
+                               : strlen(at);
+            int bit = 0;
+            if (len == 2 && strncmp(at, "fs", 2) == 0) bit = 1;
+            else if (len == 3 && strncmp(at, "net", 3) == 0)
+                bit = 2;
+            else if (len == 3 && strncmp(at, "env", 3) == 0)
+                bit = 4;
+            else if (len == 7 && strncmp(at, "process", 7) == 0)
+                bit = 8;
+            if (!bit || (gc_sandbox_mask & bit)) {
+                fprintf(stderr,
+                        "R012 sandbox: invalid "
+                        "GW_SANDBOX_ALLOW '%s'; use a comma "
+                        "list of fs,net,env,process\n",
+                        spec);
+                fflush(stderr);
+                exit(1);
+            }
+            gc_sandbox_mask |= bit;
+            if (!comma) break;
+            at = comma + 1;
         }
-        gc_sandbox_mask |= bit;
-        if (!comma) break;
-        at = comma + 1;
+    }
+    if (fs_spec) {
+        if (!(gc_sandbox_mask & 1))
+            gc_sandbox_die(
+                "R012 sandbox: GW_SANDBOX_FS set without "
+                "the fs capability; refusing to guess a "
+                "grant");
+        int count = 0;
+        char **roots = gc_sandbox_split_list(
+            "GW_SANDBOX_FS", fs_spec,
+            "use --allow-fs=DIR (repeatable)", &count);
+        gc_sandbox_fs_roots = (char **)malloc(
+            sizeof(char *) * (size_t)count);
+        if (!gc_sandbox_fs_roots)
+            gc_sandbox_die("R004 out of memory");
+        for (int i = 0; i < count; i++) {
+            char *canon = gc_sandbox_canonical(roots[i]);
+            if (!canon)
+                gc_sandbox_invalid_list(
+                    "GW_SANDBOX_FS", fs_spec,
+                    "use --allow-fs=DIR (repeatable)");
+            gc_sandbox_fs_roots[gc_sandbox_fs_count++] =
+                canon;
+            free(roots[i]);
+        }
+        free(roots);
+    }
+    if (net_spec) {
+        if (!(gc_sandbox_mask & 2))
+            gc_sandbox_die(
+                "R012 sandbox: GW_SANDBOX_NET set without "
+                "the net capability; refusing to guess a "
+                "grant");
+        int count = 0;
+        char **entries = gc_sandbox_split_list(
+            "GW_SANDBOX_NET", net_spec,
+            "use --allow-net=HOST:PORT (repeatable)", &count);
+        for (int i = 0; i < count; i++) {
+            gc_sandbox_parse_net_entry(entries[i], net_spec);
+            free(entries[i]);
+        }
+        free(entries);
+    }
+    if (os_spec) {
+        if (strcmp(os_spec, "1") != 0)
+            gc_sandbox_die(
+                "R012 sandbox: invalid GW_SANDBOX_OS; "
+                "use --sandbox-os");
+        if (((gc_sandbox_mask & 1) && !fs_spec) ||
+            ((gc_sandbox_mask & 2) && !net_spec))
+            gc_sandbox_die(
+                "R012 sandbox: --sandbox-os with "
+                "unrestricted fs/net; use "
+                "--allow-fs=DIR/--allow-net=HOST:PORT");
+        gc_sandbox_os = 1;
+        gc_sandbox_apply_os();
     }
 }
-static void gc_sandbox_require(int bit, const char *name) {
+
+static void gc_sandbox_require(int bit,
+                                       const char *name) {
     gc_sandbox_init();
-    if (gc_sandbox_mask >= 0 && !(gc_sandbox_mask & bit)) {
-        fprintf(stderr, "R012 sandbox: %s capability not allowed; grant it with gw run --allow=%s\n", name, name);
+    if (gc_sandbox_mask >= 0 &&
+        !(gc_sandbox_mask & bit)) {
+        fprintf(stderr,
+                "R012 sandbox: %s capability not allowed; "
+                "grant it with gw run --allow=%s\n",
+                name, name);
         fflush(stderr);
         exit(1);
     }
 }
-void gc_sandbox_require_fs(void) { gc_sandbox_require(1, "fs"); }
-void gc_sandbox_require_net(void) { gc_sandbox_require(2, "net"); }
-void gc_sandbox_require_env(void) { gc_sandbox_require(4, "env"); }
-void gc_sandbox_require_process(void) { gc_sandbox_require(8, "process"); }
+void gc_sandbox_require_fs(void) {
+    gc_sandbox_require(1, "fs");
+}
+void gc_sandbox_require_net(void) {
+    gc_sandbox_require(2, "net");
+}
+void gc_sandbox_require_env(void) {
+    gc_sandbox_require(4, "env");
+}
+void gc_sandbox_require_process(void) {
+    gc_sandbox_require(8, "process");
+}
+
+/* fs with a path: the capability, then the allowlist when
+ * one was granted. A NULL path means the caller already
+ * knows the path is unusable (embedded NUL) and will fail
+ * the operation itself; only the capability is checked. */
+void gc_sandbox_require_fs_path(const char *path) {
+    gc_sandbox_require(1, "fs");
+    if (!path || !*path || gc_sandbox_fs_count == 0) return;
+    char *canon = gc_sandbox_canonical(path);
+    int ok = 0;
+    if (canon) {
+        for (int i = 0; i < gc_sandbox_fs_count; i++) {
+            if (gc_sandbox_within(gc_sandbox_fs_roots[i],
+                                   canon)) {
+                ok = 1;
+                break;
+            }
+        }
+    }
+    free(canon);
+    if (!ok) {
+        fprintf(stderr,
+                "R012 sandbox: fs path '%s' not allowed; "
+                "grant its directory with gw run "
+                "--allow-fs=DIR\n",
+                path);
+        fflush(stderr);
+        exit(1);
+    }
+}
+
+/* make_dir creates intermediate directories too, so every
+ * prefix it would create must itself be inside a root
+ * (creating the granted root itself is allowed; creating
+ * its parent is not). */
+void gc_sandbox_require_fs_mkdir(const char *path) {
+    gc_sandbox_require_fs_path(path);
+    if (!path || !*path || gc_sandbox_fs_count == 0) return;
+    char *canon = gc_sandbox_canonical(path);
+    if (!canon) return; /* require_fs_path already refused */
+    char *prefix = gc_sandbox_dup_range(canon, strlen(canon));
+    free(canon);
+    for (;;) {
+        struct stat st;
+        if (stat(prefix, &st) == 0) break;
+        int ok = 0;
+        for (int i = 0; i < gc_sandbox_fs_count; i++) {
+            if (gc_sandbox_within(gc_sandbox_fs_roots[i],
+                                   prefix)) {
+                ok = 1;
+                break;
+            }
+        }
+        if (!ok) {
+            fprintf(stderr,
+                    "R012 sandbox: fs path '%s' not "
+                    "allowed; grant its directory with "
+                    "gw run --allow-fs=DIR\n",
+                    path);
+            fflush(stderr);
+            exit(1);
+        }
+        char *slash = strrchr(prefix, '/');
+        if (!slash || slash == prefix) break;
+        *slash = 0;
+    }
+    free(prefix);
+}
+
+static int gc_sandbox_host_matches(
+    const char *pattern, const char *host) {
+    if (strcmp(pattern, "*") == 0) return 1;
+    if (strncmp(pattern, "*.", 2) == 0) {
+        size_t plen = strlen(pattern + 1); /* ".suffix" */
+        size_t hlen = strlen(host);
+        return hlen > plen &&
+               strcmp(host + hlen - plen, pattern + 1) == 0;
+    }
+    return strcmp(pattern, host) == 0;
+}
+
+static char *gc_sandbox_normalize_host(
+    const char *host) {
+    if (!host) return NULL;
+    size_t len = strlen(host);
+    if (len >= 2 && host[0] == '[' && host[len - 1] == ']') {
+        host++;
+        len -= 2;
+    }
+    if (len == 0 || len > 253) return NULL;
+    char *out = gc_sandbox_dup_range(host, len);
+    for (size_t i = 0; out[i]; i++) {
+        unsigned char c = (unsigned char)out[i];
+        if (c >= 'A' && c <= 'Z')
+            out[i] = (char)(c - 'A' + 'a');
+        else if (c < 0x21 || c == 0x7f || c == '@' ||
+                 c == '/' || c == '\\') {
+            free(out);
+            return NULL;
+        }
+    }
+    size_t olen = strlen(out);
+    if (olen > 1 && out[olen - 1] == '.') out[olen - 1] = 0;
+    return out;
+}
+
+/* net with an endpoint, checked before any DNS lookup or
+ * connect, so a denied host is never resolved. The match
+ * is on the name the program asked for: a granted name
+ * that resolves to an internal address (DNS rebinding)
+ * is a residual of name-based grants; grant IP literals
+ * where that matters, and --sandbox-os still confines
+ * the TCP port at kernel level. */
+void gc_sandbox_require_net_endpoint(
+    const char *host, long long port) {
+    gc_sandbox_require(2, "net");
+    if (!host || gc_sandbox_net_count == 0) return;
+    char *norm = gc_sandbox_normalize_host(host);
+    int ok = 0;
+    if (norm) {
+        for (int i = 0; i < gc_sandbox_net_count; i++) {
+            if ((gc_sandbox_net_ports[i] < 0 ||
+                 gc_sandbox_net_ports[i] == port) &&
+                gc_sandbox_host_matches(
+                    gc_sandbox_net_hosts[i], norm)) {
+                ok = 1;
+                break;
+            }
+        }
+    }
+    free(norm);
+    if (!ok) {
+        fprintf(stderr,
+                "R012 sandbox: net endpoint '%s:%lld' not "
+                "allowed; grant it with gw run "
+                "--allow-net=%s:%lld\n",
+                host, port, host, port);
+        fflush(stderr);
+        exit(1);
+    }
+}
+
+/* Listening binds every interface, so only entries that
+ * name a local/wildcard host count, and an ephemeral
+ * port (0) needs a wildcard-port entry because the OS
+ * picks the actual port. */
+void gc_sandbox_require_net_listen(long long port) {
+    gc_sandbox_require(2, "net");
+    if (gc_sandbox_net_count == 0) return;
+    int ok = 0;
+    for (int i = 0; i < gc_sandbox_net_count; i++) {
+        const char *host = gc_sandbox_net_hosts[i];
+        if (strcmp(host, "*") != 0 &&
+            strcmp(host, "localhost") != 0 &&
+            strcmp(host, "127.0.0.1") != 0 &&
+            strcmp(host, "::1") != 0 &&
+            strcmp(host, "0.0.0.0") != 0 &&
+            strcmp(host, "::") != 0)
+            continue;
+        if (port == 0
+                ? gc_sandbox_net_ports[i] < 0
+                : (gc_sandbox_net_ports[i] < 0 ||
+                   gc_sandbox_net_ports[i] == port)) {
+            ok = 1;
+            break;
+        }
+    }
+    if (!ok) {
+        if (port == 0)
+            fprintf(stderr,
+                    "R012 sandbox: net listen port 0 "
+                    "(ephemeral) not allowed; grant it "
+                    "with gw run --allow-net=localhost:*\n");
+        else
+            fprintf(stderr,
+                    "R012 sandbox: net listen port %lld "
+                    "not allowed; grant it with gw run "
+                    "--allow-net=localhost:%lld\n",
+                    port, port);
+        fflush(stderr);
+        exit(1);
+    }
+}
+
+/* Socket fds are plain integers in the language, so a
+ * sandboxed program could otherwise guess an inherited
+ * or neighbouring fd and send/recv/close on it. Every fd
+ * a tcp operation creates is registered; operations on
+ * an unregistered fd are refused while sandboxed.
+ * Closing an unregistered fd is a silent no-op instead
+ * (cleanup paths close -1 and stale handles), which is
+ * fail-closed without breaking those paths. */
+long long gc_sandbox_register_fd(long long fd) {
+    gc_sandbox_init();
+    if (gc_sandbox_mask < 0 || fd < 0) return fd;
+    gw_plat_mutex_lock(&gc_sandbox_fd_mutex);
+    int found = 0;
+    for (int i = 0; i < gc_sandbox_fd_count; i++)
+        if (gc_sandbox_fds[i] == (int)fd) found = 1;
+    if (!found) {
+        if (gc_sandbox_fd_count == gc_sandbox_fd_cap) {
+            gc_sandbox_fd_cap =
+                gc_sandbox_fd_cap ? gc_sandbox_fd_cap * 2
+                                   : 32;
+            gc_sandbox_fds = (int *)realloc(
+                gc_sandbox_fds,
+                sizeof(int) * (size_t)gc_sandbox_fd_cap);
+            if (!gc_sandbox_fds)
+                gc_sandbox_die("R004 out of memory");
+        }
+        gc_sandbox_fds[gc_sandbox_fd_count++] = (int)fd;
+    }
+    gw_plat_mutex_unlock(&gc_sandbox_fd_mutex);
+    return fd;
+}
+
+static int gc_sandbox_fd_registered(long long fd);
+int gc_sandbox_fd_is_registered(long long fd) {
+    gc_sandbox_init();
+    if (gc_sandbox_mask < 0) return 1;
+    return gc_sandbox_fd_registered(fd);
+}
+
+static int gc_sandbox_fd_registered(long long fd) {
+    int found = 0;
+    gw_plat_mutex_lock(&gc_sandbox_fd_mutex);
+    for (int i = 0; i < gc_sandbox_fd_count; i++)
+        if (gc_sandbox_fds[i] == (int)fd) found = 1;
+    gw_plat_mutex_unlock(&gc_sandbox_fd_mutex);
+    return found;
+}
+
+void gc_sandbox_require_net_fd(long long fd) {
+    gc_sandbox_require(2, "net");
+    if (gc_sandbox_mask < 0) return;
+    if (fd < 0 || fd > 2147483647LL ||
+        !gc_sandbox_fd_registered(fd)) {
+        fprintf(stderr,
+                "R012 sandbox: net fd %lld was not "
+                "created by an allowed tcp operation in "
+                "this program\n",
+                fd);
+        fflush(stderr);
+        exit(1);
+    }
+}
+
+int gc_sandbox_close_fd(long long fd) {
+    gc_sandbox_init();
+    if (fd < 0 || fd > 2147483647LL) return 0;
+    if (gc_sandbox_mask < 0) return 1;
+    gw_plat_mutex_lock(&gc_sandbox_fd_mutex);
+    int found = 0;
+    for (int i = 0; i < gc_sandbox_fd_count; i++) {
+        if (gc_sandbox_fds[i] == (int)fd) {
+            gc_sandbox_fds[i] =
+                gc_sandbox_fds[--gc_sandbox_fd_count];
+            found = 1;
+            break;
+        }
+    }
+    gw_plat_mutex_unlock(&gc_sandbox_fd_mutex);
+    return found;
+}
+
+/* env_set must not become a loader or grant escape: while
+ * sandboxed without process, the sandbox markers and the
+ * library-loader variables the runtime and libc honour
+ * cannot be set (env_set reports false). With process
+ * granted the program is fully trusted anyway. */
+int gc_sandbox_env_set_allowed(const char *name) {
+    gc_sandbox_init();
+    if (gc_sandbox_mask < 0 || (gc_sandbox_mask & 8))
+        return 1;
+    static const char *const blocked[] = {
+        "GW_SANDBOX_ALLOW", "GW_SANDBOX_FS",
+        "GW_SANDBOX_NET", "GW_SANDBOX_OS", "GW_LIBSSL",
+        "GW_LIBSQLITE3", "LD_PRELOAD", "LD_LIBRARY_PATH",
+        "LD_AUDIT", "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH", "OPENSSL_CONF",
+        "OPENSSL_MODULES", "OPENSSL_ENGINES",
+        "SSL_CERT_FILE", "SSL_CERT_DIR", NULL
+    };
+    for (int i = 0; blocked[i]; i++)
+        if (strcmp(name, blocked[i]) == 0) return 0;
+    return 1;
+}
+
+/* The https loader dlopens a library: an inherited
+ * GW_LIBSSL / OPENSSL_CONF / SSL_CERT_* must not turn a
+ * net-only grant into native code or a weakened trust
+ * store. Scrubbed before the first load while sandboxed
+ * without process; the system sonames and default verify
+ * paths still apply. */
+const char *gc_sandbox_lib_env(const char *name) {
+    gc_sandbox_init();
+    if (gc_sandbox_mask >= 0 && !(gc_sandbox_mask & 8))
+        return NULL;
+    return getenv(name);
+}
+void gc_sandbox_https_env_scrub(void) {
+    gc_sandbox_init();
+    if (gc_sandbox_mask < 0 || (gc_sandbox_mask & 8))
+        return;
+    unsetenv("GW_LIBSSL");
+    unsetenv("OPENSSL_CONF");
+    unsetenv("OPENSSL_MODULES");
+    unsetenv("OPENSSL_ENGINES");
+    unsetenv("SSL_CERT_FILE");
+    unsetenv("SSL_CERT_DIR");
+}
 
 /* Immutable values can outlive the function that created them, and the
  * language has no tracing GC (no root maps or write barriers), so values
@@ -1520,6 +2506,7 @@ __asm__(
 #endif /* GC_CORO */
 
 gc_str gc_from_ptr(void *ptr) {
+    gc_sandbox_require_process();
     char buf[32];
     int n = snprintf(buf, sizeof(buf), "ptr:%p", ptr);
     return arena_copy(buf, n);
@@ -1564,7 +2551,10 @@ void *gc_ptr_alloc(gc_int bytes) {
     if (!ptr) fail(0, "R004 out of memory");
     return ptr;
 }
-void gc_ptr_free(void *ptr) { free(ptr); }
+void gc_ptr_free(void *ptr) {
+    gc_sandbox_require_process();
+    free(ptr);
+}
 void *gc_ptr_from_int(gc_int value) {
     gc_sandbox_require_process();
     return (void *)(long long)value;
@@ -1607,7 +2597,10 @@ void gc_ptr_write_float(void *ptr, gc_int offset, double value) {
     gc_sandbox_require_process();
     memcpy((char *)ptr + offset, &value, sizeof(value));
 }
-void *gc_str_ptr(gc_str s) { return gc_cstr_alloc(s); }
+void *gc_str_ptr(gc_str s) {
+    gc_sandbox_require_process();
+    return gc_cstr_alloc(s);
+}
 gc_str gc_ptr_str(void *ptr) {
     gc_sandbox_require_process(); return gc_from_cstr(ptr); }
 /* ---- native HTTPS client ---- */
@@ -1653,7 +2646,8 @@ static int gw_https_load(void) {
     gw_plat_mutex_lock(&gw_https_mutex);
     if (!gw_https_loaded()) {
         void *lib = NULL;
-        const char *env = getenv("GW_LIBSSL");
+        gc_sandbox_https_env_scrub();
+        const char *env = gc_sandbox_lib_env("GW_LIBSSL");
         if (env && *env) {
             lib = gw_plat_dl_open(env);
         } else {
@@ -1720,8 +2714,6 @@ void *gc_dl_sym(void *lib, const char *name) {
 gc_arr gc_https_request(gc_str method, gc_str url, gc_str headers,
                         gc_str body, gc_int timeout_ms, gc_int max_bytes) {
     gc_sandbox_require_net();
-    if (!gw_https_load())
-        return https_err("https unavailable: libssl not found (install OpenSSL or set GW_LIBSSL to a bundled libssl)");
     char *url_c = gc_cstr_alloc(url);
     char *method_c = gc_cstr_alloc(method);
     char *headers_c = gc_cstr_alloc(headers);
@@ -1737,15 +2729,42 @@ gc_arr gc_https_request(gc_str method, gc_str url, gc_str headers,
     rest += 8;
     const char *slash = strchr(rest, '/');
     const char *host_end = slash ? slash : rest + strlen(rest);
-    const char *colon = memchr(rest, ':', (size_t)(host_end - rest));
-    size_t host_len = colon ? (size_t)(colon - rest) : (size_t)(host_end - rest);
+    const char *colon = NULL;
+    const char *host_at = rest;
+    size_t host_len;
+    if (rest[0] == '[') {
+        const char *close = memchr(rest, ']', (size_t)(host_end - rest));
+        if (!close || (close + 1 < host_end && close[1] != ':')) {
+            result = https_err("bad host in url");
+            goto done;
+        }
+        host_at = rest + 1;
+        host_len = (size_t)(close - host_at);
+        if (close + 1 < host_end) colon = close + 1;
+    } else {
+        colon = memchr(rest, ':', (size_t)(host_end - rest));
+        host_len = colon ? (size_t)(colon - rest)
+                         : (size_t)(host_end - rest);
+    }
     if (host_len == 0 || host_len >= sizeof(host)) {
         result = https_err("bad host in url");
         goto done;
     }
-    memcpy(host, rest, host_len);
+    memcpy(host, host_at, host_len);
     host[host_len] = 0;
     if (colon) port = atoi(colon + 1);
+    if (port < 1 || port > 65535) {
+        result = https_err("bad port in url");
+        goto done;
+    }
+    /* Endpoint gate before DNS and before dlopening
+     * libssl: a denied host is never resolved and a
+     * net-only grant never loads native code for it. */
+    gc_sandbox_require_net_endpoint(host, port);
+    if (!gw_https_load()) {
+        result = https_err("https unavailable: libssl not found (install OpenSSL or set GW_LIBSSL to a bundled libssl)");
+        goto done;
+    }
     snprintf(path, sizeof(path), "%s", slash ? slash : "/");
     {
         gw_plat_socket fd = gw_plat_tcp_connect(
@@ -3321,8 +4340,8 @@ GW_HOT gc_str gc_substr(gc_str s, gc_int start, gc_int end, gc_int loc) {
 }
 
 gc_str gc_read_file(gc_str path, gc_int loc) {
-    gc_sandbox_require_fs();
     char *name = path_of(path);
+    gc_sandbox_require_fs_path(name);
     FILE *f = name ? fopen(name, "rb") : NULL;
     free(name);
     if (!f) fail(loc, "R007 cannot read file");
@@ -3345,8 +4364,8 @@ gc_str gc_read_file(gc_str path, gc_int loc) {
 }
 
 gc_bool gc_write_file(gc_str path, gc_str data, gc_int append) {
-    gc_sandbox_require_fs();
     char *name = path_of(path);
+    gc_sandbox_require_fs_path(name);
     FILE *f = name ? fopen(name, append ? "ab" : "wb") : NULL;
     free(name);
     if (!f) return 0;
@@ -3355,8 +4374,8 @@ gc_bool gc_write_file(gc_str path, gc_str data, gc_int append) {
 }
 
 gc_bool gc_exists(gc_str path) {
-    gc_sandbox_require_fs();
     char *name = path_of(path);
+    gc_sandbox_require_fs_path(name);
     gc_bool ok = name && gw_plat_file_exists(name);
     free(name);
     return ok;
@@ -3378,15 +4397,17 @@ gc_int gc_tcp_connect(gc_str host, gc_int port) {
     gc_sandbox_require_net();
     if (!valid_port(port, 0)) return -1;
     char *name = path_of(host);
+    gc_sandbox_require_net_endpoint(name, port);
     if (!name) return -1;
     gw_plat_socket fd = gw_plat_tcp_connect(name, (int)port, -1, -1);
     free(name);
-    return (gc_int)fd;
+    return gc_sandbox_register_fd((gc_int)fd);
 }
 
 gc_int gc_tcp_listen(gc_int port) {
     gc_sandbox_require_net();
     if (!valid_port(port, 1)) return -1;
+    gc_sandbox_require_net_listen(port);
     gw_plat_socket fd =
         gw_plat_socket_create(AF_INET, SOCK_STREAM, 0);
     if (fd == GW_PLAT_INVALID_SOCKET) return -1;
@@ -3397,19 +4418,19 @@ gc_int gc_tcp_listen(gc_int port) {
         gw_plat_socket_close(fd);
         return -1;
     }
-    return (gc_int)fd;
+    return gc_sandbox_register_fd((gc_int)fd);
 }
 
 gc_int gc_tcp_accept(gc_int fd) {
-    gc_sandbox_require_net();
+    gc_sandbox_require_net_fd(fd);
     if (!valid_fd(fd)) return -1;
     gw_plat_socket client = gw_plat_socket_accept((gw_plat_socket)fd);
     if (client != GW_PLAT_INVALID_SOCKET)
         gw_plat_socket_no_sigpipe(client);
-    return (gc_int)client;
+    return gc_sandbox_register_fd((gc_int)client);
 }
 gc_int gc_tcp_send(gc_int fd, gc_str data) {
-    gc_sandbox_require_net();
+    gc_sandbox_require_net_fd(fd);
     if (!valid_fd(fd)) return -1;
     gc_int done = 0;
     while (done < data.len) {
@@ -3448,13 +4469,16 @@ static gc_str recv_exact(gc_int fd, gc_int max) {
 }
 
 gc_str gc_tcp_recv(gc_int fd, gc_int max) {
-    gc_sandbox_require_net();
+    gc_sandbox_require_net_fd(fd);
     if (max <= 0) return gc_string("", 0);
     return recv_exact(fd, max);
 }
 
 void gc_tcp_close(gc_int fd) {
-    if (valid_fd(fd)) gw_plat_socket_close((gw_plat_socket)fd);
+    /* Sandboxed: only a registered fd is closed; closing
+     * a forged or stale handle is a silent no-op. */
+    if (valid_fd(fd) && gc_sandbox_close_fd(fd))
+        gw_plat_socket_close((gw_plat_socket)fd);
 }
 
 /* ---- crypto primitives (SHA-2, HMAC, HKDF, AES-GCM/CBC, X25519) ---- */
@@ -4444,28 +5468,30 @@ gc_bool gc_chmod_file(gc_str path, gc_int mode) {
     gc_sandbox_require_fs();
     if (!valid_mode(mode)) return 0;
     char *name = path_of(path);
+    gc_sandbox_require_fs_path(name);
     gc_bool ok = name && gw_plat_chmod(name, (int)mode) == 0;
     free(name);
     return ok;
 }
 gc_bool gc_rename_file(gc_str from, gc_str to) {
-    gc_sandbox_require_fs();
     char *a = path_of(from), *b = path_of(to);
+    gc_sandbox_require_fs_path(a);
+    gc_sandbox_require_fs_path(b);
     gc_bool ok = a && b && gw_plat_rename_file(a, b) == 0;
     free(a);
     free(b);
     return ok;
 }
 gc_bool gc_delete_file(gc_str path) {
-    gc_sandbox_require_fs();
     char *name = path_of(path);
+    gc_sandbox_require_fs_path(name);
     gc_bool ok = name && gw_plat_delete_file(name) == 0;
     free(name);
     return ok;
 }
 gc_int gc_file_mode(gc_str path) {
-    gc_sandbox_require_fs();
     char *name = path_of(path);
+    gc_sandbox_require_fs_path(name);
     gw_plat_file_info info;
     gc_int mode = name && gw_plat_file_stat(name, &info) == 0
                       ? info.mode
@@ -4478,6 +5504,7 @@ gc_bool gc_make_dir(gc_str path) {
     if (!path.len) return 0;
     char *copy = path_of(path);
     if (!copy) return 0;
+    gc_sandbox_require_fs_mkdir(copy);
     for (char *at = copy + 1; *at; ++at) {
         if (*at == '/' || *at == '\\') {
             char sep = *at;
@@ -4500,6 +5527,7 @@ gc_bool gc_write_atomic(gc_str path, gc_str data, gc_int mode) {
     if (!path.len || !valid_mode(mode)) return 0;
     char *target = path_of(path);
     if (!target) return 0;
+    gc_sandbox_require_fs_path(target);
     static gc_int counter;
     gc_bool ok = gw_plat_write_atomic(target, data.data,
                                       (size_t)data.len,
@@ -4542,7 +5570,7 @@ static gc_int poll_flag(short revents, short wanted) {
 }
 
 gc_int gc_tcp_poll(gc_int fd, gc_int timeout_ms) {
-    gc_sandbox_require_net();
+    gc_sandbox_require_net_fd(fd);
     if (!valid_fd(fd)) return -1;
     gw_plat_pollfd pfd = {(gw_plat_socket)fd, GW_PLAT_POLLIN, 0};
     int ready = poll_deadline(&pfd, 1, timeout_ms);
@@ -4563,6 +5591,7 @@ gc_arr gc_fd_poll(gc_arr fds, gc_int timeout_ms, gc_int write_ready) {
     short wanted = write_ready ? GW_PLAT_POLLOUT : GW_PLAT_POLLIN;
     for (gc_int i = 0; i < fds.len; ++i) {
         gc_int fd = gc_get_int(fds, i);
+        gc_sandbox_require_net_fd(fd);
         pfds[i].fd = valid_fd(fd) ? (gw_plat_socket)fd
                                   : GW_PLAT_INVALID_SOCKET;
         pfds[i].events = wanted;
@@ -4585,7 +5614,7 @@ gc_str gc_tcp_recv_timeout(gc_int fd, gc_int max, gc_int timeout_ms) {
     return recv_exact(fd, max);
 }
 gc_int gc_tcp_send_nb(gc_int fd, gc_str data) {
-    gc_sandbox_require_net();
+    gc_sandbox_require_net_fd(fd);
     if (!valid_fd(fd)) return -1;
     if (!data.len) return 0;
     for (;;) {
@@ -4601,7 +5630,7 @@ gc_int gc_tcp_send_nb(gc_int fd, gc_str data) {
     }
 }
 gc_bool gc_tcp_set_nonblocking(gc_int fd, gc_bool on) {
-    gc_sandbox_require_net();
+    gc_sandbox_require_net_fd(fd);
     if (!valid_fd(fd)) return 0;
     return gw_plat_socket_set_nonblock((gw_plat_socket)fd,
                                        on != 0) == 0;
@@ -4612,14 +5641,15 @@ gc_int gc_tcp_connect_timeout(gc_str host, gc_int port,
     if (!valid_port(port, 0)) return -1;
     if (timeout_ms < 0) return gc_tcp_connect(host, port);
     char *name = path_of(host);
+    gc_sandbox_require_net_endpoint(name, port);
     if (!name) return -1;
     gw_plat_socket fd =
         gw_plat_tcp_connect(name, (int)port, timeout_ms, -1);
     free(name);
-    return (gc_int)fd;
+    return gc_sandbox_register_fd((gc_int)fd);
 }
 gc_int gc_tcp_port(gc_int fd) {
-    gc_sandbox_require_net();
+    gc_sandbox_require_net_fd(fd);
     if (!valid_fd(fd)) return -1;
     return gw_plat_socket_local_port((gw_plat_socket)fd);
 }
@@ -4709,20 +5739,23 @@ static gc_bool reactor_ctl(gc_int handle, gc_int fd,
 }
 
 gc_bool gc_tcp_reactor_add(gc_int handle, gc_int fd, gc_bool want_write) {
-    gc_sandbox_require_net();
+    gc_sandbox_require_net_fd(fd);
     return reactor_ctl(handle, fd, want_write, 0);
 }
 
 gc_bool gc_tcp_reactor_mod(gc_int handle, gc_int fd, gc_bool want_write) {
-    gc_sandbox_require_net();
+    gc_sandbox_require_net_fd(fd);
     return reactor_ctl(handle, fd, want_write, 1);
 }
 
 gc_bool gc_tcp_reactor_del(gc_int handle, gc_int fd) {
+    gc_sandbox_require_net();
+    if (!gc_sandbox_fd_is_registered(fd)) return 0;
     return reactor_ctl(handle, fd, 0, 2);
 }
 
 void gc_tcp_reactor_close(gc_int handle) {
+    gc_sandbox_require_net();
     gw_plat_mutex_lock(&gw_reactor_mutex);
     GwReactor *reactor = reactor_of(handle);
     if (reactor) {
@@ -4759,7 +5792,7 @@ gc_arr gc_tcp_reactor_wait(gc_int handle, gc_int timeout_ms) {
  * The three-way answer is what tcp_recv_timeout cannot give: a
  * cooperative task must tell "peer closed" from "not yet". */
 gc_arr gc_tcp_recv_nb(gc_int fd, gc_int max) {
-    gc_sandbox_require_net();
+    gc_sandbox_require_net_fd(fd);
     gc_arr out = gc_array(1, GC_BYTES);
     ((gc_str *)out.data)[0] = gc_string("", 0);
     if (!valid_fd(fd) || max <= 0) return out;
@@ -10525,6 +11558,10 @@ gc_bool gc_env_set(gc_str name, gc_str value) {
     gc_sandbox_require_env();
     if (memchr(name.data, 0, (size_t)name.len) || memchr(name.data, '=', (size_t)name.len)) return 0;
     char *key = cstr_copy(name);
+    if (!gc_sandbox_env_set_allowed(key)) {
+        free(key);
+        return 0;
+    }
     char *val = cstr_copy(value);
     gc_bool ok = gw_plat_env_set(key, val) == 0;
     free(key); free(val);
@@ -10572,8 +11609,8 @@ static int gc_list_dir_cb(const char *name, void *ctx_) {
     return ctx->out.len > 100000;
 }
 gc_arr gc_list_dir(gc_str path) {
-    gc_sandbox_require_fs();
     char *dir_path = cstr_copy(path);
+    gc_sandbox_require_fs_path(dir_path);
     GcListDirCtx ctx;
     ctx.out = gc_array(0, GC_STR);
     ctx.stop = 0;
@@ -10583,22 +11620,22 @@ gc_arr gc_list_dir(gc_str path) {
     return ctx.out;
 }
 gc_bool gc_is_dir(gc_str path) {
-    gc_sandbox_require_fs();
     char *p = cstr_copy(path);
+    gc_sandbox_require_fs_path(p);
     gw_plat_file_info info;
     gc_bool ok = gw_plat_file_stat(p, &info) == 0 && info.is_dir;
     free(p); return ok;
 }
 gc_bool gc_is_file(gc_str path) {
-    gc_sandbox_require_fs();
     char *p = cstr_copy(path);
+    gc_sandbox_require_fs_path(p);
     gw_plat_file_info info;
     gc_bool ok = gw_plat_file_stat(p, &info) == 0 && info.is_file;
     free(p); return ok;
 }
 gc_arr gc_file_size(gc_str path) {
-    gc_sandbox_require_fs();
     char *p = cstr_copy(path);
+    gc_sandbox_require_fs_path(p);
     gw_plat_file_info info;
     if (gw_plat_file_stat(p, &info) != 0) {
         free(p);
@@ -10609,12 +11646,13 @@ gc_arr gc_file_size(gc_str path) {
     return gc_opt_some(&size, GC_INT, 0);
 }
 gc_bool gc_copy_file(gc_str from, gc_str to) {
-    gc_sandbox_require_fs();
     char *src = cstr_copy(from);
+    char *dst = cstr_copy(to);
+    gc_sandbox_require_fs_path(src);
+    gc_sandbox_require_fs_path(dst);
     FILE *in = fopen(src, "rb");
     free(src);
-    if (!in) return 0;
-    char *dst = cstr_copy(to);
+    if (!in) { free(dst); return 0; }
     FILE *out = fopen(dst, "wb");
     free(dst);
     if (!out) { fclose(in); return 0; }

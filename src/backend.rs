@@ -362,12 +362,49 @@ fn io_error(e: std::io::Error) -> String {
     format!("E_IO {e}")
 }
 
-/// `allow` is the `gw run --allow=...` sandbox grant in
-/// canonical form ("" for none), handed to the program in
-/// GW_SANDBOX_ALLOW; `None` runs unrestricted and clears any
-/// inherited marker, so it never sandboxes a program the
-/// user did not ask to sandbox (test/eval included).
-pub fn run(source: &str, args: &[OsString], libs: &[String], ffi: bool, material: Option<&str>, allow: Option<&str>) -> Result<u8, String> {
+/// The `gw run --allow=...` sandbox grant: the capability
+/// set in canonical form ("" for none) for GW_SANDBOX_ALLOW,
+/// the optional --allow-fs path allowlist and --allow-net
+/// host/port allowlist (unit-separator joined) for
+/// GW_SANDBOX_FS / GW_SANDBOX_NET, and --sandbox-os for
+/// GW_SANDBOX_OS. `None` at the run call site runs
+/// unrestricted and clears every inherited marker, so it
+/// never sandboxes a program the user did not ask to
+/// sandbox (test/eval included).
+pub struct SandboxGrant {
+    pub allow: String,
+    pub fs: Option<String>,
+    pub net: Option<String>,
+    pub os: bool,
+}
+
+impl SandboxGrant {
+    pub fn apply(&self, command: &mut Command) {
+        command.env("GW_SANDBOX_ALLOW", &self.allow);
+        match &self.fs {
+            Some(fs) => { command.env("GW_SANDBOX_FS", fs); }
+            None => { command.env_remove("GW_SANDBOX_FS"); }
+        }
+        match &self.net {
+            Some(net) => { command.env("GW_SANDBOX_NET", net); }
+            None => { command.env_remove("GW_SANDBOX_NET"); }
+        }
+        if self.os {
+            command.env("GW_SANDBOX_OS", "1");
+        } else {
+            command.env_remove("GW_SANDBOX_OS");
+        }
+    }
+}
+
+pub fn sandbox_clear(command: &mut Command) {
+    command.env_remove("GW_SANDBOX_ALLOW");
+    command.env_remove("GW_SANDBOX_FS");
+    command.env_remove("GW_SANDBOX_NET");
+    command.env_remove("GW_SANDBOX_OS");
+}
+
+pub fn run(source: &str, args: &[OsString], libs: &[String], ffi: bool, material: Option<&str>, allow: Option<&SandboxGrant>) -> Result<u8, String> {
     #[cfg(not(any(unix, windows)))]
     {
         let _ = (source, args, libs, ffi, material, allow);
@@ -381,8 +418,8 @@ pub fn run(source: &str, args: &[OsString], libs: &[String], ffi: bool, material
     let mut command = Command::new(exe);
     command.args(args);
     match allow {
-        Some(granted) => { command.env("GW_SANDBOX_ALLOW", granted); }
-        None => { command.env_remove("GW_SANDBOX_ALLOW"); }
+        Some(grant) => grant.apply(&mut command),
+        None => sandbox_clear(&mut command),
     }
     let status = command
         .status()

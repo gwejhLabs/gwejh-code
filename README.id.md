@@ -158,12 +158,28 @@ mencetak satu diagnostik seperti
 dengan `gw check --json`. Perlu diingat: `gw run` dan `gw eval`
 menjalankan kode yang diberikan — keduanya bukan sandbox kecuali
 diminta: `gw run --allow=fs,net,env,process file.gw` (atau
-`gwc run` dengan flag yang sama, atau
-`--allow=none`) hanya memberi kapabilitas runtime yang disebut
-dan menolak sisanya secara fail-closed (`R012`) sebelum operasi
-dimulai. Ini gerbang kapabilitas pada builtin bahasa, bukan
-isolasi OS: kapabilitas `process` yang diberikan (subproses,
-extern FFI, memori mentah `ptr_*`) berarti kepercayaan penuh.
+`gwc run` dengan flag yang sama, atau `--allow=none`) hanya
+memberi kapabilitas runtime yang disebut dan menolak sisanya
+secara fail-closed (`R012`) sebelum operasi dimulai.
+`--allow-fs=DIR` (bisa diulang) memberi fs hanya di bawah
+root tersebut — path kanonis, symlink ter-resolve, harus di
+dalamnya — dan `--allow-net=HOST:PORT` (bisa diulang; host
+persis, `*.suffix`, atau `*`, port atau `*`) memberi net
+hanya ke endpoint tersebut, dicek sebelum DNS; listen butuh
+entri lokal/wildcard, dan operasi socket butuh fd yang
+dibuat program lewat operasi tcp yang diizinkan, bukan fd
+warisan tebakan. Ini gerbang kapabilitas pada builtin
+bahasa, bukan isolasi OS: kapabilitas `process` yang
+diberikan (subproses, extern FFI, memori mentah `ptr_*`)
+berarti kepercayaan penuh, cek path dan open tidak atomik
+terhadap tukar symlink oleh proses lain, dan hostname yang
+diizinkan tidak dicek ulang sesudah DNS. `--sandbox-os`
+menambah satu lapisan OS di Linux: Landlock mengurung akses
+berkas ke root yang diizinkan (plus pengecualian sistem
+runtime read-only) dan TCP bind/connect ke port yang
+diizinkan di level kernel, diwarisi subproses, dan menolak
+jalan bila Landlock tidak bisa menegakkannya; UDP/DNS itu
+sendiri dan pemakaian resource tetap tak diatur.
 
 ## Fitur
 
