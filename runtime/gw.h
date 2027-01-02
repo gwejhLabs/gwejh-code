@@ -31,13 +31,17 @@ typedef union gc_slot {
 typedef gc_slot *gc_rec;
 /* Map layout is shared so generated code can inline hash/probe for
  * set/get; growth, delete, and iteration stay in the runtime.
- * keys/hashes/vals keep insertion order; table is an open-addressing
+ * keys/vals keep insertion order; table is an open-addressing
  * index of packed entries (hash tag in the high 32 bits, entry
- * position +1 in the low 32; 0 = empty). */
+ * position +1 in the low 32; 0 = empty). No stored hash array:
+ * reindex recomputes hashes from the keys (growth is rare, the
+ * array cost 8 bytes per entry forever). vals is packed at the
+ * value tag's width (8 bytes for int/float/rec/map, 4 for bool,
+ * 32 for str, 48 for arr) instead of a full 48-byte gc_slot per
+ * entry; gc_map_val_get/set below are the only accessors. */
 struct gc_map {
     gc_str *keys;
-    unsigned long long *hashes;
-    gc_slot *vals;
+    void *vals;
     gc_int len;
     gc_int cap;
     int tag;
@@ -397,10 +401,10 @@ static inline int gc_int_digits(gc_int n, char *tmp) {
 static inline gc_str gc_concat_fast(gc_str a, gc_str b) {
     gc_int n = a.len + b.len;
     if (b.len > 0 && a.len >= 0 && n >= 0 && a.cap >= n &&
-        ((const gc_int *)a.data)[-2] == a.len) {
+        ((const gc_int *)a.data)[-1] == a.len) {
         __builtin_memcpy((char *)a.data + a.len, b.data,
             (unsigned long)b.len);
-        __builtin_memcpy((char *)a.data - 16, &n, sizeof(n));
+        __builtin_memcpy((char *)a.data - 8, &n, sizeof(n));
         a.len = n; a.cp += b.cp;
         return a;
     }
@@ -409,11 +413,11 @@ static inline gc_str gc_concat_fast(gc_str a, gc_str b) {
     if (n < 0 || n > 8000) return gc_concat(a, b);
     /* Small fresh buffer (the key-building idiom "k" + str(i)):
      * allocate inline instead of a runtime call. Same growable
-     * layout as gc_concat: 16-byte tip header, doubled capacity. */
+     * layout as gc_concat: 8-byte tip header, doubled capacity. */
     gc_int cap = a.len > 8 ? a.len : 8;
     while (cap < n) cap *= 2;
-    char *base = (char *)gc_arena_alloc_fast((unsigned long)(16 + cap));
-    char *buf = base + 16;
+    char *base = (char *)gc_arena_alloc_fast((unsigned long)(8 + cap));
+    char *buf = base + 8;
     ((gc_int *)base)[0] = n;
     __builtin_memcpy(buf, a.data, (unsigned long)a.len);
     __builtin_memcpy(buf + a.len, b.data, (unsigned long)b.len);
@@ -440,18 +444,18 @@ static inline gc_str gc_concat_int_fast(gc_str a, gc_int n) {
      * cannot bound digits and warns -Wstringop-overflow on the
      * header store below, before the literal. */
     if (digits > 0 && a.len >= 0 && total >= 0 && a.cap >= total &&
-        ((const gc_int *)a.data)[-2] == a.len) {
+        ((const gc_int *)a.data)[-1] == a.len) {
         char *buf = (char *)a.data;
         for (int i = 0; i < digits; i++) buf[a.len + i] = tmp[digits - 1 - i];
-        __builtin_memcpy(buf - 16, &total, sizeof(total));
+        __builtin_memcpy(buf - 8, &total, sizeof(total));
         a.len = total; a.cp += digits;
         return a;
     }
     if (total > 8000) return gc_concat(a, gc_from_int(n));
     gc_int cap = a.len > 8 ? a.len : 8;
     while (cap < total) cap *= 2;
-    char *base = (char *)gc_arena_alloc_fast((unsigned long)(16 + cap));
-    char *buf = base + 16;
+    char *base = (char *)gc_arena_alloc_fast((unsigned long)(8 + cap));
+    char *buf = base + 8;
     ((gc_int *)base)[0] = total;
     __builtin_memcpy(buf, a.data, a.len);
     for (int i = 0; i < digits; i++) buf[a.len + i] = tmp[digits - 1 - i];
@@ -466,8 +470,8 @@ static inline gc_str gc_int_concat_fast(gc_int n, gc_str b) {
     if (total > 8000) return gc_concat(gc_from_int(n), b);
     gc_int cap = digits > 8 ? digits : 8;
     while (cap < total) cap *= 2;
-    char *base = (char *)gc_arena_alloc_fast((unsigned long)(16 + cap));
-    char *buf = base + 16;
+    char *base = (char *)gc_arena_alloc_fast((unsigned long)(8 + cap));
+    char *buf = base + 8;
     ((gc_int *)base)[0] = total;
     for (int i = 0; i < digits; i++) buf[i] = tmp[digits - 1 - i];
     __builtin_memcpy(buf + digits, b.data, b.len);
@@ -483,10 +487,10 @@ static inline gc_str gc_int_concat_fast(gc_int n, gc_str b) {
 static inline void gc_concat_inplace(gc_str *a, gc_str b) {
     gc_int n = a->len + b.len;
     if (b.len > 0 && a->len >= 0 && n >= 0 && a->cap >= n &&
-        ((const gc_int *)a->data)[-2] == a->len) {
+        ((const gc_int *)a->data)[-1] == a->len) {
         __builtin_memcpy((char *)a->data + a->len, b.data,
             (unsigned long)b.len);
-        __builtin_memcpy((char *)a->data - 16, &n, sizeof(n));
+        __builtin_memcpy((char *)a->data - 8, &n, sizeof(n));
         a->len = n;
         a->cp += b.cp;
         return;
@@ -498,10 +502,10 @@ static inline void gc_concat_int_inplace(gc_str *a, gc_int n) {
     int digits = gc_int_digits(n, tmp);
     gc_int total = a->len + digits;
     if (total >= 0 && a->cap >= total &&
-        ((const gc_int *)a->data)[-2] == a->len) {
+        ((const gc_int *)a->data)[-1] == a->len) {
         char *buf = (char *)a->data;
         for (int i = 0; i < digits; i++) buf[a->len + i] = tmp[digits - 1 - i];
-        ((gc_int *)buf)[-2] = total;
+        ((gc_int *)buf)[-1] = total;
         a->len = total;
         a->cp += digits;
         return;
@@ -604,10 +608,10 @@ gc_int gc_byte_at(gc_str, gc_int, gc_int);
 gc_str gc_append_byte(gc_str, gc_int);
 gc_arr gc_append(gc_arr, const void *, int);
 static inline gc_arr gc_append_int(gc_arr a, gc_int v) {
-    if (a.cap > a.len && ((const gc_int *)a.data)[-2] == a.len) {
+    if (a.cap > a.len && ((const gc_int *)a.data)[-1] == a.len) {
         ((gc_int *)a.data)[a.len] = v;
         a.len += 1;
-        ((gc_int *)a.data)[-2] = a.len;
+        ((gc_int *)a.data)[-1] = a.len;
         return a;
     }
     return gc_append(a, &v, GC_INT);
@@ -649,6 +653,30 @@ void gc_print_bytes(gc_str);
 enum { GC_REC = 5, GC_MAP = 6, GC_ARR = 7 };
 gc_rec gc_record(gc_int);
 gc_map *gc_map_new(int, void *);
+/* Packed map values: stride is the tag width, mirroring width()
+ * in gw.c (GC_FLOAT=8/GC_FUNC=9/GC_PTR=10 fall in the default
+ * 8-byte arm; their enums are declared further down). */
+static inline unsigned long gc_map_val_width(int tag) {
+    switch (tag) {
+    case GC_BOOL: return sizeof(gc_bool);
+    case GC_STR:
+    case GC_BYTES: return sizeof(gc_str);
+    case GC_ARR: return sizeof(gc_arr);
+    default: return sizeof(gc_int);
+    }
+}
+static inline gc_slot gc_map_val_get(gc_map *map, gc_int i) {
+    gc_slot value = (gc_slot){0};
+    __builtin_memcpy(&value,
+        (char *)map->vals + i * (gc_int)gc_map_val_width(map->tag),
+        gc_map_val_width(map->tag));
+    return value;
+}
+static inline void gc_map_val_set(gc_map *map, gc_int i, gc_slot value) {
+    __builtin_memcpy(
+        (char *)map->vals + i * (gc_int)gc_map_val_width(map->tag),
+        &value, gc_map_val_width(map->tag));
+}
 /* Word-at-a-time hash with a murmur finalizer: short keys hash in
  * one multiply instead of a dependent per-byte chain, and the
  * finalizer gives the low bits (table mask) full avalanche. */
@@ -724,12 +752,11 @@ static inline void gc_map_set(gc_map *map, gc_str key, gc_slot value) {
     if (map->tcap) {
         gc_int empty_at = -1;
         gc_int found = gc_map_probe(map, key, hash, &empty_at);
-        if (found >= 0) { map->vals[found] = value; return; }
+        if (found >= 0) { gc_map_val_set(map, found, value); return; }
         if (map->len < map->cap && map->len + 1 <= map->tcap * 3 / 4 &&
             map->len < 4294967294LL) {
             map->keys[map->len] = key;
-            map->hashes[map->len] = hash;
-            map->vals[map->len] = value;
+            gc_map_val_set(map, map->len, value);
             map->table[empty_at] =
                 (hash & 0xffffffff00000000ULL) |
                 (unsigned long long)(map->len + 1);
@@ -743,12 +770,12 @@ static inline gc_slot gc_map_get_or(gc_map *map, gc_str key,
                                     gc_slot fallback) {
     if (!map->tcap) return fallback;
     gc_int found = gc_map_probe(map, key, gc_map_hash(key), 0);
-    return found >= 0 ? map->vals[found] : fallback;
+    return found >= 0 ? gc_map_val_get(map, found) : fallback;
 }
 static inline gc_slot gc_map_get(gc_map *map, gc_str key, gc_int loc) {
     if (map->tcap) {
         gc_int found = gc_map_probe(map, key, gc_map_hash(key), 0);
-        if (found >= 0) return map->vals[found];
+        if (found >= 0) return gc_map_val_get(map, found);
     }
     return gc_map_get_fail(map, key, loc);
 }
@@ -803,7 +830,7 @@ static inline gc_int gc_index_int(gc_arr a, gc_int i, gc_int loc) {
  * and copying it back every iteration cost more than the append
  * itself. Same tip check, so aliasing semantics are unchanged. */
 static inline void gc_append_inplace(gc_arr *a, const void *elem, int tag) {
-    if (a->cap > a->len && ((const gc_int *)a->data)[-2] == a->len) {
+    if (a->cap > a->len && ((const gc_int *)a->data)[-1] == a->len) {
         unsigned long w;
         switch (tag) {
         case GC_BOOL: w = sizeof(gc_bool); break;
@@ -814,7 +841,7 @@ static inline void gc_append_inplace(gc_arr *a, const void *elem, int tag) {
         }
         __builtin_memcpy((char *)a->data + a->len * (gc_int)w, elem, w);
         a->len += 1;
-        ((gc_int *)a->data)[-2] = a->len;
+        ((gc_int *)a->data)[-1] = a->len;
         return;
     }
     *a = gc_append(*a, elem, tag);
@@ -822,10 +849,10 @@ static inline void gc_append_inplace(gc_arr *a, const void *elem, int tag) {
 /* xs = append(xs, n) for int elements: no tag switch, no element
  * address/copy per iteration. Same tip check and fallback. */
 static inline void gc_append_int_inplace(gc_arr *a, gc_int v) {
-    if (a->cap > a->len && ((const gc_int *)a->data)[-2] == a->len) {
+    if (a->cap > a->len && ((const gc_int *)a->data)[-1] == a->len) {
         ((gc_int *)a->data)[a->len] = v;
         a->len += 1;
-        ((gc_int *)a->data)[-2] = a->len;
+        ((gc_int *)a->data)[-1] = a->len;
         return;
     }
     *a = gc_append_int(*a, v);
@@ -917,7 +944,8 @@ gc_int gc_arena_used(void);
  * when no worker thunk is running (a finished future awaiting
  * collection of its result does not block it); gc_collect returns
  * bytes freed, or -1 while workers run. Auto-collection triggers
- * in allocate past a threshold (default 32 MiB,
+ * in allocate past a threshold (default 4 MiB of garbage,
+ * deferred while the object registry is huge;
  * gc_set_threshold(0) disables). */
 gc_int gc_collect(void);
 gc_arr gc_stats(void);

@@ -117,10 +117,17 @@ typedef gc_arena_obj GcObject;
 gc_arena_obj *gc_objects;
 unsigned long gc_objects_len, gc_objects_cap;
 gc_int gc_bytes_since_collect;
-gc_int gc_threshold = 32 * 1024 * 1024;
+gc_int gc_threshold = 4 * 1024 * 1024;
 /* Auto pacing: after a collection the next one waits until the
  * program allocates as much again as the live heap holds (floor
- * 32 MiB), so a growing live set is not rescanned every 32 MiB.
+ * 4 MiB), so a growing live set is not rescanned every 4 MiB.
+ * The floor was 32 MiB, which let short-lived large results
+ * (regex find_all rows, append growth buffers) pile up tens of
+ * MiB of dead arena before the first collection; 4 MiB collects
+ * those while they are still small. Collection cost is
+ * O(objects), though, so allocate() defers a byte-triggered
+ * collection while the registry is huge (see there) instead of
+ * rescanning 100k+ live small objects for a few MiB of garbage.
  * gc_set_threshold() pins a fixed threshold and turns pacing off. */
 static int gc_threshold_explicit;
 static _Atomic int gc_workers_active;
@@ -387,8 +394,22 @@ static void *allocate(size_t bytes) {
     gw_plat_mutex_lock(&gc_arena_mutex);
     gc_note_foreign_locked();
     if (gc_threshold > 0 && gc_bytes_since_collect > gc_threshold &&
-        gc_workers_active == 0 && !gc_foreign_active)
-        gc_collect_locked();
+        gc_workers_active == 0 && !gc_foreign_active) {
+        /* Defer when the registry is huge and the garbage is
+         * still modest: grouping/marking 100k+ objects (and the
+         * grouped scratch it faults in) costs more time and RSS
+         * than the few MiB it would reclaim. Raising the
+         * threshold keeps the inline fast path hot instead of
+         * taking this locked path on every allocation; once
+         * 32 MiB of garbage has piled up, collection runs
+         * regardless. An explicit gc_set_threshold() is honored
+         * exactly, with no deferral. */
+        if (gc_threshold_explicit || gc_objects_len < 65536 ||
+            gc_bytes_since_collect > 32 * 1024 * 1024)
+            gc_collect_locked();
+        else
+            gc_threshold = gc_bytes_since_collect + 16 * 1024 * 1024;
+    }
     void *ptr = allocate_locked(bytes);
     gw_plat_mutex_unlock(&gc_arena_mutex);
     return ptr;
@@ -960,7 +981,7 @@ GW_HOT static gc_int gc_collect_locked(void) {
         for (gc_int i = 0; i < map->len; i++) {
             gc_mark_word((uintptr_t)map->keys[i].data,
                          &work, &work_len, &work_cap);
-            gc_mark_word((uintptr_t)map->vals[i].p,
+            gc_mark_word((uintptr_t)gc_map_val_get(map, i).p,
                          &work, &work_len, &work_cap);
         }
     }
@@ -1063,9 +1084,9 @@ GW_HOT static gc_int gc_collect_locked(void) {
     }
     gc_arena_publish();
     if (!gc_threshold_explicit)
-        gc_threshold = live_bytes > 32 * 1024 * 1024
+        gc_threshold = live_bytes > 4 * 1024 * 1024
                            ? live_bytes
-                           : 32 * 1024 * 1024;
+                           : 4 * 1024 * 1024;
     return freed;
 }
 gc_int gc_collect(void) {
@@ -2717,14 +2738,14 @@ gc_str gc_string(const char *data, gc_int len) {
 
 /* Growable buffers (concat/append results) carry spare capacity so
  * building a value in a loop is amortized O(n) instead of copying the
- * whole value every step (quadratic time and arena). A 16-byte header
+ * whole value every step (quadratic time and arena). An 8-byte header
  * before the data holds the tip: the length the buffer was last
  * extended to. In-place extension is allowed only when tip == len,
  * i.e. this value is the buffer's current tip; a stale alias (smaller
  * len after another alias extended) copies instead, so immutable
  * semantics hold: no alias ever sees another alias's extension, and
  * elements below every alias's len are never written. */
-#define GC_GROW_HEADER 16
+#define GC_GROW_HEADER 8
 static void *grow_alloc(gc_int cap, size_t width, gc_int tip) {
     if (cap < 0 || (size_t)cap > (SIZE_MAX - GC_GROW_HEADER) / width)
         fail(0, "R004 allocation too large");
@@ -2739,10 +2760,16 @@ static void grow_set_tip(void *data, gc_int tip) {
     ((gc_int *)data)[-GC_GROW_HEADER / (int)sizeof(gc_int)] = tip;
 }
 static gc_int grow_cap(gc_int len, gc_int need) {
+    /* Strings grow x8, arrays x4 (gc_append): a replaced buffer
+     * stays in the arena under its aliases, so every growth
+     * copy also faults in the old buffer's pages a second time
+     * as retained garbage. Fewer, larger jumps cut the total
+     * copied/faulted bytes; the spare capacity is virtual
+     * until written, so it costs address space, not RSS. */
     gc_int cap = len > 8 ? len : 8;
     while (cap < need) {
-        if (cap > LLONG_MAX / 2) fail(0, "R004 allocation too large");
-        cap *= 2;
+        if (cap > LLONG_MAX / 8) fail(0, "R004 allocation too large");
+        cap *= 8;
     }
     return cap;
 }
@@ -3943,11 +3970,9 @@ gc_rec gc_record(gc_int fields) {
  * old buffers instead of leaking them for the life of the process. */
 static void map_free_internals(struct gc_map *map) {
     free(map->keys);
-    free(map->hashes);
     free(map->vals);
     free(map->table);
     map->keys = NULL;
-    map->hashes = NULL;
     map->vals = NULL;
     map->table = NULL;
     map->len = map->cap = map->tcap = 0;
@@ -3985,9 +4010,10 @@ GW_HOT static void map_reindex(gc_map *map, gc_int tcap) {
     memset(map->table, 0, sizeof(unsigned long long) * (size_t)tcap);
     gc_int mask = tcap - 1;
     for (gc_int i = 0; i < map->len; ++i) {
-        gc_int at = (gc_int)map->hashes[i] & mask;
+        unsigned long long hash = gc_map_hash(map->keys[i]);
+        gc_int at = (gc_int)hash & mask;
         while (map->table[at]) at = (at + 1) & mask;
-        map->table[at] = (map->hashes[i] & 0xffffffff00000000ULL) |
+        map->table[at] = (hash & 0xffffffff00000000ULL) |
                          (unsigned long long)(i + 1);
     }
 }
@@ -4005,7 +4031,7 @@ GW_HOT void gc_map_set_slow(gc_map *map, gc_str key, gc_slot value,
                      unsigned long long hash) {
     gc_int found = map_find_hash(map, key, hash);
     if (found >= 0) {
-        map->vals[found] = value;
+        gc_map_val_set(map, found, value);
         return;
     }
     if (map->len >= 4294967294LL) fail(0, "R004 map too large");
@@ -4013,14 +4039,12 @@ GW_HOT void gc_map_set_slow(gc_map *map, gc_str key, gc_slot value,
         if (map->cap > LLONG_MAX / 2) fail(0, "R004 allocation too large");
         gc_int cap = map->cap ? map->cap * 2 : 8;
         map->keys = scratch_realloc_array(map->keys, cap, sizeof(gc_str));
-        map->hashes = scratch_realloc_array(map->hashes, cap,
-            sizeof(unsigned long long));
-        map->vals = scratch_realloc_array(map->vals, cap, sizeof(gc_slot));
+        map->vals = scratch_realloc_array(map->vals, cap,
+            gc_map_val_width(map->tag));
         map->cap = cap;
     }
     map->keys[map->len] = key;
-    map->hashes[map->len] = hash;
-    map->vals[map->len] = value;
+    gc_map_val_set(map, map->len, value);
     map->len++;
     if (map->len > map->tcap * 3 / 4)
         map_reindex(map, map->tcap ? map->tcap * 2 : 16);
@@ -4051,12 +4075,12 @@ gc_slot gc_map_get_fail(gc_map *map, gc_str key, gc_int loc) {
 gc_slot gc_map_get(gc_map *map, gc_str key, gc_int loc) {
     gc_int found = map_find(map, key);
     if (found < 0) return gc_map_get_fail(map, key, loc);
-    return map->vals[found];
+    return gc_map_val_get(map, found);
 }
 
 gc_slot gc_map_get_or(gc_map *map, gc_str key, gc_slot fallback) {
     gc_int found = map_find(map, key);
-    return found >= 0 ? map->vals[found] : fallback;
+    return found >= 0 ? gc_map_val_get(map, found) : fallback;
 }
 
 gc_bool gc_map_has(gc_map *map, gc_str key) { return map_find(map, key) >= 0; }
@@ -4066,8 +4090,7 @@ gc_bool gc_map_del(gc_map *map, gc_str key) {
     if (found < 0) return 0;
     for (gc_int i = found + 1; i < map->len; ++i) {
         map->keys[i - 1] = map->keys[i];
-        map->hashes[i - 1] = map->hashes[i];
-        map->vals[i - 1] = map->vals[i];
+        gc_map_val_set(map, i - 1, gc_map_val_get(map, i));
     }
     map->len--;
     if (map->tcap) map_reindex(map, map->tcap);
@@ -4085,8 +4108,10 @@ gc_arr gc_map_keys(gc_map *map) {
 gc_arr gc_map_values(gc_map *map) {
     gc_arr out = gc_array(map->len, map->tag);
     out.aux = map->aux;
-    for (gc_int i = 0; i < map->len; ++i)
-        memcpy((char *)out.data + i * width(map->tag), &map->vals[i], width(map->tag));
+    for (gc_int i = 0; i < map->len; ++i) {
+        gc_slot value = gc_map_val_get(map, i);
+        memcpy((char *)out.data + i * width(map->tag), &value, width(map->tag));
+    }
     return out;
 }
 
@@ -4158,7 +4183,7 @@ static void map_str_append(gc_map *map, gc_sb *sb) {
         if (i) gc_sb_append(sb, ", ", 2);
         gc_sb_append_str(sb, map->keys[i]);
         gc_sb_append(sb, ": ", 2);
-        gc_slot_str_append(map->vals[i], map->tag, map->aux, sb);
+        gc_slot_str_append(gc_map_val_get(map, i), map->tag, map->aux, sb);
     }
     gc_sb_append(sb, "}", 1);
     gc_str_leave();
@@ -4227,7 +4252,9 @@ gc_bool gc_map_eq(gc_map *a, gc_map *b) {
     gc_bool same = 1;
     for (gc_int i = 0; same && i < a->len; ++i) {
         gc_int found = map_find(b, a->keys[i]);
-        same = found >= 0 && gc_slot_eq(a->vals[i], b->vals[found], a->tag, a->aux);
+        same = found >= 0 && gc_slot_eq(gc_map_val_get(a, i),
+                                        gc_map_val_get(b, found),
+                                        a->tag, a->aux);
     }
     eq_leave();
     return same;

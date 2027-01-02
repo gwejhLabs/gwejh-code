@@ -1,6 +1,6 @@
 // Hybrid GC: arena allocation stays the fast path; gc_collect() traces
 // reachable objects and frees arena blocks whose contents are all
-// garbage. Automatic collection runs past a 32 MiB threshold.
+// garbage. Automatic collection runs past a 4 MiB garbage threshold.
 record Node { value: int, next: Node? }
 fn make_chain(n: int) -> Node {
     let head = Node{value: 0, next: none}
