@@ -389,8 +389,12 @@ jobs:
           /tmp/gwc-seed check-internal selfhost/fixture.gw; echo "::error title=seed-macos probe::fixture internal exit $?"
           python3 -c "import subprocess,sys; r=subprocess.run(['/tmp/gwc-seed','check-internal','selfhost/gwc.gw'],capture_output=True,text=True,timeout=600); print('::error title=seed-macos probe::gwc internal exit',r.returncode,repr(r.stdout[:200]),repr(r.stderr[:200]))"
           cc -g -O1 -w -fsanitize=address -DGW_COMPILER_ENTRY=1 -o /tmp/gwc-seed-dbg /tmp/gwc-seed.c -pthread -lm
-          ASAN_OPTIONS=detect_leaks=0 /tmp/gwc-seed-dbg check-internal selfhost/gwc.gw > /tmp/asan.out 2>&1; echo "::error title=seed-macos asan::exit $?"
-          grep -E "ERROR: AddressSanitizer|#[0-9]+ 0x|SUMMARY" /tmp/asan.out | head -8 | while IFS= read -r line; do echo "::error title=seed-macos asan::$line"; done
+          sed 's/gw_gc_next_collect = (size_t)32 \* 1024 \* 1024/gw_gc_next_collect = (size_t)32 * 1024 * 1024 * 1024/' /tmp/gwc-seed.c > /tmp/seed-nogc.c
+          cc -O1 -w -DGW_COMPILER_ENTRY=1 -o /tmp/gwc-nogc /tmp/seed-nogc.c -pthread -lm
+          /tmp/gwc-nogc check-internal selfhost/gwc.gw > /tmp/nogc.out 2>&1; echo "::error title=seed-macos probe::nogc internal exit $? $(head -c 120 /tmp/nogc.out)"
+          sed 's/GW_GC_SCAN(gw_sec, gw_sec + gw_sz);/\/\*no-data-scan*\//' /tmp/gwc-seed.c > /tmp/seed-nodata.c
+          cc -O1 -w -DGW_COMPILER_ENTRY=1 -o /tmp/gwc-nodata /tmp/seed-nodata.c -pthread -lm
+          /tmp/gwc-nodata check-internal selfhost/gwc.gw > /tmp/nodata.out 2>&1; echo "::error title=seed-macos probe::nodata internal exit $? $(head -c 120 /tmp/nodata.out)"
           ulimit -s; ulimit -s 262144 2>/dev/null; ulimit -s
           python3 -c "import subprocess,sys; r=subprocess.run(['/tmp/gwc-seed','check-internal','selfhost/gwc.gw'],capture_output=True,text=True,timeout=600); print('::error title=seed-macos probe::gwc internal bigstack exit',r.returncode,repr(r.stdout[:200]),repr(r.stderr[:200]))"
       # seed-build.sh itself gates on the fixed point (the
