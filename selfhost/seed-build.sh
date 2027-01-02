@@ -771,7 +771,9 @@ echo "== self-build: gwc-seed builds gwc.gw into the new gwc"
 GW_NO_CACHE=1 GW_CACHE_DIR="$cache_native" \
     run_bounded "$seed_bin" build --compiler-entry \
         selfhost/gwc.gw -o "$(native_path "$new_bin")" \
-    || fail "gwc-seed cannot build selfhost/gwc.gw"
+        > "$work/selfbuild.out" 2>&1 \
+    || { cat "$work/selfbuild.out" >&2; \
+         fail "gwc-seed cannot build selfhost/gwc.gw"; }
 [ -x "$new_bin" ] || fail "new gwc missing after self-build"
 run_bounded "$new_bin" check selfhost/gwc.gw > "$work/check2.out" 2>&1 \
     || { cat "$work/check2.out" >&2; fail "new gwc rejects selfhost/gwc.gw"; }
