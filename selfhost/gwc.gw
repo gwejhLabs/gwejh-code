@@ -3119,8 +3119,8 @@ debug: bool, compiler_entry: bool) -> int {
         cc_args = append(cc_args, c_arg)
         for flag in flags {
             // -ldl is the POSIX dlopen loader; the Windows
-            // runtime loads through LoadLibrary (stage 4)
-            // and links Winsock/RtlGenRandom instead.
+            // runtime loads through LoadLibrary instead and
+            // links Winsock/RtlGenRandom.
             if gwc_is_windows() && flag == "-ldl" {
                 continue
             }

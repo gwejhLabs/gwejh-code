@@ -1,8 +1,8 @@
 #!/bin/sh
 # Prove the self-hosted emitter's C builds and runs as a
-# Windows .exe: stages 1-3 of the seed port (header/shim/
-# random, socket semantics, and subprocesses,
-# selfhost/WINDOWS.md).
+# Windows .exe: stages 1-4 of the seed port (header/shim/
+# random, socket semantics, subprocesses, and dynamic
+# loading, selfhost/WINDOWS.md).
 #
 # The probe exercises hello/GC, rand_bytes/rand_int/
 # rand_float (RtlGenRandom), file write, atomic write,
@@ -10,9 +10,9 @@
 # TCP loopback echo (WSAPoll readiness), the reactor with
 # a nonblocking socket and dontwait send/recv, and
 # spawn/await (thread-per-future on Windows). Its last
-# operation names what is not ported yet: https_request
-# returns the stage-4 libssl error, so this script can
-# never pass by pretending TLS works on Windows.
+# operation is an https_request with a non-https URL,
+# refused identically on both platforms now that the
+# loader itself is ported.
 #
 # A second probe proves run_cmd itself (stage 3): it
 # spawns itself as the child (GW_PROBE_SELF names the
@@ -25,6 +25,23 @@
 # inheritance after setenv, a timeout with partial output
 # (-1), and a timeout that kills a grandchild tree. The
 # expected stdout is byte-identical on Linux and Windows.
+#
+# A third probe proves dynamic loading (stage 4): std:sql
+# and std:https load their libraries at the first call
+# through gw_dl_open/gw_dl_sym (dlopen/dlsym on POSIX,
+# LoadLibraryA/GetProcAddress on Windows), never linked.
+# With GW_LIBSSL/GW_LIBSQLITE3 naming libraries that do
+# not exist, both platforms print the same named
+# unavailable errors and stay alive. With stub libraries
+# built here from one C source (a one-row sqlite3 and a
+# plaintext libssl over the connected socket: the loader,
+# symbol set, and https plumbing, not TLS crypto, which
+# the real libssl proves on Linux in check-https-sql.sh),
+# sql round-trips a bound value and https_get returns the
+# stub server's body, byte-identical on Linux (env-named
+# .so) and under Wine (env-named .dll, and again with no
+# env at all, the stub DLLs beside the .exe under their
+# default names libssl-3-x64.dll and sqlite3.dll).
 #
 # Routes, same probe and assertions:
 #   cross   On Linux with x86_64-w64-mingw32-gcc: gw runs
@@ -92,12 +109,12 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/gw-winemit.XXXXXX")
 trap 'rm -rf "$work"' EXIT INT TERM
 
 cat > "$work/probe.gw" <<'EOF'
-// Windows stages 1-3 probe for the self-hosted emitter:
+// Windows stages 1-4 probe for the self-hosted emitter:
 // header/shim/random, socket semantics, subprocess spawn
-// of a missing program. Every line is asserted by
-// selfhost/check-windows-emit.sh on Linux and under Wine;
-// only the https line differs, naming the stage that is
-// not ported yet. run_cmd proper has its own probe below.
+// of a missing program, https URL refusal. Every line is
+// asserted byte-identically by
+// selfhost/check-windows-emit.sh on Linux and under Wine.
+// run_cmd and dynamic loading have their own probes below.
 print("hello from emitted gw")
 let total = 0
 for i in range(100000) {
@@ -192,13 +209,6 @@ true
 true
 42
 EOF
-cat "$work/expected-body.txt" > "$work/expected-windows.txt"
-cat >> "$work/expected-windows.txt" <<'EOF'
-127
-
-err(https unavailable: libssl not found (install OpenSSL or set GW_LIBSSL to a bundled libssl))
-probe done
-EOF
 cat "$work/expected-body.txt" > "$work/expected-linux.txt"
 cat >> "$work/expected-linux.txt" <<'EOF'
 127
@@ -206,7 +216,138 @@ cat >> "$work/expected-linux.txt" <<'EOF'
 err(url must start with https://)
 probe done
 EOF
+cp "$work/expected-linux.txt" "$work/expected-windows.txt"
 
+
+# The dynamic-loading probes (stage 4). dlmissing never
+# reaches a server: the loader fails first on both
+# platforms. dlprobe serves one plaintext HTTP response
+# from a spawned thread; the stub libssl passes it through
+# the connected socket, so ok(hello) proves the loader,
+# the symbol set, and the request/response plumbing.
+cat > "$work/dlmissing.gw" <<'EOF'
+import "std:https"
+import "std:sql"
+print(https_get("https://127.0.0.1:1/", 1000, 4096))
+print(sql_open(":memory:"))
+print("dl missing done")
+EOF
+cat > "$work/expected-dlmissing.txt" <<'EOF'
+err(https unavailable: libssl not found (install OpenSSL or set GW_LIBSSL to a bundled libssl))
+err(sql unavailable: libsqlite3 not found (install SQLite or set GW_LIBSQLITE3 to a bundled libsqlite3))
+dl missing done
+EOF
+cat > "$work/dlprobe.gw" <<'EOF'
+import "std:https"
+import "std:sql"
+let listener = tcp_listen(0)
+let port = tcp_port(listener)
+let server = spawn(fn() -> bool {
+    let conn = tcp_accept(listener)
+    let req = tcp_recv_timeout(conn, 4096, 5000)
+    print(len(req) > 0)
+    print(tcp_send(conn, bytes("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")))
+    tcp_close(conn)
+    return true
+})
+print(https_get("https://127.0.0.1:" + str(port) + "/", 5000, 4096))
+print(await server)
+tcp_close(listener)
+let opened = sql_open(":memory:")
+if ok db = opened {
+    print(db.exec("create table t (x text)"))
+    print(db.exec_params("insert into t values (?)", ["halo"]))
+    print(db.query("select x from t"))
+    db.close()
+    print("closed")
+} else { print(opened) }
+print("dl probe done")
+EOF
+cat > "$work/expected-dlprobe.txt" <<'EOF'
+true
+62
+ok(hello)
+true
+true
+true
+[[halo]]
+closed
+dl probe done
+EOF
+cat > "$work/dl-stub.c" <<'EOF'
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#else
+#include <sys/socket.h>
+#endif
+/* sqlite3 stub: one in-memory row, the last bound text. */
+static char stub_row[256] = "";
+typedef struct { char sql[512]; int stepped; } StubStmt;
+int sqlite3_open(const char *name, void **db) {
+    (void)name; *db = (void *)1; return 0; }
+int sqlite3_exec(void *db, const char *sql, void *cb,
+        void *arg, char **err) {
+    (void)db; (void)sql; (void)cb; (void)arg; (void)err;
+    return 0; }
+int sqlite3_close(void *db) { (void)db; return 0; }
+int sqlite3_prepare_v2(void *db, const char *sql, int n,
+        void **stmt, const char **tail) {
+    StubStmt *st = calloc(1, sizeof(*st));
+    (void)db; (void)n; (void)tail;
+    strncpy(st->sql, sql, sizeof(st->sql) - 1);
+    *stmt = st; return 0; }
+int sqlite3_step(void *stmt) {
+    StubStmt *st = stmt;
+    if (strstr(st->sql, "select") && !st->stepped) {
+        st->stepped = 1; return 100; }
+    return 101; }
+int sqlite3_column_count(void *stmt) { (void)stmt; return 1; }
+const unsigned char *sqlite3_column_text(void *stmt, int i) {
+    (void)stmt; (void)i;
+    return (const unsigned char *)stub_row; }
+int sqlite3_finalize(void *stmt) { free(stmt); return 0; }
+int sqlite3_bind_text(void *stmt, int i, const char *text,
+        int n, void *d) {
+    (void)stmt; (void)i; (void)d;
+    if (n < 0) n = (int)strlen(text);
+    if (n > 255) n = 255;
+    memcpy(stub_row, text, n); stub_row[n] = 0; return 0; }
+int sqlite3_bind_parameter_count(void *stmt) {
+    StubStmt *st = stmt; int c = 0;
+    for (const char *p = st->sql; *p; p++) if (*p == '?') c++;
+    return c; }
+long long sqlite3_last_insert_rowid(void *db) {
+    (void)db; return 1; }
+/* libssl stub: plaintext over the connected socket. Proves
+ * the loader, symbol set, and https plumbing, not TLS. */
+typedef struct { long long fd; } StubSsl;
+const void *TLS_client_method(void) { return (const void *)1; }
+void *SSL_CTX_new(const void *m) { (void)m; return calloc(1, 8); }
+void SSL_CTX_free(void *ctx) { free(ctx); }
+int SSL_CTX_set_default_verify_paths(void *ctx) {
+    (void)ctx; return 1; }
+void SSL_CTX_set_verify(void *ctx, int mode, void *cb) {
+    (void)ctx; (void)mode; (void)cb; }
+void *SSL_new(void *ctx) {
+    (void)ctx; return calloc(1, sizeof(StubSsl)); }
+void SSL_free(void *ssl) { free(ssl); }
+int SSL_set_fd(void *ssl, int fd) {
+    ((StubSsl *)ssl)->fd = fd; return 1; }
+long SSL_ctrl(void *ssl, int cmd, long larg, void *parg) {
+    (void)ssl; (void)cmd; (void)larg; (void)parg; return 1; }
+int SSL_set1_host(void *ssl, const char *host) {
+    (void)ssl; (void)host; return 1; }
+int SSL_connect(void *ssl) { (void)ssl; return 1; }
+int SSL_read(void *ssl, void *buf, int len) {
+    return (int)recv((long long)((StubSsl *)ssl)->fd,
+        buf, len, 0); }
+int SSL_write(void *ssl, const void *buf, int len) {
+    return (int)send((long long)((StubSsl *)ssl)->fd,
+        buf, len, 0); }
+int SSL_shutdown(void *ssl) { (void)ssl; return 1; }
+EOF
 
 # The run_cmd probe: the program is its own child, so the
 # same source asserts the same stdout on Linux and
@@ -401,6 +542,8 @@ check_output() {
     run_dir=$work/run-$label
     mkdir -p "$run_dir"
     (cd "$run_dir" && GW_PROBE_SELF=${probe_self:-} \
+        GW_LIBSSL=${probe_libssl:-} \
+        GW_LIBSQLITE3=${probe_libsqlite:-} \
         run_bounded "$@" > actual.txt 2> stderr.txt) || {
         echo "check-windows-emit FAIL: $label exited nonzero" >&2
         cat "$run_dir/stderr.txt" >&2
@@ -450,6 +593,42 @@ if [ -n "$mingw" ]; then
     echo "check-windows-emit cross link ok: runcmd.exe"
     # No PE import assert here: this probe uses no sockets
     # or random, so the linker drops WS2_32/ADVAPI32.
+    # Dynamic loading (stage 4): stub libraries from one
+    # source, a Linux .so and the two default-name DLLs.
+    run_bounded cc -std=c99 -w -O1 -shared -fPIC \
+        -o "$work/libdl-stub.so" "$work/dl-stub.c"
+    run_bounded "$mingw" -std=c99 -w -O1 -shared \
+        -o "$work/libssl-3-x64.dll" "$work/dl-stub.c" -lws2_32
+    run_bounded "$mingw" -std=c99 -w -O1 -shared \
+        -o "$work/sqlite3.dll" "$work/dl-stub.c" -lws2_32
+    echo "check-windows-emit stub libraries ok" \
+         "(.so + libssl-3-x64.dll + sqlite3.dll)"
+    run_bounded "$gw" run selfhost/emit.gw -- \
+        "$work/dlmissing.gw" > "$work/dlmissing.c"
+    run_bounded cc -O1 -w -o "$work/dlmissing" \
+        "$work/dlmissing.c" -lm
+    probe_libssl=$work/no-such-libssl.so
+    probe_libsqlite=$work/no-such-libsqlite3.so
+    check_output linux-dlmissing \
+        "$work/expected-dlmissing.txt" "$work/dlmissing"
+    probe_libssl= probe_libsqlite=
+    run_bounded "$gw" run selfhost/emit.gw -- \
+        "$work/dlprobe.gw" > "$work/dlprobe.c"
+    run_bounded cc -O1 -w -o "$work/dlprobe" \
+        "$work/dlprobe.c" -lm
+    probe_libssl=$work/libdl-stub.so
+    probe_libsqlite=$work/libdl-stub.so
+    check_output linux-dlprobe \
+        "$work/expected-dlprobe.txt" "$work/dlprobe"
+    probe_libssl= probe_libsqlite=
+    # shellcheck disable=SC2086
+    run_bounded "$mingw" -std=c99 -w -O1 "$work/dlmissing.c" \
+        -o "$work/dlmissing.exe" $link_flags
+    # shellcheck disable=SC2086
+    run_bounded "$mingw" -std=c99 -w -O1 "$work/dlprobe.c" \
+        -o "$work/dlprobe.exe" $link_flags
+    echo "check-windows-emit cross link ok:" \
+         "dlmissing.exe + dlprobe.exe"
     wine_bin=$(command -v wine || command -v wine64 || true)
     if [ -n "$wine_bin" ]; then
         "$wine_bin" --version || true
@@ -460,6 +639,24 @@ if [ -n "$mingw" ]; then
         check_output wine-runcmd "$work/expected-runcmd.txt" \
             "$wine_bin" "$work/runcmd.exe"
         probe_self=
+        win_work=$(printf '%s' "$work" | \
+            sed 's|/|\\|g; s|^\\|Z:\\|')
+        probe_libssl="$win_work\\no-such-libssl-3-x64.dll"
+        probe_libsqlite="$win_work\\no-such-sqlite3.dll"
+        check_output wine-dlmissing \
+            "$work/expected-dlmissing.txt" \
+            "$wine_bin" "$work/dlmissing.exe"
+        probe_libssl="$win_work\\libssl-3-x64.dll"
+        probe_libsqlite="$win_work\\sqlite3.dll"
+        check_output wine-dlprobe-env \
+            "$work/expected-dlprobe.txt" \
+            "$wine_bin" "$work/dlprobe.exe"
+        # No env: the default DLL name lists must find the
+        # stub DLLs beside the .exe.
+        probe_libssl= probe_libsqlite=
+        check_output wine-dlprobe-default \
+            "$work/expected-dlprobe.txt" \
+            "$wine_bin" "$work/dlprobe.exe"
     elif [ "${GW_WINDOWS_EMIT_REQUIRE_RUN:-0}" = 1 ]; then
         echo "check-windows-emit FAIL: .exe linked but wine missing;" >&2
         echo "  GW_WINDOWS_EMIT_REQUIRE_RUN=1 refuses link-only proof" >&2
@@ -617,6 +814,31 @@ MINGW*|MSYS*|CYGWIN*)
     check_output native-runcmd "$work/expected-runcmd.txt" \
         "$work/runcmd.exe"
     probe_self=
+    # Dynamic loading (stage 4): stub DLLs under their
+    # default names beside the .exe, and the missing-env
+    # errors. The env-named success route is proven under
+    # Wine; a Git Bash path is not a LoadLibrary path.
+    run_bounded "${CC:-gcc}" -std=c99 -w -O1 -shared \
+        -o "$work/libssl-3-x64.dll" "$work/dl-stub.c" -lws2_32
+    run_bounded "${CC:-gcc}" -std=c99 -w -O1 -shared \
+        -o "$work/sqlite3.dll" "$work/dl-stub.c" -lws2_32
+    run_bounded "$gw" run selfhost/emit.gw -- \
+        "$work/dlmissing.gw" > "$work/dlmissing.c"
+    # shellcheck disable=SC2086
+    run_bounded "${CC:-gcc}" -std=c99 -w -O1 \
+        "$work/dlmissing.c" -o "$work/dlmissing.exe" $link_flags
+    probe_libssl=no-such-libssl-3-x64.dll
+    probe_libsqlite=no-such-sqlite3.dll
+    check_output native-dlmissing \
+        "$work/expected-dlmissing.txt" "$work/dlmissing.exe"
+    probe_libssl= probe_libsqlite=
+    run_bounded "$gw" run selfhost/emit.gw -- \
+        "$work/dlprobe.gw" > "$work/dlprobe.c"
+    # shellcheck disable=SC2086
+    run_bounded "${CC:-gcc}" -std=c99 -w -O1 \
+        "$work/dlprobe.c" -o "$work/dlprobe.exe" $link_flags
+    check_output native-dlprobe-default \
+        "$work/expected-dlprobe.txt" "$work/dlprobe.exe"
     exit 0
     ;;
 esac

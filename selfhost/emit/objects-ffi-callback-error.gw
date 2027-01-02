@@ -414,7 +414,12 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
     // the failure value below (sqlite3_open -1, which sql_open
     // maps to its clear unavailable err) instead of exit(1).
     // GW_LIBSQLITE3, when set, names the one library to load
-    // (a bundled copy). Other libraries keep the marker.
+    // (a bundled copy). The load goes through gw_dl_open/
+    // gw_dl_sym (dlopen on POSIX, LoadLibraryA on Windows,
+    // stage 4), mirroring the Rust emitter shim and its one
+    // name list for every platform: a foreign name simply
+    // fails to load and the next is tried. Other libraries
+    // keep the marker.
     let dlopen_sqlite = lib == "sqlite3" && !variadic
     if lib != "" && lib != "c" && lib != "m" && !dlopen_sqlite {
         out = out + "/* gw-link: " + lib + " */\n"
@@ -477,13 +482,13 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
             "    static " + abi_type(ret, true, ctx) +
             " (*real)(" + proto_params + ") = NULL;\n" +
             "    if (!real) {\n" +
-            "#ifndef _WIN32\n" +
             "        void *h = NULL;\n" +
             "        const char *gw_env = getenv(\"GW_LIBSQLITE3\");\n" +
             "        if (gw_env && *gw_env) {\n" +
-            "            h = dlopen(gw_env, RTLD_NOW);\n" +
+            "            h = gw_dl_open(gw_env);\n" +
             "        } else {\n" +
             "            const char *gw_names[] = {" +
+            " \"sqlite3.dll\", \"libsqlite3-0.dll\"," +
             " \"libsqlite3.so.0\", \"libsqlite3.so\"," +
             " \"libsqlite3.0.dylib\", \"libsqlite3.dylib\"," +
             " \"/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib\"," +
@@ -491,11 +496,10 @@ fn emit_extern_decl(node: Node, ctx: EmitCtx) -> str {
             " NULL };\n" +
             "            for (int gw_i = 0;" +
             " gw_names[gw_i] && !h; gw_i++)\n" +
-            "                h = dlopen(gw_names[gw_i], RTLD_NOW);\n" +
+            "                h = gw_dl_open(gw_names[gw_i]);\n" +
             "        }\n" +
-            "        if (h) real = (" + fn_ptr + ")dlsym(h, \"" +
+            "        if (h) real = (" + fn_ptr + ")gw_dl_sym(h, \"" +
             name + "\");\n" +
-            "#endif\n" +
             "        if (!real) {\n" + gw_fail_stmt +
             "        }\n" +
             "    }\n" +

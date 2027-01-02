@@ -44,7 +44,7 @@
 # (.github/workflows/ci.yml, seed-macos/seed-windows jobs)
 # and is not made here. The full seed build on Windows is
 # proven separately by check-windows-emit.sh under Wine
-# (stages 1-3); dlopen FFI/libssl is the remaining stage.
+# (stages 1-4, dynamic loading included).
 set -eu
 cd "$(dirname "$0")/.."
 

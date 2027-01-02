@@ -1,13 +1,16 @@
 # Windows seed: POSIX inventory and porting order
 
-Status: stages 1-3 of the port are done and proven. The
+Status: stages 1-4 of the port are done and proven. The
 self-hosted emitter's runtime (`selfhost/emit/*.gw`
 templates) now spells headers, shims, and random bytes for
 Windows, its TCP helpers go through a socket shim
 (SOCKET handles, WSAPoll readiness, ioctlsocket
-nonblocking, WSAGetLastError predicates), and `run_cmd`
+nonblocking, WSAGetLastError predicates), `run_cmd`
 subprocesses are CreateProcess + anonymous pipes + a job
-object, all mirroring `runtime/gw_platform.h` and
+object, and dynamic loading is `gw_dl_open`/`gw_dl_sym`
+(dlopen/dlsym on POSIX, LoadLibraryA/GetProcAddress on
+Windows) behind the sqlite FFI shim and the libssl https
+loader, all mirroring `runtime/gw_platform.h` and
 `runtime/gw.c`, the Rust path's Win32 runtime.
 `selfhost/check-windows-emit.sh` is the proof: it emits a
 probe program (hello/GC, random, file and atomic write,
@@ -17,7 +20,20 @@ the Linux build byte-identically against `gw run`,
 cross-links the same emitted C with MinGW-w64 into a
 PE32+ `.exe` (imports WS2_32/ADVAPI32/KERNEL32/msvcrt,
 winpthreads static), and runs it under Wine with exact
-stdout. A second probe spawns itself through `run_cmd`
+stdout. A dynamic-loading probe proves stage 4: with
+`GW_LIBSSL`/`GW_LIBSQLITE3` naming missing libraries both
+platforms print the same named unavailable errors, and
+with stub libraries built by the script from one C source
+(a one-row sqlite3, a plaintext libssl over the connected
+socket -- the loader, symbol set, and https plumbing, not
+TLS crypto) sql round-trips a bound value and `https_get`
+returns the stub server's body, byte-identical on Linux
+(env-named `.so`) and under Wine (env-named `.dll`, and
+again with no env, the stubs beside the `.exe` under the
+default names `libssl-3-x64.dll`/`sqlite3.dll`; the https
+name list is `libssl-3-x64.dll`, `libssl-3.dll`,
+`libssl-1_1-x64.dll`, `libeay32.dll`, mirroring the Rust
+runtime). A second probe spawns itself through `run_cmd`
 (argv quoting, exit/stderr capture, missing/empty 127/-2,
 stdin, caps, 200 KB drain/echo, environment, timeout
 with partial output, grandchild tree kill) with stdout
@@ -33,10 +49,10 @@ flags and a `.exe` default output; the Linux payload is
 skipped there): with a Windows cc in the Wine PATH the
 script builds and runs a program, and without one it
 asserts the named gcc/127 spawn failure instead of
-claiming the build. What is not ported is named, not
-hidden: dlopen FFI/libssl (stage 4) returns named errors
-on Windows. The Rust `gw` path remains the full Windows
-path meanwhile (`tools/check-windows-exe.sh`).
+claiming the build. The remaining stage is the native
+seed release proof below; the Rust `gw` path remains the
+full Windows path meanwhile
+(`tools/check-windows-exe.sh`).
 
 Linking an emitted program on Windows needs
 `-pthread -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
@@ -45,7 +61,7 @@ pthread-based, unlike the Rust runtime, and winpthreads
 links statically so the `.exe` needs no extra DLL. MSVC
 `cl` is not supported, as on the Rust path.
 
-## The counted sites, before and after stages 1-3
+## The counted sites, before and after stages 1-4
 
 `selfhost/check-seed-windows-inventory.sh` counts
 call/include sites in the checked-in seed C. Roughly half
@@ -68,7 +84,7 @@ as `poll(` and `closesocket(` as `socket(`.
 | Subprocess | fork 2, execvp 2, waitpid 4, pipe 6, kill 4 | same | The POSIX branch; Windows is CreateProcessA on a CommandLineToArgvW-quoted command line, anonymous pipes drained/fed by reader/writer threads, WaitForSingleObject under one deadline, and a job object (created suspended, kill-on-close, cleared before release) so the timeout kill ends the whole tree. A program that cannot start gives 127, empty argv -2, a timeout -1 with partial output, like POSIX; there is no 128 + signal case. |
 | Readiness | poll 8, fcntl 22 | poll 4, fcntl 20 | TCP readiness is WSAPoll and nonblocking is ioctlsocket through the shim; the remaining poll/fcntl are the shim's POSIX branch plus the POSIX run_cmd drain. Windows pipe HANDLEs cannot be polled, so the drain is threads, not poll. |
 | Sockets | socket 6, setsockopt 8 | socket 4, setsockopt 8 | One shim spelling through a native-handle typedef (SOCKET on Windows, fd on POSIX), WSAStartup once, closesocket/recv/send semantics, sign-only handle validity. The other socket/setsockopt sites are the guarded https body. |
-| Dynamic loading | dlopen 6, dlsym 3 | same | Guarded out; https and the sqlite FFI shim return their named unavailable errors. Stage 4. |
+| Dynamic loading | dlopen 6, dlsym 3 | dlopen 2, dlsym 2 | One shim spelling (`gw_dl_open`/`gw_dl_sym`: dlopen/dlsym on POSIX, LoadLibraryA/GetProcAddress on Windows) for the sqlite FFI shim and the https libssl loader, each with its platform name list; a missing library gives the same named error on both. The two counted sites are the shim's POSIX branch, as template literal plus emitted runtime. |
 | Threads | pthread_create 4 | pthread_create 10 | winpthreads, linked statically; spawn is thread-per-future because coroutines are compiled out on Windows, and the Windows run_cmd drain/feed are three more threads (counted as template literal plus emitted runtime). The drain buffers use the real C allocator, so a reader thread never latches the GC foreign-thread flag. |
 | Headers | unistd/poll/dlfcn/sys-wait/sys-socket/arpa-inet/netdb, 2 each | same | All but unistd are behind `#ifndef _WIN32`; winsock2.h/ws2tcpip.h/windows.h are included first on Windows. MinGW provides unistd.h. |
 | **Total** | **89** | **87** | No counted site blocks a MinGW compile or link of the emitted runtime or the seed; the blocker left is functional (stage 4). The stage-3 threads raised the count from the stages 1-2 reading of 81. |
@@ -106,10 +122,6 @@ WSAPoll on Windows).
 
 ## Remaining stages, in order
 
-4. **Dynamic loading**: dlopen/dlsym ->
-   LoadLibraryA/GetProcAddress for the FFI shim (sqlite)
-   first, then a Windows libssl name list for https
-   instead of the current stub error.
 5. **Seed release proof**: the seed C already
    cross-links and its `gwc.exe` already re-emits the
    seed byte-identically and checks programs through its

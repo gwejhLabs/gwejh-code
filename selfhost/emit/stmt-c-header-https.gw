@@ -1,7 +1,8 @@
 // HTTPS client for the emitted C runtime: the https_request
 // builtin behind std:https, mirroring gc_https_request in
-// runtime/gw.c (always-verified TLS through OpenSSL, dlopened
-// by soname so no -lssl linker symlink is needed). Included
+// runtime/gw.c (always-verified TLS through OpenSSL, loaded
+// by soname/DLL name through gw_dl_open so no -lssl linker
+// symlink is needed; stage 4). Included
 // in every emitted program like the tcp/json/enc helpers;
 // unused in programs that never call https_request.
 // Not a standalone program (no main).
@@ -12,7 +13,8 @@ fn c_header_https() -> str {
         "/* Mirrors gc_https_request in runtime/gw.c: certificate and\n" +
         " * hostname verification are always on, there is deliberately\n" +
         " * no insecure option, and the error strings match. OpenSSL is\n" +
-        " * dlopened by soname (like the std:sql sqlite3 shim) so the\n" +
+        " * loaded by soname/DLL name through gw_dl_open (like the\n" +
+        " * std:sql sqlite3 shim) so the\n" +
         " * emitted C links no libssl and starts without one; only\n" +
         " * the https call fails, with the same clear err the native\n" +
         " * runtime returns. GW_LIBSSL, when set, names the one\n" +
@@ -27,9 +29,20 @@ fn c_header_https() -> str {
         "    GwRes r; memset(&r, 0, sizeof(r));\n" +
         "    r.ok = 0; r.es = message; return r;\n" +
         "}\n" +
-        "#ifndef _WIN32\n" +
-        "static void *gw_https_sym(void *h, const char *name) {\n" +
-        "    return dlsym(h, name);\n" +
+        "/* ASCII case-insensitive compare, bounded: the chunked\n" +
+        " * scan below, spelled once for POSIX and Windows (no\n" +
+        " * strncasecmp/strcasestr on the Windows CRT). */\n" +
+        "static int gw_https_strncasecmp(const char *a, const char *b,\n" +
+        "        size_t n) {\n" +
+        "    for (size_t i = 0; i < n; i++) {\n" +
+        "        int ca = (unsigned char)a[i];\n" +
+        "        int cb = (unsigned char)b[i];\n" +
+        "        if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';\n" +
+        "        if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';\n" +
+        "        if (ca != cb) return ca - cb;\n" +
+        "        if (!ca) return 0;\n" +
+        "    }\n" +
+        "    return 0;\n" +
         "}\n" +
         "#endif\n" +
                 "static GwRes gw_https_request_impl(const char *, const char *, const char *, const char *, long long, long long);\n" +
@@ -44,13 +57,9 @@ fn c_header_https() -> str {
         "        const char *headers, const char *body,\n" +
         "        long long timeout_ms, long long max_bytes) {\n" +
         "    gw_sandbox_require_net();\n" +
-        "#ifdef _WIN32\n" +
-        "    (void)method; (void)url; (void)headers; (void)body;\n" +
-        "    (void)timeout_ms; (void)max_bytes;\n" +
-        "    return gw_https_err(\n" +
-        "        \"https unavailable: libssl not found (install OpenSSL or set GW_LIBSSL to a bundled libssl)\");\n"
+        "    if (gw_sock_init() != 0)\n" +
+        "        return gw_https_err(\"connect failed\");\n"
     out = out +
-        "#else\n" +
         "    char host[256];\n" +
         "    char path[2048];\n" +
         "    int port = 443;\n" +
@@ -104,47 +113,53 @@ fn c_header_https() -> str {
         "        gw_sandbox_https_env_scrub();\n" +
         "        const char *env = gw_sandbox_lib_env(\"GW_LIBSSL\");\n" +
         "        if (env && *env) {\n" +
-        "            lib = dlopen(env, RTLD_NOW | RTLD_GLOBAL);\n" +
+        "            lib = gw_dl_open(env);\n" +
         "        } else {\n" +
-        "            const char *names[] = { \"libssl.so.3\",\n" +
-        "                \"libssl.so\", \"libssl.so.1.1\",\n" +
+        "            const char *names[] = {\n" +
+        "#ifdef _WIN32\n" +
+        "                \"libssl-3-x64.dll\", \"libssl-3.dll\",\n" +
+        "                \"libssl-1_1-x64.dll\", \"libeay32.dll\",\n" +
+        "#else\n" +
+        "                \"libssl.so.3\", \"libssl.so\",\n" +
+        "                \"libssl.so.1.1\",\n" +
         "                \"libssl.3.dylib\", \"libssl.dylib\",\n" +
         "                \"/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib\",\n" +
         "                \"/usr/local/opt/openssl@3/lib/libssl.3.dylib\",\n" +
+        "#endif\n" +
         "                NULL };\n" +
         "            for (int i = 0; names[i] && !lib; i++)\n" +
-        "                lib = dlopen(names[i], RTLD_NOW | RTLD_GLOBAL);\n" +
+        "                lib = gw_dl_open(names[i]);\n" +
         "        }\n" +
         "        if (lib) {\n" +
         "            p_method = (const GwSslMethod *(*)(void))\n" +
-        "                gw_https_sym(lib, \"TLS_client_method\");\n" +
+        "                gw_dl_sym(lib, \"TLS_client_method\");\n" +
         "            p_ctx_new = (GwSslCtx *(*)(const GwSslMethod *))\n" +
-        "                gw_https_sym(lib, \"SSL_CTX_new\");\n" +
+        "                gw_dl_sym(lib, \"SSL_CTX_new\");\n" +
         "            p_ctx_free = (void (*)(GwSslCtx *))\n" +
-        "                gw_https_sym(lib, \"SSL_CTX_free\");\n" +
-        "            p_set_paths = (int (*)(GwSslCtx *)) gw_https_sym(lib,\n" +
+        "                gw_dl_sym(lib, \"SSL_CTX_free\");\n" +
+        "            p_set_paths = (int (*)(GwSslCtx *)) gw_dl_sym(lib,\n" +
         "                \"SSL_CTX_set_default_verify_paths\");\n" +
         "            p_set_verify = (void (*)(GwSslCtx *, int, void *))\n" +
-        "                gw_https_sym(lib, \"SSL_CTX_set_verify\");\n" +
+        "                gw_dl_sym(lib, \"SSL_CTX_set_verify\");\n" +
         "            p_new = (GwSsl *(*)(GwSslCtx *))\n" +
-        "                gw_https_sym(lib, \"SSL_new\");\n" +
+        "                gw_dl_sym(lib, \"SSL_new\");\n" +
         "            p_free = (void (*)(GwSsl *))\n" +
-        "                gw_https_sym(lib, \"SSL_free\");\n" +
+        "                gw_dl_sym(lib, \"SSL_free\");\n" +
         "            p_set_fd = (int (*)(GwSsl *, int))\n" +
-        "                gw_https_sym(lib, \"SSL_set_fd\");\n" +
+        "                gw_dl_sym(lib, \"SSL_set_fd\");\n" +
         "            p_ctrl = (long (*)(GwSsl *, int, long, void *))\n" +
-        "                gw_https_sym(lib, \"SSL_ctrl\");\n"
+        "                gw_dl_sym(lib, \"SSL_ctrl\");\n"
     out = out +
         "            p_set1_host = (int (*)(GwSsl *, const char *))\n" +
-        "                gw_https_sym(lib, \"SSL_set1_host\");\n" +
+        "                gw_dl_sym(lib, \"SSL_set1_host\");\n" +
         "            p_connect = (int (*)(GwSsl *))\n" +
-        "                gw_https_sym(lib, \"SSL_connect\");\n" +
+        "                gw_dl_sym(lib, \"SSL_connect\");\n" +
         "            p_read = (int (*)(GwSsl *, void *, int))\n" +
-        "                gw_https_sym(lib, \"SSL_read\");\n" +
+        "                gw_dl_sym(lib, \"SSL_read\");\n" +
         "            p_write = (int (*)(GwSsl *, const void *, int))\n" +
-        "                gw_https_sym(lib, \"SSL_write\");\n" +
+        "                gw_dl_sym(lib, \"SSL_write\");\n" +
         "            p_shutdown = (int (*)(GwSsl *))\n" +
-        "                gw_https_sym(lib, \"SSL_shutdown\");\n" +
+        "                gw_dl_sym(lib, \"SSL_shutdown\");\n" +
         "        }\n" +
         "    }\n" +
         "    if (!p_method || !p_ctx_new || !p_ctx_free || !p_set_paths ||\n" +
@@ -161,35 +176,47 @@ fn c_header_https() -> str {
         "    hints.ai_family = AF_UNSPEC;\n" +
         "    if (getaddrinfo(host, port_text, &hints, &addrs) != 0)\n" +
         "        return gw_https_err(\"dns lookup failed\");\n" +
-        "    int fd = -1;\n" +
+        "    GwSock fd = GW_SOCK_INVALID;\n" +
         "    for (struct addrinfo *ai = addrs; ai; ai = ai->ai_next) {\n" +
-        "        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);\n" +
-        "        if (fd < 0) continue;\n"
+        "        fd = gw_sock_create(ai->ai_family, ai->ai_socktype,\n" +
+        "            ai->ai_protocol);\n" +
+        "        if (fd == GW_SOCK_INVALID) continue;\n"
     out = out +
         "#ifdef SO_NOSIGPIPE\n" +
-        "        int yes = 1;\n" +
-        "        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));\n" +
+        "        gw_sock_setopt_int(fd, SOL_SOCKET, SO_NOSIGPIPE, 1);\n" +
         "#endif\n" +
+        "#ifdef _WIN32\n" +
+        "        DWORD tv = (DWORD)timeout_ms;\n" +
+        "        setsockopt((GwSockNative)fd, SOL_SOCKET, SO_RCVTIMEO,\n" +
+        "            (const char *)&tv, sizeof(tv));\n" +
+        "        setsockopt((GwSockNative)fd, SOL_SOCKET, SO_SNDTIMEO,\n" +
+        "            (const char *)&tv, sizeof(tv));\n" +
+        "#else\n" +
         "        struct timeval tv;\n" +
         "        tv.tv_sec = (time_t)(timeout_ms / 1000);\n" +
         "        tv.tv_usec = (suseconds_t)((timeout_ms % 1000) * 1000);\n" +
-        "        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));\n" +
-        "        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));\n" +
-        "        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;\n" +
-        "        close(fd);\n" +
-        "        fd = -1;\n" +
+        "        setsockopt((GwSockNative)fd, SOL_SOCKET, SO_RCVTIMEO,\n" +
+        "            &tv, sizeof(tv));\n" +
+        "        setsockopt((GwSockNative)fd, SOL_SOCKET, SO_SNDTIMEO,\n" +
+        "            &tv, sizeof(tv));\n" +
+        "#endif\n" +
+        "        if (gw_sock_connect(fd, ai->ai_addr,\n" +
+        "                (int)ai->ai_addrlen) == 0) break;\n" +
+        "        gw_sock_close(fd);\n" +
+        "        fd = GW_SOCK_INVALID;\n" +
         "    }\n" +
         "    freeaddrinfo(addrs);\n" +
-        "    if (fd < 0) return gw_https_err(\"connect failed\");\n" +
+        "    if (fd == GW_SOCK_INVALID)\n" +
+        "        return gw_https_err(\"connect failed\");\n" +
         "    GwSslCtx *ctx = p_ctx_new(p_method());\n" +
         "    if (!ctx) {\n" +
-        "        close(fd);\n" +
+        "        gw_sock_close(fd);\n" +
         "        return gw_https_err(\"tls context failed\");\n" +
         "    }\n" +
         "    p_set_verify(ctx, 0x01 /* SSL_VERIFY_PEER */, NULL);\n" +
         "    p_set_paths(ctx);\n" +
         "    GwSsl *ssl = p_new(ctx);\n" +
-        "    p_set_fd(ssl, fd);\n" +
+        "    p_set_fd(ssl, (int)fd);\n" +
         "    /* SSL_set_tlsext_host_name: SSL_CTRL_SET_TLSEXT_HOSTNAME=55,\n" +
         "     * TLSEXT_NAMETYPE_host_name=0. */\n" +
         "    p_ctrl(ssl, 55, 0, (void *)host);\n" +
@@ -198,7 +225,7 @@ fn c_header_https() -> str {
         "        p_free(ssl);\n"
     out = out +
         "        p_ctx_free(ctx);\n" +
-        "        close(fd);\n" +
+        "        gw_sock_close(fd);\n" +
         "        return gw_https_err(\n" +
         "            \"tls handshake or certificate verification failed\");\n" +
         "    }\n" +
@@ -235,7 +262,7 @@ fn c_header_https() -> str {
         "    p_shutdown(ssl);\n" +
         "    p_free(ssl);\n" +
         "    p_ctx_free(ctx);\n" +
-        "    close(fd);\n" +
+        "    gw_sock_close(fd);\n" +
         "    int status = 0;\n" +
         "    if (len > 12) status = atoi(response + 9);\n" +
         "    char *body_at = NULL;\n" +
@@ -251,10 +278,14 @@ fn c_header_https() -> str {
         "    size_t resp_body_len = len - (size_t)(body_at - response);\n" +
         "    int chunked = 0;\n" +
         "    for (size_t i = 0; i + 17 < (size_t)(body_at - response); i++)\n" +
-        "        if (!strncasecmp(response + i, \"transfer-encoding:\", 18) &&\n" +
-        "                strcasestr(response + i, \"chunked\") &&\n" +
-        "                strcasestr(response + i, \"chunked\") < body_at)\n" +
-        "            chunked = 1;\n" +
+        "        if (!gw_https_strncasecmp(response + i,\n" +
+        "                \"transfer-encoding:\", 18)) {\n" +
+        "            for (size_t j = i;\n" +
+        "                    j + 7 <= (size_t)(body_at - response); j++)\n" +
+        "                if (!gw_https_strncasecmp(response + j,\n" +
+        "                        \"chunked\", 7))\n" +
+        "                    chunked = 1;\n" +
+        "        }\n" +
         "    char *decoded = body_at;\n" +
         "    size_t decoded_len = resp_body_len;\n" +
         "    if (chunked) {\n"
@@ -296,7 +327,6 @@ fn c_header_https() -> str {
         "    r.ok = 1;\n" +
         "    r.s = gw_str_finish(out, (long long)decoded_len);\n" +
         "    return r;\n" +
-        "#endif\n" +
         "}\n"
     return out
 }

@@ -53,7 +53,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "   opt-out exists, so a sandboxed program cannot\n" +
         "   widen its own grant; the grant gwc hands its\n" +
         "   run child is set again around that child only. */\n" +
-        "/* Windows port stages 1-3 for the emitted runtime: the\n" +
+        "/* Windows port stages 1-4 for the emitted runtime: the\n" +
         "   header/shim/random surface and socket semantics, mirroring\n" +
         "   runtime/gw_platform.h (the Rust path) so both runtimes\n" +
         "   spell the same operations the same way. A socket is a\n" +
@@ -72,11 +72,14 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "   what MinGW lacks or spells differently: realpath,\n" +
         "   mkdir arity, fsync, fchmod, and rename-over-existing.\n" +
         "   Subprocesses (stage 3) are CreateProcess + pipes +\n" +
-        "   a job object in stmt-run-cmd.gw. Still POSIX-only,\n" +
-        "   by design, until its stage lands: dlopen FFI/libssl\n" +
-        "   (stage 4, already guarded\n" +
-        "   to the same named errors), and the coroutine stacks\n" +
-        "   (compiled out on Windows; spawn is thread-per-future).\n" +
+        "   a job object in stmt-run-cmd.gw. Dynamic loading\n" +
+        "   (stage 4) is gw_dl_open/gw_dl_sym below: dlopen/dlsym\n" +
+        "   on POSIX, LoadLibraryA/GetProcAddress on Windows, so\n" +
+        "   the sqlite FFI shim and the libssl https loader run\n" +
+        "   the same code on both and a missing library gives\n" +
+        "   the same named error. Still POSIX-only, by design:\n" +
+        "   the coroutine stacks (compiled out on Windows; spawn\n" +
+        "   is thread-per-future).\n" +
         "   Linking a Windows build needs -lws2_32 -ladvapi32, the\n" +
         "   same flags the Rust backend uses. */\n" +
         "typedef intptr_t GwSock;\n" +
@@ -339,6 +342,29 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    for (int i = 0; i < n; i++) fds[i].revents = pfds[i].revents;\n" +
         "    free(pfds);\n" +
         "    return ready;\n" +
+        "#endif\n" +
+        "}\n" +
+        "/* Dynamic loading (stage 4), mirroring gw_plat_dl_open/\n" +
+        "   gw_plat_dl_sym in runtime/gw_platform.h: load a shared\n" +
+        "   library by name or path, resolving its symbols now,\n" +
+        "   NULL on failure; look a symbol up by name. The sqlite\n" +
+        "   FFI shim and the https libssl loader are the callers;\n" +
+        "   neither links its library, so a program builds and\n" +
+        "   starts without one on either platform. */\n" +
+        "static __attribute__((unused)) void *gw_dl_open(const char *name) {\n" +
+        "#if defined(_WIN32)\n" +
+        "    return (void *)LoadLibraryA(name);\n" +
+        "#else\n" +
+        "    return dlopen(name, RTLD_NOW | RTLD_GLOBAL);\n" +
+        "#endif\n" +
+        "}\n" +
+        "static __attribute__((unused)) void *gw_dl_sym(void *lib,\n" +
+        "        const char *name) {\n" +
+        "    if (!lib) return NULL;\n" +
+        "#if defined(_WIN32)\n" +
+        "    return (void *)GetProcAddress((HMODULE)lib, name);\n" +
+        "#else\n" +
+        "    return dlsym(lib, name);\n" +
         "#endif\n" +
         "}\n" +
         "/* Fill buf with cryptographically secure random bytes.\n" +

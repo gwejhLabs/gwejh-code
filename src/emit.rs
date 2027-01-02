@@ -1625,9 +1625,9 @@ impl<'a> Emitter<'a> {
     /// the runtime's gc_dl_open/gc_dl_sym (dlopen on POSIX,
     /// LoadLibraryA on Windows), so the shim works on Windows
     /// too; the selfhost mirror in
-    /// selfhost/emit/objects-ffi-callback-error.gw still spells
-    /// dlopen behind an _WIN32 guard until the seed runtime
-    /// ports (see check-seed-windows-inventory.sh).
+    /// selfhost/emit/objects-ffi-callback-error.gw spells the
+    /// same list through its gw_dl_open/gw_dl_sym shim (seed
+    /// port stage 4, selfhost/WINDOWS.md).
     fn sqlite_shim(&mut self, decl: &ExternDecl, params: &str) {
         let ret = self.c_abi_ret(&decl.ret);
         let args: Vec<String> = (0..decl.args.len())

@@ -592,14 +592,15 @@ jobs:
           WINEDEBUG: "-all"
         run: sh tools/check-windows-exe.sh target/release/gw
       # The self-hosted emitter's C, same treatment: stages
-      # 1-3 of the seed port (shim/random/socket semantics
-      # and run_cmd subprocesses) proven by emitted probes
-      # under Wine, plus the seed C cross-linked into
-      # gwc.exe re-emitting gwc.gw byte-identically (the
-      # fixed point on Windows) and checking a program
-      # through its checker subprocess. https still returns
-      # its named stage-4 error in the probe, asserted as
-      # such; gwc build/run need a Windows cc, which the
+      # 1-4 of the seed port (shim/random/socket semantics,
+      # run_cmd subprocesses, and LoadLibrary dynamic
+      # loading for the sqlite/https loaders, proven with
+      # stub DLLs and the named missing-library errors)
+      # proven by emitted probes under Wine, plus the seed
+      # C cross-linked into gwc.exe re-emitting gwc.gw
+      # byte-identically (the fixed point on Windows) and
+      # checking a program through its checker subprocess.
+      # gwc build/run need a Windows cc, which the
       # cross Wine PATH does not provide, so the script
       # asserts the named gcc/127 failure there.
       - name: Cross-link and Wine-run the emitted C and the seed
