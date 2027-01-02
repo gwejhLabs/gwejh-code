@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-2.1.3-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-2.1.4-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
 
@@ -141,7 +141,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 2.1.3
+./gw --version  # Gwejh Code 2.1.4
 ```
 
 ## Langsung coba
@@ -311,7 +311,7 @@ self-host
 
 ## Status dan batasan
 
-Versi 2.1.3 adalah rilis awal untuk program CLI kecil, dengan Linux
+Versi 2.1.4 adalah rilis awal untuk program CLI kecil, dengan Linux
 x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
 dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
@@ -428,6 +428,25 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **2.1.4** — margin runtime jauh di depan: kunci
+  map yang langsung dipakai operasi map dibangun
+  di buffer stack (lookup tidak mengalokasi apa
+  pun, insert menyalin ke blob kunci milik map),
+  pertumbuhan builder langsung lompat ke buffer
+  kerjanya, dan local yang terbukti tanpa alias
+  append/concat tanpa cek tip tiap iterasi; fungsi
+  trap noreturn+cold sehingga aritmetika tercek
+  menjaga jalur cepatnya, blok arena besar yang
+  mati di-cache dan dipakai ulang alih-alih
+  refault halaman, dan regex_find_all memakai
+  ulang scratch span per-thread. RSS map 100k
+  8,9 ke 3,6 MiB pada pengukuran lane. Workflow
+  release kini menerbitkan hanya platform yang
+  hijau di CI dengan nama perintah `gw` dan nama
+  aset gwejh-code-<versi>-<platform>, termasuk
+  berkas tunggal Android arm64. Seed disegarkan
+  sekali di rilis ini.
+
 - **2.1.3** — keluarga regex Wasm, capture reader
   E233, dan build self-host lebih cepat: backend
   Wasm meng-inline regex_find, regex_find_all,
@@ -527,34 +546,3 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   Windows aarch64 tetap thread-per-future, dan
   emitter/seed self-hosted tetap celah Windows
   terbesar. Seed disegarkan sekali di rilis ini.
-
-- **2.0.9** — runtime Win32 tahap 2, exhaustiveness
-  match, dan pengukuran ulang benchmark penuh:
-  seluruh runtime/gw.c kini di atas
-  runtime/gw_platform.h tanpa ejaan POSIX di luar
-  komentar (mutex/cond/once/TLS, reaktor
-  epoll/poll, termios, dirent, stack tugas
-  guard-page, pemindaian stack GC, RtlGenRandom,
-  pohon proses job-object, https di Windows,
-  setjmp Windows x64); tools/check-platform.sh
-  membuktikannya secara native dan melawan header
-  Win32 stub, tapi belum ada MinGW atau bukti .exe
-  nyata, context switch coroutine tetap khusus
-  POSIX jadi Windows tetap thread-per-future, dan
-  program belum bisa dibangun di Windows. `match`
-  kini wajib exhaustive di kedua checker (E211):
-  subjek enum, bool, optional, dan result menutup
-  semua varian atau berakhir else berbadan, subjek
-  lain selalu butuh else, dan match exhaustive yang
-  semua arm-nya return kini return di semua jalur.
-  Benchmark diukur ulang penuh termasuk waktu
-  compile (benchmark/README.id.md): gw --release
-  tercepat pada fib/append/regex/map/startup, Rust
-  lebih cepat pada concatenation, gwc --release
-  tidak DNF lagi tapi compile 3,6-4,5 detik per
-  program kecil lawan 13-22 ms build gw bawaan. CI
-  tidak lagi membatalkan jalan main, leg Windows
-  dipin ke windows-2025, probe seed lintas platform
-  ter-link lagi, dan workflow release dapat dry-run
-  dengan tujuh arsip dan atestasi provenance.
-

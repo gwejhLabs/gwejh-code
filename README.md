@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
 
-[![Version](https://img.shields.io/badge/version-2.1.3-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.1.4-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
 
@@ -138,7 +138,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 2.1.3
+./gw --version  # Gwejh Code 2.1.4
 ```
 
 ## Quick start
@@ -350,7 +350,7 @@ produces
 
 ## Status and limitations
 
-Version 2.1.3 is an early release aimed at small CLI programs, with
+Version 2.1.4 is an early release aimed at small CLI programs, with
 Linux x86-64 as the reference platform and macOS/Windows support as
 described under Installation. The limits below are current and
 deliberate; each one is
@@ -483,6 +483,24 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **2.1.4** — runtime margin far ahead: map keys
+  consumed directly by a map operation build in a
+  stack buffer (lookups allocate nothing, inserts
+  copy into a map-owned key blob), builder growth
+  jumps straight to its working buffer, and a
+  proven-unaliased local appends/concats without
+  the per-iteration tip check; trap functions are
+  noreturn+cold so checked arithmetic keeps its
+  fast path, dead large arena blocks are cached
+  and reused instead of refaulting pages, and
+  regex_find_all reuses a per-thread span scratch.
+  Map 100k RSS 8.9 to 3.6 MiB in the lane
+  measurements. The release workflow now publishes
+  only CI-green platforms under the `gw` command
+  name with gwejh-code-<version>-<platform> asset
+  names, including the Android arm64 single file.
+  Seed refreshed once in this release.
+
 - **2.1.3** — Wasm regex family, E233 reader
   captures, and faster self-host builds: the Wasm
   backend inlines regex_find, regex_find_all,
@@ -578,34 +596,3 @@ stated plainly so you can decide whether the language fits your program.
   Windows aarch64 keeps thread-per-future, and the
   self-hosted emitter/seed remain the largest
   Windows gap. Seed refreshed once in this release.
-
-- **2.0.9** — Win32 runtime stage 2, match
-  exhaustiveness, and a full benchmark re-measure:
-  the whole runtime/gw.c now sits on
-  runtime/gw_platform.h with no POSIX spelling
-  outside comments (mutex/cond/once/TLS, epoll/poll
-  reactor, termios, dirent, guard-page task stacks,
-  GC stack scan, RtlGenRandom, job-object process
-  trees, https on Windows, Windows x64 setjmp);
-  tools/check-platform.sh proves it natively and
-  against stub Win32 headers, but there is still no
-  MinGW or real .exe proof, the coroutine switch
-  stays POSIX-only so Windows keeps
-  thread-per-future, and programs do not build on
-  Windows yet. `match` must now be exhaustive in
-  both checkers (E211): enum, bool, optional, and
-  result subjects cover every variant or end in an
-  else with a body, other subjects always need the
-  else, and an exhaustive match whose arms all
-  return returns on every path. The benchmark was
-  re-measured in full with compile time
-  (benchmark/README.md): gw --release fastest on
-  fib/append/regex/map/startup, Rust faster on
-  concatenation, gwc --release no longer DNFs but
-  compiles in 3.6-4.5 s per small program against
-  13-22 ms for the default gw build. CI no longer
-  cancels main runs, the Windows leg is pinned to
-  windows-2025, the seed cross-platform probe links
-  again, and the release workflow gained a dry-run
-  with seven archives and provenance attestation.
-

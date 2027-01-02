@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0E2A5E">
 <title>Gwejh Code — a statically typed language with one static executable</title>
-<meta name="description" content="Gwejh Code 2.1.3: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
+<meta name="description" content="Gwejh Code 2.1.4: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Gwejh Code">
@@ -255,7 +255,7 @@ data-id="Lewati ke isi" data-en="Skip to content">Skip to content</a>
 <div class="wrap mast-in">
 <a class="wordmark" href="#home" aria-label="Gwejh Code home"><img src="logo.svg" alt="Gwejh Code" width="202" height="44"></a>
 <span class="winter-tag" data-id="edisi winter" data-en="winter edition">winter edition</span>
-<span class="mast-meta">v2.1.3 · Linux x86-64 · Apache-2.0</span>
+<span class="mast-meta">v2.1.4 · Linux x86-64 · Apache-2.0</span>
 <nav class="main" aria-label="Main">
 <a href="#language" data-id="Bahasa" data-en="Language">Language</a>
 <a href="#selfhost" data-id="Self-hosting" data-en="Self-hosting">Self-hosting</a>
@@ -325,14 +325,14 @@ data-en="A record with a method and a field default, a rest parameter, and a com
 <section aria-labelledby="ledger-h">
 <div class="wrap">
 <div class="sec-head"><span class="sec-no">§1</span>
-<h2 id="ledger-h" data-id="Rilis 2.1.3"
-data-en="Release 2.1.3">Release 2.1.3</h2></div>
+<h2 id="ledger-h" data-id="Rilis 2.1.4"
+data-en="Release 2.1.4">Release 2.1.4</h2></div>
 <div class="table-scroll">
 <table class="ledger">
 <caption data-id="Angka dari skrip pemeriksa di repositori."
 data-en="Figures from the checker scripts in the repository.">Figures from the checker scripts in the repository.</caption>
 <tbody>
-<tr><td>2.1.3</td>
+<tr><td>2.1.4</td>
 <td data-id="Versi saat ini. Rilis awal untuk program CLI kecil, bukan bahasa serbaguna yang sudah matang."
 data-en="Current version. An early release for small CLI programs, not a finished general-purpose language.">Current version. An early release for small CLI programs, not a finished general-purpose language.</td></tr>
 <tr><td>174</td>
@@ -546,7 +546,7 @@ data-id="Salin perintah" data-en="Copy commands">Copy commands</button>
 cd gwejh-code
 make test       <span class="c"># 162 tests</span>
 make build      <span class="c"># target/release/gw</span>
-./target/release/gw --version   <span class="c"># Gwejh Code 2.1.3</span>
+./target/release/gw --version   <span class="c"># Gwejh Code 2.1.4</span>
 ./target/release/gw run examples/stock.gw</code></pre>
 </div>
 <p class="spec-note"
@@ -562,8 +562,8 @@ data-en="For the static, portable ./gw binary, add the musl target and run make 
 data-en="Current limits">Current limits</h2></div>
 <ul class="plain-list">
 <li><strong data-id="Rilis awal." data-en="Early release.">Early release.</strong>
-<span data-id="2.1.3 ditujukan untuk program CLI kecil, Linux x86-64 sebagai referensi. Portabilitas macOS/Windows masuk di 1.7.2 tapi belum terverifikasi di runner CI nyata; Windows x86-64 membangun program lewat MinGW-w64 gcc atau clang dengan context switch coroutine Win64, terbukti melawan header Win32 stub dan harness native saja, belum ada bukti MinGW/Wine atau .exe nyata."
-data-en="2.1.3 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows x86-64 builds programs through MinGW-w64 gcc or clang with a Win64 coroutine switch, proven against stub Win32 headers and a native harness only, with no MinGW/Wine or real .exe proof yet.">2.1.3 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows x86-64 builds programs through MinGW-w64 gcc or clang with a Win64 coroutine switch, proven against stub Win32 headers and a native harness only, with no MinGW/Wine or real .exe proof yet.</span></li>
+<span data-id="2.1.4 ditujukan untuk program CLI kecil, Linux x86-64 sebagai referensi. Portabilitas macOS/Windows masuk di 1.7.2 tapi belum terverifikasi di runner CI nyata; Windows x86-64 membangun program lewat MinGW-w64 gcc atau clang dengan context switch coroutine Win64, terbukti melawan header Win32 stub dan harness native saja, belum ada bukti MinGW/Wine atau .exe nyata."
+data-en="2.1.4 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows x86-64 builds programs through MinGW-w64 gcc or clang with a Win64 coroutine switch, proven against stub Win32 headers and a native harness only, with no MinGW/Wine or real .exe proof yet.">2.1.4 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows x86-64 builds programs through MinGW-w64 gcc or clang with a Win64 coroutine switch, proven against stub Win32 headers and a native harness only, with no MinGW/Wine or real .exe proof yet.</span></li>
 <li><strong>await</strong>
 <span data-id="memblokir thread saat ini sampai future selesai; ini bukan suspensi kooperatif."
 data-en="blocks the current thread until the future completes; it is not cooperative suspension.">blocks the current thread until the future completes; it is not cooperative suspension.</span></li>
@@ -716,13 +716,13 @@ data-en="A statically typed language for CLI programs. Linux x86-64 builds produ
 <div>
 <h3 data-id="Keadaan" data-en="State">State</h3>
 <ul>
-<li>v2.1.3</li>
+<li>v2.1.4</li>
 <li>Linux x86-64</li>
 <li data-id="Build dari sumber" data-en="Build from source">Build from source</li>
 </ul>
 </div>
 </div>
-<p class="colophon">gwejhLabs · Gwejh Code 2.1.3 · Apache-2.0</p>
+<p class="colophon">gwejhLabs · Gwejh Code 2.1.4 · Apache-2.0</p>
 </div>
 </footer>
 

@@ -356,7 +356,7 @@ fn gwc_cmd_lsp() -> void {
                 + "\"number\",\"comment\",\"parameter\"],"
                 + "\"tokenModifiers\":[]},\"full\":true}},"
                 + "\"serverInfo\":{\"name\":\"gwejh-code\","
-                + "\"version\":\"2.1.3\"}}"
+                + "\"version\":\"2.1.4\"}}"
             has_reply = true
         } else if method == "shutdown" {
             shutdown = true
