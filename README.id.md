@@ -210,6 +210,17 @@ extern FFI, memori mentah `ptr_*`) berarti kepercayaan penuh.
   ditautkan ke library sistem dan menjadi binary dinamis biasa.
   Emitter self-hosting mencakup permukaan yang sama untuk libc dan
   libm (C hasil emit menautkan `-lm`); lihat `examples/ffi.gw`.
+  `gw bindgen [--lib NAME] FILE.h` membuat wrapper `extern` dari
+  subset header C: prototipe (termasuk varargs dan callback),
+  typedef, enum dan konstanta `#define`, serta record yang semua
+  field-nya berlayout eksak (integer 8 byte, `double`, pointer,
+  `const char *`). Yang di luar subset -- variabel, definisi
+  `static`/`inline`, `float` C by-value, struct tak eksak
+  by-value -- menjadi komentar `// skipped:` yang menyebut
+  alasannya, dan return yang lebih lebar dari `int` C diberi
+  `// note:`. `#include` tidak diikuti, jadi jalankan pada
+  header daun (misalnya `SDL_video.h`, bukan `SDL.h`); hasilnya
+  `.gw` biasa yang dibuktikan `gw check --lib`.
 - **Paket:** manifest `gwejh.json`, lockfile dengan hash SHA-256, dan
   `gw pkg search` / `gw pkg add` dari indeks publik statis. Pemasangan
   hanya menyalin berkas `.gw`; kode paket tidak pernah dijalankan saat

@@ -115,6 +115,10 @@ print(user.greet(), total([1, 2, 3]))
   loop iterations.
 - FFI: `extern "lib" fn name(x: int) -> int`, with `ptr`, record
   structs by value, varargs, and `fn` callbacks.
+  `gw bindgen [--lib NAME] FILE.h` generates the wrapper from a
+  C header subset (prototypes, typedefs, enums, `#define`
+  constants, exact-layout records); the rest is a `// skipped:`
+  comment. `#include` is not followed: use a leaf header.
 - Wasm subset (`gw wasm`): int, float, bool, str, `[int]`, `[str]`,
   records (int/float/bool/str/`[int]`/record/`{str: int}` fields,
   methods, record params/returns), and `{str: int}` maps with

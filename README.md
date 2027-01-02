@@ -225,7 +225,18 @@ externs, raw `ptr_*` memory) is full trust.
   against the system libraries and are ordinary dynamic binaries.
   The self-hosting emitter covers the same surface for libc and
   libm (emitted C links `-lm`); see `examples/ffi.gw` and
-  `selfhost/emit-cases/27-ffi-*.gw`.
+  `selfhost/emit-cases/27-ffi-*.gw`. `gw bindgen [--lib NAME]
+  FILE.h` generates the `extern` wrapper from a C header
+  subset: prototypes (varargs and callbacks included),
+  typedefs, enums and `#define` constants, and records whose
+  fields all have an exact layout (8-byte integers, `double`,
+  pointers, `const char *`). Anything outside the subset --
+  variables, `static`/`inline` definitions, C `float` by
+  value, inexact structs by value -- is a `// skipped:`
+  comment naming the reason, and returns wider than C `int`
+  carry a `// note:`. `#include` is not followed, so run it
+  on a leaf header (for example `SDL_video.h`, not `SDL.h`);
+  the output is ordinary `.gw` that `gw check --lib` proves.
 - **Packages:** `gwejh.json` manifests, a lockfile with SHA-256 hashes,
   and `gw pkg search` / `gw pkg add` against a static public index.
   Installing copies `.gw` files only; package code never runs at install
@@ -274,6 +285,7 @@ externs, raw `ptr_*` memory) is full trust.
 | `gw pkg init\|search\|add\|install\|verify\|list` | Packages |
 | `gw pkg publish [DIR] --registry PATH` | Publish a package to a local registry |
 | `gw bindgen [--component] FILE.wit [-o OUT]` | WIT to `.gw` stubs or component WAT |
+| `gw bindgen [--lib NAME] FILE.h [-o OUT]` | C header to `extern` `.gw` wrapper |
 | `gw bindgen --validate FILE.wat` | Structural check of component WAT |
 | `gw emit-c FILE` | Emit the generated C |
 | `gw wasm FILE` | Emit WebAssembly text (WAT) for the Wasm subset |

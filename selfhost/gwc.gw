@@ -60,6 +60,7 @@
 //   gwc pkg init|search [QUERY]|add NAME [SOURCE [VERSION]]
 //       |install|verify|list|publish [DIR] --registry PATH
 //   gwc bindgen [--component] FILE.wit [-o OUT]
+//   gwc bindgen [--lib NAME] FILE.h [-o OUT]
 //   gwc bindgen --validate FILE.wat
 //   gwc lsp                           language server over stdio
 //
@@ -270,6 +271,7 @@ import "tools/sha256.gw"
 import "tools/pkg-manifest.gw"
 import "tools/pkg.gw"
 import "tools/pkg-publish.gw"
+import "tools/bindgen-header.gw"
 import "tools/bindgen.gw"
 import "tools/bindgen-component.gw"
 import "tools/lsp-advanced.gw"
@@ -363,6 +365,7 @@ fn gwc_usage() -> str {
     + "       gwc eval 'snippet' [--strict-effects] [-- program-args...]\n"
     + "       gwc fmt file.gw [--check] | gwc pkg ... | gwc lsp\n"
     + "       gwc bindgen [--component] file.wit [-o out]"
+    + " | gwc bindgen [--lib name] file.h [-o out]"
     + " | gwc bindgen --validate file.wat\n"
     + "       gwc guide [--mini] | gwc --licenses | gwc --version\n"
     + "  check  type-check the subset, silent or the diagnostic"
@@ -383,7 +386,8 @@ fn gwc_usage() -> str {
     + "  pkg    init|search [QUERY]|add NAME [SOURCE [VERSION]]"
     + "|install|verify|list|publish [DIR] --registry PATH\n"
     + "  bindgen  [--component] FILE.wit [-o OUT] WIT to .gw"
-    + " stubs or component WAT; --validate FILE.wat check\n"
+    + " stubs or component WAT; [--lib NAME] FILE.h C header"
+    + " to extern .gw; --validate FILE.wat check\n"
     + "  lsp    language server over stdio\n"
     + "  guide  runnable syntax guide (--mini for the short form)\n"
     + "  --licenses  TinyCC and musl notices\n"

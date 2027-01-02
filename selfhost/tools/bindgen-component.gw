@@ -717,6 +717,7 @@ fn gwc_wat_validate(src: str) -> GwcWatResult {
 }
 
 // gwc bindgen [--component] FILE.wit [-o OUT]
+// gwc bindgen [--lib NAME] FILE.h [-o OUT]
 // gwc bindgen --validate FILE.wat
 // Flags may repeat and -o may repeat (the last wins), as
 // in the Rust command; there is no '-' stdin form, and
@@ -724,6 +725,7 @@ fn gwc_wat_validate(src: str) -> GwcWatResult {
 fn gwc_cmd_bindgen(argv: [str]) -> void {
     let component = false
     let validate = false
+    let lib = ""
     let input = ""
     let have_input = false
     let output = ""
@@ -735,6 +737,14 @@ fn gwc_cmd_bindgen(argv: [str]) -> void {
             component = true
         } else if arg == "--validate" {
             validate = true
+        } else if arg == "--lib" {
+            if i + 1 >= len(argv) {
+                gwc_write_err("E_CLI --lib needs a"
+                    + " library name\n")
+                exit(1)
+            }
+            lib = argv[i + 1]
+            i += 1
         } else if arg == "-o" {
             if i + 1 >= len(argv) {
                 gwc_write_err("E_CLI -o needs a path\n")
@@ -749,15 +759,49 @@ fn gwc_cmd_bindgen(argv: [str]) -> void {
         } else {
             gwc_write_err("E_CLI use gw bindgen"
                 + " [--component] FILE.wit [-o OUT]"
-                + " | gw bindgen --validate FILE.wat\n")
+                + " | gw bindgen [--lib NAME] FILE.h"
+                + " [-o OUT] | gw bindgen --validate"
+                + " FILE.wat\n")
             exit(1)
         }
         i += 1
     }
     if !have_input {
         gwc_write_err("E_CLI use gw bindgen [--component]"
-            + " FILE.wit [-o OUT]\n")
+            + " FILE.wit [-o OUT] | gw bindgen"
+            + " [--lib NAME] FILE.h [-o OUT]\n")
         exit(1)
+    }
+    let lowered = lower(input)
+    let is_header = ends_with(lowered, ".h")
+        || ends_with(lowered, ".hh")
+        || ends_with(lowered, ".hpp")
+        || ends_with(lowered, ".hxx")
+    if (component || validate) && is_header
+        || lib != "" && !is_header {
+        gwc_write_err("E_CLI --component/--validate take"
+            + " FILE.wit/FILE.wat; --lib takes FILE.h\n")
+        exit(1)
+    }
+    if lib != "" {
+        let lib_ok = len(lib) <= 64
+            && !starts_with(lib, ".")
+        let li = 0
+        while li < len(lib) {
+            let ch = substr(lib, li, li + 1)
+            if index_of("abcdefghijklmnopqrstuvwxyz"
+                + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+                + "_-+. ", ch) < 0 || ch == " " {
+                lib_ok = false
+            }
+            li += 1
+        }
+        if !lib_ok {
+            gwc_write_err("E_CLI --lib needs a plain"
+                + " library name like \"m\" or"
+                + " \"SDL2\"\n")
+            exit(1)
+        }
     }
     if is_dir(input) {
         gwc_write_err("E_IO Is a directory (os error 21)\n")
@@ -785,14 +829,22 @@ fn gwc_cmd_bindgen(argv: [str]) -> void {
             + str(checked.lifts) + " canon lifts)\n")
         return
     }
-    let wit = gwc_wit_parse(source)
-    if wit.error != "" {
-        gwc_write_err(wit.error + "\n")
-        exit(1)
-    }
-    let generated = gwc_wit_emit_gw(wit)
-    if component {
-        generated = gwc_wit_emit_component(wit)
+    let generated = GwcBindgen{text: "", error: "",
+        seen: []}
+    if is_header {
+        let parts = split(replace(input, "\\", "/"), "/")
+        generated.text = gwc_h_generate(source,
+            parts[len(parts) - 1], lib)
+    } else {
+        let wit = gwc_wit_parse(source)
+        if wit.error != "" {
+            gwc_write_err(wit.error + "\n")
+            exit(1)
+        }
+        generated = gwc_wit_emit_gw(wit)
+        if component {
+            generated = gwc_wit_emit_component(wit)
+        }
     }
     if generated.error != "" {
         gwc_write_err(generated.error + "\n")

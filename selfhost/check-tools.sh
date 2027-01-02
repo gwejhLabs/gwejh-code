@@ -293,6 +293,29 @@ EOF
         > "$d/bad.wit"
     printf '(component (export "a" (func $f))\n' \
         > "$d/broken.wat"
+cat > "$d/sample.h" <<'EOF'
+#ifndef SAMPLE_H
+#define SAMPLE_H
+#define SAMPLE_INIT_VIDEO 0x00000020u
+#define SAMPLE_MAX (1 << 10)
+#define SAMPLE_NAME "sample"
+typedef unsigned int sample_flags;
+typedef struct SamplePoint { double x; double y; } SamplePoint;
+typedef struct SampleWindow SampleWindow;
+typedef int (*SampleCmp)(const void *a, const void *b);
+enum SampleMode { SAMPLE_FAST, SAMPLE_PRECISE = 4, SAMPLE_SLOW };
+extern int sample_init(sample_flags flags);
+extern const char *sample_error(void);
+extern void sample_quit(void);
+extern double sample_length(SamplePoint p);
+extern SampleWindow *sample_open(const char *title, int w, int h);
+extern int sample_printf(const char *fmt, ...);
+extern size_t sample_size(void);
+extern float sample_ratio(void);
+extern int sample_count;
+static inline int sample_helper(int x) { return x; }
+#endif
+EOF
 done
 run_case "$work/bind-rust" "$GW" bindgen sample.wit
 run_case "$work/bind-gwc" "$GWC" bindgen sample.wit
@@ -341,6 +364,31 @@ compare_case "bindgen missing" "$work/bind-rust" "$work/bind-gwc"
 run_case "$work/bind-rust" "$GW" bindgen
 run_case "$work/bind-gwc" "$GWC" bindgen
 compare_case "bindgen no input" \
+    "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen --lib sample sample.h
+run_case "$work/bind-gwc" "$GWC" bindgen --lib sample sample.h
+compare_case "bindgen header" "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen sample.h -o wrapper.gw
+run_case "$work/bind-gwc" "$GWC" bindgen sample.h -o wrapper.gw
+compare_case "bindgen header -o wrapper" \
+    "$work/bind-rust" "$work/bind-gwc"
+cmp -s "$work/bind-rust/wrapper.gw" "$work/bind-gwc/wrapper.gw" \
+    || fail "bindgen header wrapper file differs"
+run_case "$work/bind-rust" "$GW" check --lib wrapper.gw
+run_case "$work/bind-gwc" "$GWC" check --lib wrapper.gw
+compare_case "bindgen header wrapper check" \
+    "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen --lib m sample.wit
+run_case "$work/bind-gwc" "$GWC" bindgen --lib m sample.wit
+compare_case "bindgen lib on wit" \
+    "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen --component sample.h
+run_case "$work/bind-gwc" "$GWC" bindgen --component sample.h
+compare_case "bindgen component on header" \
+    "$work/bind-rust" "$work/bind-gwc"
+run_case "$work/bind-rust" "$GW" bindgen --lib
+run_case "$work/bind-gwc" "$GWC" bindgen --lib
+compare_case "bindgen lib no value" \
     "$work/bind-rust" "$work/bind-gwc"
 
 echo "== pkg publish: fresh registry, republish, immutable"

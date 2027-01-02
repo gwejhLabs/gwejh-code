@@ -3290,6 +3290,58 @@ fn bindgen_generates_checkable_gw_and_component_wat() {
 }
 
 #[test]
+fn bindgen_header_generates_checkable_extern_wrapper() {
+    let project = Project::empty();
+    let header = project.0.join("demo.h");
+    fs::write(
+        &header,
+        "#define DEMO_ANSWER 42\n\
+         typedef struct DemoPoint { double x; double y; } DemoPoint;\n\
+         enum DemoMode { DEMO_FAST, DEMO_SLOW = 4 };\n\
+         extern double sqrt(double x);\n\
+         extern const char *demo_name(void);\n\
+         extern float demo_ratio(void);\n",
+    )
+    .unwrap();
+    let generated = project.0.join("demo.gw");
+    let out = execute(
+        Command::new(GW)
+            .args(["bindgen", "--lib", "m"])
+            .arg(&header)
+            .arg("-o")
+            .arg(&generated),
+        true,
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("wrote"));
+    let gw = fs::read_to_string(&generated).unwrap();
+    assert!(gw.contains("const DEMO_ANSWER = 42"), "{gw}");
+    assert!(gw.contains("record DemoPoint { x: float, y: float }"), "{gw}");
+    assert!(gw.contains("const DEMO_SLOW = 4"), "{gw}");
+    assert!(gw.contains("extern \"m\" fn sqrt(x: float) -> float"), "{gw}");
+    assert!(gw.contains("extern \"m\" fn demo_name() -> str"), "{gw}");
+    // C float (f32) by value is outside the subset, named
+    // in a skipped comment instead of guessed.
+    assert!(gw.contains("skipped: return type: C float (f32)"), "{gw}");
+    execute(Command::new(GW).arg("check").arg("--lib").arg(&generated), true);
+    // The wrapper is callable: append a main and run it
+    // against libm.
+    let mut program = gw.clone();
+    program.push_str("print(sqrt(144.0), DEMO_ANSWER)\n");
+    fs::write(&generated, program).unwrap();
+    let out = execute(Command::new(GW).arg("run").arg(&generated), true);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "12.0 42\n");
+    // --lib only takes a header, --component only WIT.
+    execute(
+        Command::new(GW).args(["bindgen", "--lib", "m", "x.wit"]),
+        false,
+    );
+    execute(
+        Command::new(GW).args(["bindgen", "--component"]).arg(&header),
+        false,
+    );
+}
+
+#[test]
 fn pkg_publish_local_registry_roundtrip() {
     let project = Project::empty();
     let registry = project.0.join("registry");

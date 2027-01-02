@@ -610,7 +610,8 @@ grep -qx previous keep-stdin-bin
     && [ ! -e keep-stdin-bin.gw-build-bin ] \
     || fail "build stdin temporary left behind"
 ok "build reads stdin (-o and positional); missing -o matches gw; refusal preserves output"
-# bindgen: WIT to .gw stubs and component WAT, the
+# bindgen: WIT to .gw stubs, component WAT, the C
+# header extern wrapper, the
 # structural validator, and the CLI/parse/IO errors.
 # same_cmd runs gw first, so -o outputs already exist
 # when gwc rewrites them with the same message.
@@ -651,6 +652,29 @@ printf '(component (export "a" (func $f)) (export "a" (func $g)))\n' \
     > dup.wat
 printf '(component (func $f (canon lift (core func $nope))))\n' \
     > lift.wat
+cat > sample.h <<'EOF'
+#ifndef SAMPLE_H
+#define SAMPLE_H
+#define SAMPLE_INIT_VIDEO 0x00000020u
+#define SAMPLE_MAX (1 << 10)
+#define SAMPLE_NAME "sample"
+typedef unsigned int sample_flags;
+typedef struct SamplePoint { double x; double y; } SamplePoint;
+typedef struct SampleWindow SampleWindow;
+typedef int (*SampleCmp)(const void *a, const void *b);
+enum SampleMode { SAMPLE_FAST, SAMPLE_PRECISE = 4, SAMPLE_SLOW };
+extern int sample_init(sample_flags flags);
+extern const char *sample_error(void);
+extern void sample_quit(void);
+extern double sample_length(SamplePoint p);
+extern SampleWindow *sample_open(const char *title, int w, int h);
+extern int sample_printf(const char *fmt, ...);
+extern size_t sample_size(void);
+extern float sample_ratio(void);
+extern int sample_count;
+static inline int sample_helper(int x) { return x; }
+#endif
+EOF
 same_cmd "bindgen gw" empty-stdin.txt bindgen sample.wit
 same_cmd "bindgen component" empty-stdin.txt \
     bindgen --component sample.wit
@@ -683,7 +707,21 @@ same_cmd "bindgen -o no value" empty-stdin.txt \
     bindgen sample.wit -o
 same_cmd "bindgen -o missing dir" empty-stdin.txt \
     bindgen sample.wit -o no/dir/out.gw
-ok "bindgen matches gw (.gw stubs, component WAT, --validate, errors)"
+same_cmd "bindgen header" empty-stdin.txt \
+    bindgen --lib sample sample.h
+same_cmd "bindgen header -o wrapper" empty-stdin.txt \
+    bindgen sample.h -o wrapper.gw
+same_cmd "bindgen header wrapper check" empty-stdin.txt \
+    check --lib wrapper.gw
+same_cmd "bindgen lib on wit" empty-stdin.txt \
+    bindgen --lib m sample.wit
+same_cmd "bindgen component on header" empty-stdin.txt \
+    bindgen --component sample.h
+same_cmd "bindgen lib no value" empty-stdin.txt \
+    bindgen --lib
+same_cmd "bindgen lib bad name" empty-stdin.txt \
+    bindgen --lib 'bad/name' sample.h
+ok "bindgen matches gw (.gw stubs, component WAT, --validate, C header wrapper, errors)"
 # pkg publish: gw publishes fresh, gwc republishes the
 # same registry (descriptions inherited, index rewritten
 # identically), then both refuse changed content for the

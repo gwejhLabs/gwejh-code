@@ -21,6 +21,9 @@
 //! for `wasm-tools validate` on the assembled binary; it is the
 //! check available without that tool, and it never claims more.
 //!
+//! `gw bindgen [--lib NAME] FILE.h` is the C header form; it
+//! lives in `cheader.rs` and generates `extern` declarations.
+//!
 //! Supported WIT subset: `package`, `interface`, `world`,
 //! `record`, `enum`, `variant`, `flags`, `resource` (handle record
 //! plus method stubs), type aliases, `use ... .{...}` (names are
@@ -1381,6 +1384,7 @@ pub fn validate_component(src: &str) -> Result<(usize, usize), String> {
 pub fn command(rest: &[String]) -> Result<u8, String> {
     let mut component = false;
     let mut validate = false;
+    let mut lib = String::new();
     let mut input: Option<String> = None;
     let mut output: Option<PathBuf> = None;
     let mut args = rest.iter();
@@ -1388,6 +1392,12 @@ pub fn command(rest: &[String]) -> Result<u8, String> {
         match arg.as_str() {
             "--component" => component = true,
             "--validate" => validate = true,
+            "--lib" => {
+                lib = args
+                    .next()
+                    .ok_or("E_CLI --lib needs a library name")?
+                    .clone();
+            }
             "-o" => {
                 output = Some(PathBuf::from(
                     args.next().ok_or("E_CLI -o needs a path")?,
@@ -1396,13 +1406,35 @@ pub fn command(rest: &[String]) -> Result<u8, String> {
             _ if input.is_none() && !arg.starts_with('-') => input = Some(arg.clone()),
             _ => {
                 return Err(
-                    "E_CLI use gw bindgen [--component] FILE.wit [-o OUT] | gw bindgen --validate FILE.wat"
+                    "E_CLI use gw bindgen [--component] FILE.wit [-o OUT] | gw bindgen [--lib NAME] FILE.h [-o OUT] | gw bindgen --validate FILE.wat"
                         .into(),
                 )
             }
         }
     }
-    let input = input.ok_or("E_CLI use gw bindgen [--component] FILE.wit [-o OUT]")?;
+    let input = input.ok_or(
+        "E_CLI use gw bindgen [--component] FILE.wit [-o OUT] | gw bindgen [--lib NAME] FILE.h [-o OUT]",
+    )?;
+    let is_header = [".h", ".hh", ".hpp", ".hxx"]
+        .iter()
+        .any(|ext| input.to_ascii_lowercase().ends_with(ext));
+    if (component || validate) && is_header || !lib.is_empty() && !is_header {
+        return Err(
+            "E_CLI --component/--validate take FILE.wit/FILE.wat; --lib takes FILE.h"
+                .into(),
+        );
+    }
+    if !lib.is_empty()
+        && (lib.len() > 64
+            || lib.starts_with('.')
+            || !lib
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '.')))
+    {
+        return Err(
+            "E_CLI --lib needs a plain library name like \"m\" or \"SDL2\"".into(),
+        );
+    }
     let source = fs::read_to_string(&input).map_err(|e| format!("E_IO {e}"))?;
     if validate {
         let (exports, lifts) = validate_component(&source)?;
@@ -1411,8 +1443,16 @@ pub fn command(rest: &[String]) -> Result<u8, String> {
         ))?;
         return Ok(0);
     }
-    let wit = parse_wit(&source)?;
-    let text = if component { emit_component(&wit)? } else { emit_gw(&wit)? };
+    let text = if is_header {
+        let base = input
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(&input);
+        crate::cheader::generate(&source, base, &lib)
+    } else {
+        let wit = parse_wit(&source)?;
+        if component { emit_component(&wit)? } else { emit_gw(&wit)? }
+    };
     match output {
         Some(path) => {
             fs::write(&path, &text).map_err(|e| format!("E_IO {e}"))?;
