@@ -2,19 +2,20 @@
 
 # Gwejh Code
 
-**A statically typed language for command-line programs. On Linux x86-64, one build produces one static executable.**
+**A statically typed language for command-line programs on Android ARM64, Linux x86-64/ARM64, and macOS ARM64. One build produces one executable.**
 
 [![Version](https://img.shields.io/badge/version-2.1.6-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#installation)
+[![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Linux%20%7C%20macOS-lightgrey)](#installation)
 
 English · [Bahasa Indonesia](README.id.md)
 
 Gwejh Code is a small language for command-line programs. Source files end
 in `.gw` and the compiler is called `gw`. On Linux x86-64 a build produces
 a single static executable you can copy to another Linux x86-64 machine and
-run as-is; macOS arm64 and Windows x86-64 build and run programs through a
-system C compiler (see the platform table under Installation). The syntax stays deliberately narrow: one clear way to do each
+run as-is; Android arm64, Linux arm64, and macOS arm64 build and run
+programs through a system C compiler (see the platform table under
+Installation). Windows and 32-bit builds are not published yet. The syntax stays deliberately narrow: one clear way to do each
 task, types checked before anything runs, and errors reported in one line
 with the exact file, line, and column.
 
@@ -41,17 +42,21 @@ hello Rina
 
 ## Installation
 
-Prebuilt `gw` binaries for each platform below are published on the
-[Releases page](https://github.com/gwejhLabs/gwejh-code/releases) from
-version tags, built and smoke-tested in CI (`tools/smoke.py`). Support
-is not equal on every platform yet — this table is the honest state:
+Download the prebuilt `gw` binary for your platform from
+[GitHub Release v2.1.6](https://github.com/gwejhLabs/gwejh-code/releases/tag/v2.1.6)
+(latest releases: <https://github.com/gwejhLabs/gwejh-code/releases>),
+verify it against the matching `.sha256` file or the combined
+`SHA256SUMS`, and check it with `./gw --version`. The command is `gw`
+on every platform. Binaries are built and smoke-tested in CI
+(`tools/smoke.py`) before packaging. Support is not equal on every
+platform yet — this table is the honest state:
 
 | Platform | `gw` binary | `check`/`fmt`/`lsp`/`wasm`/`emit-c` | `run`/`build`/`test`/`eval` | Built programs |
 |---|---|---|---|---|
 | Linux x86-64 | static musl | yes | yes, embedded TinyCC (`--release` needs `cc`) | one static executable |
 | Linux arm64 | static musl | yes | yes, via the system `cc` | normal dynamic executable |
 | macOS arm64 | dynamic | yes | yes, via the system `cc` (Xcode Command Line Tools, `xcode-select --install`) | normal dynamic executable |
-| Windows x86-64 | dynamic | yes | yes, via MinGW-w64 `gcc` or `clang` (`CC` overrides; MSVC `cl` unsupported) | normal `.exe` |
+| Android arm64 | static musl, one bare file (self-host `gw`) | yes | yes, via the system `cc` (Termux clang) | normal dynamic executable |
 
 HTTPS and `std:sql` programs link neither OpenSSL nor SQLite:
 `libssl`/`libsqlite3` are dlopened at the first call, so the
@@ -59,14 +64,24 @@ program builds and starts without them and only that call returns
 a clear `err` naming the missing library. Install OpenSSL
 (`brew install openssl@3` on macOS) / SQLite, or point
 `GW_LIBSSL` / `GW_LIBSQLITE3` at a bundled copy. The Linux
-arm64, macOS, and Windows builds are new: CI builds and smoke-tests
-them on every change and uploads each binary as a CI artifact only
-after its smoke passes, but Linux x86-64 remains the reference
-platform, and the arm64/macOS legs are runner-pending until their
-first green run -- a release archive for them is published only
-when its runner job passed, so its presence is the evidence.
+arm64 and macOS builds are newer than the Linux x86-64 reference
+platform. Release v2.1.6 publishes Android arm64, Linux x86-64,
+Linux arm64, and macOS arm64; a platform archive is published only
+when its CI runner job passed, so its presence is the evidence.
+Windows and 32-bit builds are not published yet: their CI legs are
+not green, so they are not claimed here.
 
-The command is `gw` everywhere. There are two ways to build a
+```sh
+# Linux / macOS: extract the archive for your platform, then
+tar -xzf <archive>.tar.gz
+./gw --version
+
+# Android arm64 (Termux): one bare file
+mv gwejh-code-2.1.6-android-arm64 gw && chmod +x gw
+./gw --version
+```
+
+There are two ways to build a
 compiler from source. The self-host `gw` (internal name
 `gwc`) needs no Rust at all: the repository carries a
 checked-in C seed (`selfhost/seed/`, the C that `gwc` emits for
@@ -78,13 +93,13 @@ already at hand -- built once with a `cc`, or extracted from a
 release `gwc` -- `seed-build.sh --no-cc` bootstraps with no
 system `cc` at all: the payload TinyCC compiles the seed and
 `gwc` self-builds through it (`make seed-no-cc-check` proves
-it in a `PATH` with no `cc`/`gzip`/`tar` present). That path is proven on Linux x86-64; CI also carries
-Linux arm64 and macOS seed jobs running the same proof
-and a Windows job probing the guarded GC root scan plus
-an inventory of the POSIX calls still blocking a Windows
-seed build, none of them yet verified on a runner (see
-`selfhost/seed/README.md`); each seed job uploads its plain
-`gwc` as a CI artifact only after its proof passes. The self-host `gw` is not a
+it in a `PATH` with no `cc`/`gzip`/`tar` present). That path is proven on Linux x86-64, and the
+Linux arm64 self-host archive plus the Android arm64 file in
+Release v2.1.6 are the same seed build published for those
+platforms. A macOS self-host seed archive and any Windows seed
+build are not published yet (see `selfhost/seed/README.md`);
+each seed job uploads its plain `gwc` as a CI artifact only
+after its proof passes. The self-host `gw` is not a
 drop-in Rust `gw` (subset checker/emitter; `emit`/`emit-wasm`
 command names), and the release page publishes it, named
 `gw` inside the archive, as the `linux-x86_64-selfhost` and
@@ -123,7 +138,7 @@ mv gwc gw       # the command is gw; gwc is only the internal build name
 
 To build the Rust `gw` itself you need Rust/Cargo 1.77 or newer.
 Linux also needs GCC, binutils, and GNU Make (TinyCC and musl sources
-are vendored under `vendor/`); macOS and Windows build the frontend
+are vendored under `vendor/`); macOS builds the frontend
 with Cargo alone. The compiler has no external crate dependencies.
 
 ```sh
@@ -348,11 +363,39 @@ produces
   [learning guide](LEARN.id.md), [tutorial](TUTORIAL.id.md)
 - Website: <https://gwejhlabs.github.io/gwejh-code/>
 
+## Performance
+
+The same six workloads in several languages, output checksums
+verified identical, median of 15 whole-process runs including
+startup on a shared lab VPS under load (2.0.8 measurement,
+2027-01-02, `--release` builds; lower is better, milliseconds):
+
+| Workload | gw | Go | Python | Node | Rust | PHP |
+|---|---:|---:|---:|---:|---:|---:|
+| fib(32) recursive | 12.0 | 24.1 | 733.3 | 293.1 | 14.2 | 235.0 |
+| append 500k integers + sum | 8.6 | 32.2 | 141.3 | 336.3 | 9.8 | 47.3 |
+| concatenate 100k x 10 chars | 3.7 | 10.1 | 49.2 | 256.0 | 3.3 | 22.8 |
+| regex find-all 63 KB x 30 | 47.9 | 315.6 | 233.0 | 355.3 | — | 59.7 |
+| map: 100k inserts + lookups | 49.6 | 106.7 | 217.2 | 449.7 | 117.5 | 70.3 |
+| startup (print 1) | 0.8 | 2.2 | 44.9 | 243.6 | 2.9 | 25.3 |
+
+In that run `gw --release` was fastest on fib, append, regex,
+map, and startup, some by narrow margins (append 8.6 against
+Rust 9.8); Rust was faster on concatenation (3.3 against 3.7),
+so there is no fastest-on-everything claim. The goal is a 2x
+margin over the comparison languages on the same workloads;
+that is a target being worked toward, not a claim about
+today's numbers. Absolute numbers shift on a shared machine;
+repeat it on yours: `python3 benchmark/perf.py --runs 15
+--timeout 20`.
+
 ## Status and limitations
 
-Version 2.1.6 is an early release aimed at small CLI programs, with
-Linux x86-64 as the reference platform and macOS/Windows support as
-described under Installation. The limits below are current and
+Version 2.1.6 is an early release aimed at small CLI programs.
+Prebuilt `gw` binaries are published for Android arm64, Linux
+x86-64 (the reference platform), Linux arm64, and macOS arm64;
+Windows and 32-bit builds are not published yet, as described
+under Installation. The limits below are current and
 deliberate; each one is
 stated plainly so you can decide whether the language fits your program.
 

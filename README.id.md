@@ -6,16 +6,17 @@
 
 [![Versi](https://img.shields.io/badge/version-2.1.6-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#instalasi)
+[![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Linux%20%7C%20macOS-lightgrey)](#instalasi)
 
 [English](README.md) · Bahasa Indonesia
 
 Gwejh Code adalah bahasa kecil untuk program command-line. Berkas
 sumbernya berakhiran `.gw` dan compiler-nya bernama `gw`. Di Linux
 x86-64 hasil build-nya satu executable statis yang bisa disalin ke
-mesin Linux x86-64 lain lalu langsung dijalankan; macOS arm64
-dan Windows x86-64 membangun dan menjalankan program lewat compiler
-C sistem (lihat tabel platform di bagian Instalasi). Sintaksnya sengaja sempit: satu cara jelas
+mesin Linux x86-64 lain lalu langsung dijalankan; Android arm64,
+Linux arm64, dan macOS arm64 membangun dan menjalankan program
+lewat compiler C sistem (lihat tabel platform di bagian
+Instalasi). Build Windows dan 32-bit belum diterbitkan. Sintaksnya sengaja sempit: satu cara jelas
 untuk tiap tugas, tipe diperiksa sebelum program jalan, dan pesan galat
 satu baris dengan berkas, baris, dan kolom yang tepat.
 
@@ -42,18 +43,21 @@ halo Rina
 
 ## Instalasi
 
-Binary `gw` jadi untuk tiap platform di bawah diterbitkan di
-[halaman Releases](https://github.com/gwejhLabs/gwejh-code/releases)
-dari tag versi, dibangun dan di-smoke-test di CI (`tools/smoke.py`).
-Dukungannya belum setara di semua platform — tabel ini keadaan
-sebenarnya:
+Unduh binary `gw` jadi untuk platformmu dari
+[GitHub Release v2.1.6](https://github.com/gwejhLabs/gwejh-code/releases/tag/v2.1.6)
+(rilis terbaru: <https://github.com/gwejhLabs/gwejh-code/releases>),
+periksa terhadap berkas `.sha256` pasangannya atau `SHA256SUMS`
+gabungan, lalu cek dengan `./gw --version`. Perintahnya `gw` di
+semua platform. Binary dibangun dan di-smoke-test di CI
+(`tools/smoke.py`) sebelum dikemas. Dukungannya belum setara di
+semua platform — tabel ini keadaan sebenarnya:
 
 | Platform | Binary `gw` | `check`/`fmt`/`lsp`/`wasm`/`emit-c` | `run`/`build`/`test`/`eval` | Program hasil build |
 |---|---|---|---|---|
 | Linux x86-64 | musl statis | ya | ya, TinyCC tertanam (`--release` butuh `cc`) | satu executable statis |
 | Linux arm64 | musl statis | ya | ya, lewat `cc` sistem | executable dinamis biasa |
 | macOS arm64 | dinamis | ya | ya, lewat `cc` sistem (Xcode Command Line Tools, `xcode-select --install`) | executable dinamis biasa |
-| Windows x86-64 | dinamis | ya | ya, lewat `gcc` MinGW-w64 atau `clang` (`CC` menimpa; MSVC `cl` tidak didukung) | `.exe` biasa |
+| Android arm64 | musl statis, satu berkas polos (`gw` self-host) | ya | ya, lewat `cc` sistem (clang Termux) | executable dinamis biasa |
 
 Program HTTPS dan `std:sql` tidak menautkan OpenSSL maupun SQLite:
 `libssl`/`libsqlite3` di-dlopen pada panggilan pertama, jadi
@@ -62,15 +66,24 @@ panggilan itu yang mengembalikan `err` jelas yang menyebut
 library yang hilang. Pasang OpenSSL (`brew install openssl@3`
 di macOS) / SQLite, atau arahkan `GW_LIBSSL` / `GW_LIBSQLITE3`
 ke salinan yang dibundel. Build Linux
-arm64, macOS, dan Windows masih baru: CI membangun dan
-men-smoke-test-nya di tiap perubahan dan mengunggah tiap binary
-sebagai artefak CI hanya sesudah smoke-nya lolos, tetapi Linux
-x86-64 tetap platform acuannya, dan leg arm64/macOS masih
-runner-pending sampai run hijau pertamanya -- arsip rilis untuk
-mereka hanya diterbitkan bila job runner-nya lolos, jadi
-keberadaannya adalah buktinya.
+arm64 dan macOS lebih baru dari platform acuan Linux x86-64.
+Release v2.1.6 menerbitkan Android arm64, Linux x86-64, Linux
+arm64, dan macOS arm64; arsip platform hanya diterbitkan bila
+job runner CI-nya lolos, jadi keberadaannya adalah buktinya.
+Build Windows dan 32-bit belum diterbitkan: leg CI-nya belum
+hijau, jadi belum diklaim di sini.
 
-Perintahnya `gw` di mana-mana. Ada dua cara membangun
+```sh
+# Linux / macOS: ekstrak arsip untuk platformmu, lalu
+tar -xzf <arsip>.tar.gz
+./gw --version
+
+# Android arm64 (Termux): satu berkas polos
+mv gwejh-code-2.1.6-android-arm64 gw && chmod +x gw
+./gw --version
+```
+
+Ada dua cara membangun
 compiler dari sumber. `gw` self-host (nama internal
 `gwc`) tidak butuh Rust sama sekali: repo ini membawa seed
 C yang ter-check-in (`selfhost/seed/`, C hasil emit `gwc` untuk
@@ -125,8 +138,8 @@ mv gwc gw       # perintahnya gw; gwc hanya nama build internal
 
 Untuk membangun `gw` Rust-nya sendiri butuh Rust/Cargo 1.77 atau
 lebih baru. Linux juga butuh GCC, binutils, dan GNU Make (sumber
-TinyCC dan musl sudah disertakan di `vendor/`); macOS dan Windows
-membangun frontend-nya hanya dengan Cargo. Compiler-nya tidak punya
+TinyCC dan musl sudah disertakan di `vendor/`); macOS membangun
+frontend-nya hanya dengan Cargo. Compiler-nya tidak punya
 dependensi crate eksternal.
 
 ```sh
@@ -309,11 +322,38 @@ self-host
   [language guide](LEARN.md)
 - Website: <https://gwejhlabs.github.io/gwejh-code/>
 
+## Performa
+
+Enam beban yang sama di beberapa bahasa, checksum keluaran
+terverifikasi sama, median 15 kali jalan proses utuh termasuk
+startup di VPS lab bersama yang sedang berbeban (pengukuran
+2.0.8, 2027-01-02, build `--release`; lebih kecil lebih baik,
+milidetik):
+
+| Beban | gw | Go | Python | Node | Rust | PHP |
+|---|---:|---:|---:|---:|---:|---:|
+| fib(32) rekursif | 12,0 | 24,1 | 733,3 | 293,1 | 14,2 | 235,0 |
+| append 500k integer + sum | 8,6 | 32,2 | 141,3 | 336,3 | 9,8 | 47,3 |
+| gabung 100k x 10 karakter | 3,7 | 10,1 | 49,2 | 256,0 | 3,3 | 22,8 |
+| regex find-all 63 KB x 30 | 47,9 | 315,6 | 233,0 | 355,3 | — | 59,7 |
+| map: 100k insert + lookup | 49,6 | 106,7 | 217,2 | 449,7 | 117,5 | 70,3 |
+| startup (print 1) | 0,8 | 2,2 | 44,9 | 243,6 | 2,9 | 25,3 |
+
+Pada pengukuran itu `gw --release` tercepat di fib, append,
+regex, map, dan startup, sebagian dengan selisih tipis (append
+8,6 lawan Rust 9,8); Rust lebih cepat di penggabungan string
+(3,3 lawan 3,7), jadi tidak ada klaim tercepat di semua beban.
+Targetnya margin 2 kali lipat dari bahasa pembanding pada beban
+yang sama; itu tujuan yang sedang dikejar, bukan klaim hasil
+hari ini. Angka absolut bergeser di mesin bersama; ulangi di
+mesinmu: `python3 benchmark/perf.py --runs 15 --timeout 20`.
+
 ## Status dan batasan
 
-Versi 2.1.6 adalah rilis awal untuk program CLI kecil, dengan Linux
-x86-64 sebagai platform acuan dan dukungan macOS/Windows seperti
-dijelaskan di bagian Instalasi.
+Versi 2.1.6 adalah rilis awal untuk program CLI kecil. Binary
+`gw` jadi terbit untuk Android arm64, Linux x86-64 (platform
+acuan), Linux arm64, dan macOS arm64; build Windows dan 32-bit
+belum diterbitkan, seperti dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 

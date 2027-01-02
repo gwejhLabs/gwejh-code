@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0E2A5E">
 <title>Gwejh Code — a statically typed language with one static executable</title>
-<meta name="description" content="Gwejh Code 2.1.6: a statically typed language for Linux x86-64 CLI programs. Builds to one static executable. Its parser, checker, and C emitter are written in Gwejh Code itself, and the emitter compiles itself to a fixed point.">
+<meta name="description" content="Gwejh Code 2.1.6: a statically typed language for CLI programs on Android ARM64, Linux x86-64/ARM64, and macOS ARM64. Prebuilt gw binaries on GitHub Releases; one build produces one executable.">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Gwejh Code">
 <meta property="og:title" content="Gwejh Code — a statically typed language with one static executable">
-<meta property="og:description" content="A statically typed language for Linux x86-64 CLI programs. One build, one static executable.">
+<meta property="og:description" content="A statically typed language for CLI programs on Android ARM64, Linux x86-64/ARM64, and macOS ARM64. Download the gw binary.">
 <meta property="og:url" content="https://gwejhlabs.github.io/gwejh-code/">
 <meta property="og:image" content="https://gwejhlabs.github.io/gwejh-code/og-winter.png">
 <meta property="og:image:secure_url" content="https://gwejhlabs.github.io/gwejh-code/og-winter.png">
@@ -20,7 +20,7 @@
 <meta property="og:image:alt" content="GWEJH CODE wordmark with a G prompt mark on a blue blueprint background">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Gwejh Code — a statically typed language with one static executable">
-<meta name="twitter:description" content="A statically typed language for Linux x86-64 CLI programs. One build, one static executable.">
+<meta name="twitter:description" content="A statically typed language for CLI programs on Android ARM64, Linux x86-64/ARM64, and macOS ARM64. Download the gw binary.">
 <meta name="twitter:image" content="https://gwejhlabs.github.io/gwejh-code/og-winter.png">
 <style>
 :root{
@@ -52,11 +52,11 @@ color:var(--amber-ink);font-weight:700;padding:10px 16px;z-index:99}
 .wrap{max-width:1180px;margin:0 auto;padding:0 20px}
 .masthead{background:var(--blueprint-deep);border-bottom:3px solid var(--amber)}
 .mast-in{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;
-padding-top:12px;padding-bottom:12px}
-.wordmark{display:inline-flex;align-items:center;gap:10px;font-family:var(--mono);font-weight:700;font-size:1.3rem;
+padding-top:46px;padding-bottom:12px}
+.wordmark{display:inline-flex;flex:none;max-width:100%;align-items:center;gap:10px;font-family:var(--mono);font-weight:700;font-size:1.3rem;
 letter-spacing:-.02em;color:var(--ink);text-decoration:none}
 .wordmark b{color:var(--amber)}
-.wordmark img{display:block;height:44px;width:auto;max-width:72vw}
+.wordmark img{display:block;height:auto;width:min(202px,72vw)}
 .mast-meta{font-family:var(--mono);font-size:.8rem;color:var(--muted);
 border-left:2px solid var(--line);padding-left:14px}
 nav.main{display:flex;flex-wrap:wrap;gap:6px 20px;margin-left:auto;
@@ -81,6 +81,7 @@ box-shadow:inset 0 -.14em 0 rgba(255,197,49,.35)}
 .lead{font-size:1.13rem;max-width:min(34em,100%);color:var(--ink);overflow-wrap:break-word}
 .lead+.lead{margin-top:12px;color:var(--muted)}
 .actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px;max-width:100%}
+.actions-note{font-size:.92rem;color:var(--muted);margin-top:12px;max-width:34em}
 .btn{display:inline-block;max-width:100%;overflow-wrap:break-word;padding:11px 18px;font-weight:800;
 text-decoration:none;border:2px solid var(--ink)}
 .btn-main{background:var(--amber);border-color:var(--amber);
@@ -205,7 +206,7 @@ nav.main{margin-left:auto}
 }
 @media(max-width:859px){
 .wrap{padding:0 14px}
-.mast-in{gap:8px 14px;padding-top:10px;padding-bottom:10px}
+.mast-in{gap:8px 14px;padding-top:40px;padding-bottom:10px}
 nav.main{order:3;width:100%}
 .hero{padding:28px 0 32px}
 .hero-grid{gap:28px}
@@ -255,7 +256,7 @@ data-id="Lewati ke isi" data-en="Skip to content">Skip to content</a>
 <div class="wrap mast-in">
 <a class="wordmark" href="#home" aria-label="Gwejh Code home"><img src="logo.svg" alt="Gwejh Code" width="202" height="44"></a>
 <span class="winter-tag" data-id="edisi winter" data-en="winter edition">winter edition</span>
-<span class="mast-meta">v2.1.6 · Linux x86-64 · Apache-2.0</span>
+<span class="mast-meta">v2.1.6 · Android ARM64 · Linux x86-64/ARM64 · macOS ARM64 · Apache-2.0</span>
 <nav class="main" aria-label="Main">
 <a href="#language" data-id="Bahasa" data-en="Language">Language</a>
 <a href="#selfhost" data-id="Self-hosting" data-en="Self-hosting">Self-hosting</a>
@@ -281,17 +282,27 @@ data-en="Write CLI programs. Ship">Write CLI programs. Ship</span>
 <em data-id="satu executable statis."
 data-en="one static executable.">one static executable.</em></h1>
 <p class="lead"
-data-id="Gwejh Code adalah bahasa bertipe statis untuk program baris perintah di Linux x86-64. Satu build menghasilkan satu executable statis yang bisa disalin ke mesin lain dan langsung jalan."
-data-en="Gwejh Code is a statically typed language for command-line programs on Linux x86-64. One build produces one static executable you can copy to another machine and run as-is.">Gwejh Code is a statically typed language for command-line programs on Linux x86-64. One build produces one static executable you can copy to another machine and run as-is.</p>
+data-id="Gwejh Code adalah bahasa bertipe statis untuk program baris perintah di Android ARM64, Linux x86-64/ARM64, dan macOS ARM64. Satu build menghasilkan satu executable; di Linux x86-64
+executable itu statis dan bisa disalin ke mesin lain lalu langsung jalan."
+data-en="Gwejh Code is a statically typed language for command-line programs on Android ARM64, Linux x86-64/ARM64, and macOS ARM64. One build produces one executable; on Linux x86-64 it is
+static, so you can copy it to another machine and run it as-is.">Gwejh Code is a statically typed language for command-line programs on Android ARM64, Linux x86-64/ARM64, and macOS ARM64.
+One build produces one executable; on Linux x86-64 it is static, so you can copy it to another machine and run it as-is.</p>
 <p class="lead"
 data-id="Sintaksnya sengaja sempit: satu cara jelas untuk tiap tugas, tipe diperiksa sebelum program jalan, error satu baris berisi berkas, baris, dan kolom yang tepat. Kode mudah ditulis manusia, mudah diperiksa AI."
-data-en="The syntax stays deliberately narrow: one clear way per task, types checked before anything runs, errors in one line with exact file, line, and column. Easy for people to write, easy for AI to check.">The syntax stays deliberately narrow: one clear way per task, types checked before anything runs, errors in one line with exact file, line, and column. Easy for people to write, easy for AI to check.</p>
+data-en="The syntax stays deliberately narrow: one clear way per task, types checked before anything runs, errors in one line with exact file, line, and column. Easy for people to write,
+easy for AI to check.">The syntax stays deliberately narrow: one clear way per task, types checked before anything runs, errors in one line with exact file, line, and column. Easy for
+people to write, easy for AI to check.</p>
 <div class="actions">
-<a class="btn btn-main" href="#installation"
-data-id="Build dari sumber" data-en="Build from source">Build from source</a>
+<a class="btn btn-main" href="https://github.com/gwejhLabs/gwejh-code/releases/tag/v2.1.6"
+data-id="Unduh gw (v2.1.6)" data-en="Download gw (v2.1.6)">Download gw (v2.1.6)</a>
 <a class="btn btn-ghost" href="learn.html"
 data-id="Baca panduan belajar" data-en="Read the learning guide">Read the learning guide</a>
 </div>
+<p class="actions-note"
+data-id="Binary jadi untuk Android ARM64, Linux x86-64/ARM64, dan macOS ARM64 ada di GitHub Releases. Windows dan 32-bit belum diterbitkan. Cara pasangnya di bagian Instalasi."
+data-en="Prebuilt binaries for Android ARM64, Linux x86-64/ARM64, and macOS ARM64 are on GitHub Releases. Windows and 32-bit builds are not published yet. Install steps are under
+Installation.">Prebuilt binaries for Android ARM64, Linux x86-64/ARM64, and macOS ARM64 are on GitHub Releases. Windows and 32-bit builds are not published yet. Install steps are under
+Installation.</p>
 </div>
 <div>
 <figure class="specimen">
@@ -317,7 +328,8 @@ hello Rina
 </figure>
 <p class="spec-note"
 data-id="Record dengan method dan nilai bawaan field, parameter rest, dan comprehension dalam tiga belas baris. Contoh lain yang bisa langsung dijalankan ada di folder examples/ repositori."
-data-en="A record with a method and a field default, a rest parameter, and a comprehension in thirteen lines. More runnable examples live in the repository's examples/ folder.">A record with a method and a field default, a rest parameter, and a comprehension in thirteen lines. More runnable examples live in the repository's examples/ folder.</p>
+data-en="A record with a method and a field default, a rest parameter, and a comprehension in thirteen lines. More runnable examples live in the repository's examples/ folder.">A record
+with a method and a field default, a rest parameter, and a comprehension in thirteen lines. More runnable examples live in the repository's examples/ folder.</p>
 </div>
 </div>
 </div>
@@ -422,7 +434,8 @@ data-en="cannot make a program stop responding.">cannot make a program stop resp
 <div class="def">
 <h3 data-id="Pustaka standar" data-en="Standard library">Standard library</h3>
 <p><span data-id="Teks dan array, JSON berbatas ukuran dan kedalaman, tanggal, base64, SHA-1/256/512, HMAC, AES-GCM/CBC, X25519, zlib/gzip berbatas keluaran, berkas dengan tulis atomik, TCP, dan"
-data-en="Text and arrays, size- and depth-bounded JSON, dates, base64, SHA-1/256/512, HMAC, AES-GCM/CBC, X25519, output-capped zlib/gzip, files with atomic writes, TCP, and">Text and arrays, size- and depth-bounded JSON, dates, base64, SHA-1/256/512, HMAC, AES-GCM/CBC, X25519, output-capped zlib/gzip, files with atomic writes, TCP, and</span>
+data-en="Text and arrays, size- and depth-bounded JSON, dates, base64, SHA-1/256/512, HMAC, AES-GCM/CBC, X25519, output-capped zlib/gzip, files with atomic writes, TCP, and">Text and
+arrays, size- and depth-bounded JSON, dates, base64, SHA-1/256/512, HMAC, AES-GCM/CBC, X25519, output-capped zlib/gzip, files with atomic writes, TCP, and</span>
 <code>run_cmd</code>
 <span data-id="untuk subprocess tanpa shell, lengkap dengan batas waktu dan keluaran. Modulnya antara lain"
 data-en="for subprocesses without a shell, with timeout and output limits. Modules include">for subprocesses without a shell, with timeout and output limits. Modules include</span>
@@ -448,8 +461,12 @@ data-en="manifest and a SHA-256 lockfile, and package code never runs at install
 <h2 id="selfhost-h" data-id="Pengembangan compiler"
 data-en="Compiler development">Compiler development</h2></div>
 <p class="sec-intro"
-data-id="Folder selfhost/ berisi lexer, parser, checker, dan emitter C yang ditulis dalam Gwejh Code, dipecah jadi modul pendek. Binary gwc pertama dibangun dari seed C ter-check-in hanya dengan cc + gzip, tanpa bootstrap Rust; emitter-nya mencapai titik tetap mengompilasi dirinya sendiri. Tabel di bawah mencatat cakupan saat ini."
-data-en="The selfhost/ folder holds a lexer, parser, checker, and C emitter written in Gwejh Code, split into short modules. The first gwc binary builds from the checked-in C seed with cc + gzip only, no Rust bootstrap; the emitter reaches a fixed point compiling itself. The table below records the current coverage.">The selfhost/ folder holds a lexer, parser, checker, and C emitter written in Gwejh Code, split into short modules. The first gwc binary builds from the checked-in C seed with cc + gzip only, no Rust bootstrap; the emitter reaches a fixed point compiling itself. The table below records the current coverage.</p>
+data-id="Folder selfhost/ berisi lexer, parser, checker, dan emitter C yang ditulis dalam Gwejh Code, dipecah jadi modul pendek. Binary gwc pertama dibangun dari seed C ter-check-in hanya
+dengan cc + gzip, tanpa bootstrap Rust; emitter-nya mencapai titik tetap mengompilasi dirinya sendiri. Tabel di bawah mencatat cakupan saat ini."
+data-en="The selfhost/ folder holds a lexer, parser, checker, and C emitter written in Gwejh Code, split into short modules. The first gwc binary builds from the checked-in C seed with cc +
+gzip only, no Rust bootstrap; the emitter reaches a fixed point compiling itself. The table below records the current coverage.">The selfhost/ folder holds a lexer, parser, checker, and C
+emitter written in Gwejh Code, split into short modules. The first gwc binary builds from the checked-in C seed with cc + gzip only, no Rust bootstrap; the emitter reaches a fixed point
+compiling itself. The table below records the current coverage.</p>
 <div class="table-scroll">
 <table>
 <thead><tr>
@@ -469,21 +486,59 @@ data-en="AST byte-identical to gw ast on 165 files, including its own source.">A
 <tr><td>Checker</td>
 <td><span class="status part" data-id="subset" data-en="subset">subset</span></td>
 <td data-id="Memeriksa sumbernya sendiri dan sepakat dengan gw check pada 421 kasus paritas. Builtin di luar tabelnya bertipe unknown."
-data-en="Checks its own source and agrees with gw check on 421 parity cases. Builtins outside its table type as unknown.">Checks its own source and agrees with gw check on 421 parity cases. Builtins outside its table type as unknown.</td></tr>
+data-en="Checks its own source and agrees with gw check on 421 parity cases. Builtins outside its table type as unknown.">Checks its own source and agrees with gw check on 421 parity cases.
+Builtins outside its table type as unknown.</td></tr>
 <tr><td>Emitter C</td>
 <td><span class="status part" data-id="subset" data-en="subset">subset</span></td>
-<td data-id="Di 1.9.3 mencakup method scheduler dan select_recv, parameter variadic/spread, destrukturisasi record, format(), keluarga regex dinamis penuh di inti NFA/Pike native, JSON dan Json.obj, std:http, record objek dan generik konkret FFI, dan string NUL runtime/const. Korpus: 151 kasus positif cocok gw run byte-per-byte, 42 ditolak jelas; semua 49 contoh lulus (49/49)."
-data-en="In 1.9.3 it covers the scheduler methods and select_recv, variadic parameters/spread, record destructuring, format(), the full dynamic regex family over the native NFA/Pike core, JSON and Json.obj, std:http, FFI object and concrete generic records, and runtime/const NUL strings. Corpus: 151 positive cases match gw run byte for byte, 42 rejected clearly; all 49 examples pass (49/49).">In 1.9.3 it covers the scheduler methods and select_recv, variadic parameters/spread, record destructuring, format(), the full dynamic regex family over the native NFA/Pike core, JSON and Json.obj, std:http, FFI object and concrete generic records, and runtime/const NUL strings. Corpus: 151 positive cases match gw run byte for byte, 42 rejected clearly; all 49 examples pass (49/49).</td></tr>
+<td data-id="Di 1.9.3 mencakup method scheduler dan select_recv, parameter variadic/spread, destrukturisasi record, format(), keluarga regex dinamis penuh di inti NFA/Pike native, JSON dan
+Json.obj, std:http, record objek dan generik konkret FFI, dan string NUL runtime/const. Korpus: 151 kasus positif cocok gw run byte-per-byte, 42 ditolak jelas; semua 49 contoh lulus
+(49/49)."
+data-en="In 1.9.3 it covers the scheduler methods and select_recv, variadic parameters/spread, record destructuring, format(), the full dynamic regex family over the native NFA/Pike core,
+JSON and Json.obj, std:http, FFI object and concrete generic records, and runtime/const NUL strings. Corpus: 151 positive cases match gw run byte for byte, 42 rejected clearly; all 49
+examples pass (49/49).">In 1.9.3 it covers the scheduler methods and select_recv, variadic parameters/spread, record destructuring, format(), the full dynamic regex family over the native
+NFA/Pike core, JSON and Json.obj, std:http, FFI object and concrete generic records, and runtime/const NUL strings. Corpus: 151 positive cases match gw run byte for byte, 42 rejected
+clearly; all 49 examples pass (49/49).</td></tr>
 <tr><td data-id="Kompilasi diri" data-en="Self-compilation">Self-compilation</td>
 <td><span class="status done" data-id="titik tetap emitter" data-en="emitter fixed point">emitter fixed point</span></td>
 <td data-id="Emitter mengompilasi dirinya dua kali, output C identik byte-per-byte (2.851.864 byte). Checker dan parser juga lulus emit + cc pada fixture; driver juga lulus (run_cmd)."
-data-en="The emitter compiles itself twice with byte-identical C output (2,851,864 bytes). Checker and parser also pass emit + cc on the fixture; the driver passes too (run_cmd).">The emitter compiles itself twice with byte-identical C output (2,851,864 bytes). Checker and parser also pass emit + cc on the fixture; the driver passes too (run_cmd).</td></tr>
+data-en="The emitter compiles itself twice with byte-identical C output (2,851,864 bytes). Checker and parser also pass emit + cc on the fixture; the driver passes too (run_cmd).">The
+emitter compiles itself twice with byte-identical C output (2,851,864 bytes). Checker and parser also pass emit + cc on the fixture; the driver passes too (run_cmd).</td></tr>
 </tbody>
 </table>
 </div>
 <div class="note">
-<p data-id="Sejak 1.7.2 ada gwc.gw: satu compiler .gw terpadu (check + emit + cc + run) yang membangun dirinya sampai titik tetap. Ia subset, bukan pengganti penuh gw, tapi sejak 1.7.9 binary pertamanya dibangun dari seed C ter-check-in hanya dengan cc + gzip, tanpa Rust; seed 1.9.8 berukuran 6.630.161 byte C, 1.035.849 ter-gzip, SHA-256 terverifikasi. Di 1.9.4 gwc membawa permukaan driver setara gw (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib dan check biasa yang diam saat sukses, stdin untuk run/build, build --target aarch64), fmt, pkg lokal/git/registry, lsp penuh (diagnostik 191/191 persis saat terakhir diukur), emit-wasm luas (generik, inheritance/interface/trait, import, capture by reference, slicing/spread/comprehension, parameter rest, async/spawn/channel eager, throw/catch/finally, nilai bytes, type_name, extern umum sebagai import host env.&lt;nama&gt;, std:queue, std:http lewat import host dengan http_serve di dalam modul, builtin tcp/clock/fs sebagai import host, method scheduler channel dan select_recv, future.ready()/wait(ms), builtin ptr di atas linear memory, throw read_file host yang tertangkap, nilai fungsi rest, fungsi async dan berparameter default sebagai nilai, env_get sebagai host import env.env_get, builtin host di dalam lambda, run_cmd/run_cmd_input sebagai host import env.run_cmd; mencetak ptr ditolak), dan build native --release/--static/--target aarch64 dengan cache SHA-256; satu berkas gwc membawa payload TinyCC/musl tertanam di dalamnya (arsip tempelan, SHA-256 terverifikasi, inflate murni .gw, ekstraksi cache atomik), jadi build/run tidak butuh cc sistem dan tidak butuh apa pun di samping gwc, selalu binary musl statis; gwc polos jatuh kembali ke direktori pendamping gwc-payload/, lalu cc sistem, dan build payload tanpa optimasi, garbage collection section, atau stripping; titik tetapnya 6.630.161 byte identik, dan sisa penolakannya dicatat di selfhost/PARITY.md."
-data-en="Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point. It is a subset, not a full gw replacement, but since 1.7.9 its first binary builds from the checked-in C seed with cc + gzip only, no Rust; the 1.9.8 seed is 6,630,161 bytes of C, 1,035,849 gzipped, SHA-256 verified. In 1.9.4 gwc carries the gw-equal driver surface (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib and a plain check silent on success, stdin for run/build, build --target aarch64), fmt, local/git/registry pkg, a full lsp (diagnostics 191/191 exact when last measured), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, throw/catch/finally, bytes values, type_name, general externs as env.&lt;name&gt; host imports, std:queue, std:http through host imports with http_serve in-module, tcp/clock/fs builtins as host imports, channel scheduler methods and select_recv, future.ready()/wait(ms), the ptr builtins over linear memory, a catchable host read_file throw, rest-function values, async and defaulted functions as values, env_get as the env.env_get host import, host builtins in lambdas, run_cmd/run_cmd_input as the env.run_cmd host import; printing a ptr refused), and native --release/--static/--target aarch64 builds with a SHA-256 cache; the single gwc file carries the TinyCC/musl payload embedded in it (appended archive, SHA-256 verified, pure-.gw inflate, atomic cache extraction), so build/run need no system cc and nothing beside gwc, always a static musl binary; a plain gwc falls back to a companion gwc-payload/ directory, then a system cc, and payload builds get no optimization, section garbage collection, or stripping; its fixed point is 6,630,161 byte-identical bytes, and the remaining rejects are recorded in selfhost/PARITY.md.">Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point. It is a subset, not a full gw replacement, but since 1.7.9 its first binary builds from the checked-in C seed with cc + gzip only, no Rust; the 1.9.8 seed is 6,630,161 bytes of C, 1,035,849 gzipped, SHA-256 verified. In 1.9.4 gwc carries the gw-equal driver surface (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib and a plain check silent on success, stdin for run/build, build --target aarch64), fmt, local/git/registry pkg, a full lsp (diagnostics 191/191 exact when last measured), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, throw/catch/finally, bytes values, type_name, general externs as env.&lt;name&gt; host imports, std:queue, std:http through host imports with http_serve in-module, tcp/clock/fs builtins as host imports, channel scheduler methods and select_recv, future.ready()/wait(ms), the ptr builtins over linear memory, a catchable host read_file throw; rest-function values, async and defaulted functions as values, env_get as the env.env_get host import, host builtins in lambdas, and run_cmd/run_cmd_input as the env.run_cmd host import; printing a ptr refused), and native --release/--static/--target aarch64 builds with a SHA-256 cache; the single gwc file carries the TinyCC/musl payload embedded in it (appended archive, SHA-256 verified, pure-.gw inflate, atomic cache extraction), so build/run need no system cc and nothing beside gwc, always a static musl binary; a plain gwc falls back to a companion gwc-payload/ directory, then a system cc, and payload builds get no optimization, section garbage collection, or stripping; its fixed point is 6,630,161 byte-identical bytes, and the remaining rejects are recorded in selfhost/PARITY.md.</p>
+<p data-id="Sejak 1.7.2 ada gwc.gw: satu compiler .gw terpadu (check + emit + cc + run) yang membangun dirinya sampai titik tetap. Ia subset, bukan pengganti penuh gw, tapi sejak 1.7.9
+binary pertamanya dibangun dari seed C ter-check-in hanya dengan cc + gzip, tanpa Rust; seed 1.9.8 berukuran 6.630.161 byte C, 1.035.849 ter-gzip, SHA-256 terverifikasi. Di 1.9.4 gwc
+membawa permukaan driver setara gw (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib dan check biasa yang diam saat sukses, stdin untuk run/build, build
+--target aarch64), fmt, pkg lokal/git/registry, lsp penuh (diagnostik 191/191 persis saat terakhir diukur), emit-wasm luas (generik, inheritance/interface/trait, import, capture by
+reference, slicing/spread/comprehension, parameter rest, async/spawn/channel eager, throw/catch/finally, nilai bytes, type_name, extern umum sebagai import host env.&lt;nama&gt;, std:queue,
+std:http lewat import host dengan http_serve di dalam modul, builtin tcp/clock/fs sebagai import host, method scheduler channel dan select_recv, future.ready()/wait(ms), builtin ptr di atas
+linear memory, throw read_file host yang tertangkap, nilai fungsi rest, fungsi async dan berparameter default sebagai nilai, env_get sebagai host import env.env_get, builtin host di dalam
+lambda, run_cmd/run_cmd_input sebagai host import env.run_cmd; mencetak ptr ditolak), dan build native --release/--static/--target aarch64 dengan cache SHA-256; satu berkas gwc membawa
+payload TinyCC/musl tertanam di dalamnya (arsip tempelan, SHA-256 terverifikasi, inflate murni .gw, ekstraksi cache atomik), jadi build/run tidak butuh cc sistem dan tidak butuh apa pun di
+samping gwc, selalu binary musl statis; gwc polos jatuh kembali ke direktori pendamping gwc-payload/, lalu cc sistem, dan build payload tanpa optimasi, garbage collection section, atau
+stripping; titik tetapnya 6.630.161 byte identik, dan sisa penolakannya dicatat di selfhost/PARITY.md."
+data-en="Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that builds itself to a fixed point. It is a subset, not a full gw replacement, but since 1.7.9 its
+first binary builds from the checked-in C seed with cc + gzip only, no Rust; the 1.9.8 seed is 6,630,161 bytes of C, 1,035,849 gzipped, SHA-256 verified. In 1.9.4 gwc carries the gw-equal
+driver surface (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib and a plain check silent on success, stdin for run/build, build --target aarch64), fmt,
+local/git/registry pkg, a full lsp (diagnostics 191/191 exact when last measured), a wide emit-wasm (generics, inheritance/interfaces/traits, imports, by-reference capture,
+slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, throw/catch/finally, bytes values, type_name, general externs as env.&lt;name&gt; host imports, std:queue,
+std:http through host imports with http_serve in-module, tcp/clock/fs builtins as host imports, channel scheduler methods and select_recv, future.ready()/wait(ms), the ptr builtins over
+linear memory, a catchable host read_file throw, rest-function values, async and defaulted functions as values, env_get as the env.env_get host import, host builtins in lambdas,
+run_cmd/run_cmd_input as the env.run_cmd host import; printing a ptr refused), and native --release/--static/--target aarch64 builds with a SHA-256 cache; the single gwc file carries the
+TinyCC/musl payload embedded in it (appended archive, SHA-256 verified, pure-.gw inflate, atomic cache extraction), so build/run need no system cc and nothing beside gwc, always a static
+musl binary; a plain gwc falls back to a companion gwc-payload/ directory, then a system cc, and payload builds get no optimization, section garbage collection, or stripping; its fixed
+point is 6,630,161 byte-identical bytes, and the remaining rejects are recorded in selfhost/PARITY.md.">Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + cc + run) that
+builds itself to a fixed point. It is a subset, not a full gw replacement, but since 1.7.9 its first binary builds from the checked-in C seed with cc + gzip only, no Rust; the 1.9.8 seed is
+6,630,161 bytes of C, 1,035,849 gzipped, SHA-256 verified. In 1.9.4 gwc carries the gw-equal driver surface (eval, test, fuzz, signatures, guide, --licenses, --version, check --json/--lib
+and a plain check silent on success, stdin for run/build, build --target aarch64), fmt, local/git/registry pkg, a full lsp (diagnostics 191/191 exact when last measured), a wide emit-wasm
+(generics, inheritance/interfaces/traits, imports, by-reference capture, slicing/spread/comprehensions, rest parameters, eager async/spawn/channel, throw/catch/finally, bytes values,
+type_name, general externs as env.&lt;name&gt; host imports, std:queue, std:http through host imports with http_serve in-module, tcp/clock/fs builtins as host imports, channel scheduler
+methods and select_recv, future.ready()/wait(ms), the ptr builtins over linear memory, a catchable host read_file throw; rest-function values, async and defaulted functions as values,
+env_get as the env.env_get host import, host builtins in lambdas, and run_cmd/run_cmd_input as the env.run_cmd host import; printing a ptr refused), and native --release/--static/--target
+aarch64 builds with a SHA-256 cache; the single gwc file carries the TinyCC/musl payload embedded in it (appended archive, SHA-256 verified, pure-.gw inflate, atomic cache extraction), so
+build/run need no system cc and nothing beside gwc, always a static musl binary; a plain gwc falls back to a companion gwc-payload/ directory, then a system cc, and payload builds get no
+optimization, section garbage collection, or stripping; its fixed point is 6,630,161 byte-identical bytes, and the remaining rejects are recorded in selfhost/PARITY.md.</p>
 </div>
 </div>
 </section>
@@ -494,12 +549,18 @@ data-en="Since 1.7.2 there is gwc.gw: one unified .gw compiler (check + emit + c
 <h2 id="bench-h" data-id="Performa"
 data-en="Performance">Performance</h2></div>
 <p class="sec-intro"
-data-id="Enam beban yang sama di beberapa bahasa, checksum keluaran diverifikasi sama. Angka di bawah dari pengukuran 2.0.8 pada 2027-01-02, build --release: gw adalah compiler Rust, gwc adalah compiler self-hosted dari seed. Blood tidak terpasang di mesin lab, jadi dilewati."
-data-en="The same six workloads in several languages, with output checksums verified identical. The figures below are from the 2.0.8 measurement on 2027-01-02, --release builds: gw is the Rust compiler, gwc is the seed-built self-hosted compiler. Blood was not installed on the lab machine and was skipped.">The same six workloads in several languages, with output checksums verified identical. The figures below are from the 2.0.8 measurement on 2027-01-02, --release builds: gw is the Rust compiler, gwc is the seed-built self-hosted compiler. Blood was not installed on the lab machine and was skipped.</p>
+data-id="Enam beban yang sama di beberapa bahasa, checksum keluaran diverifikasi sama. Angka di bawah dari pengukuran 2.0.8 pada 2027-01-02, build --release: gw adalah compiler Rust, gwc
+adalah compiler self-hosted dari seed. Blood tidak terpasang di mesin lab, jadi dilewati."
+data-en="The same six workloads in several languages, with output checksums verified identical. The figures below are from the 2.0.8 measurement on 2027-01-02, --release builds: gw is the
+Rust compiler, gwc is the seed-built self-hosted compiler. Blood was not installed on the lab machine and was skipped.">The same six workloads in several languages, with output checksums
+verified identical. The figures below are from the 2.0.8 measurement on 2027-01-02, --release builds: gw is the Rust compiler, gwc is the seed-built self-hosted compiler. Blood was not
+installed on the lab machine and was skipped.</p>
 <div class="table-scroll">
 <table>
 <caption data-id="Median 15 kali jalan proses utuh termasuk startup, milidetik, di VPS lab yang sedang berbeban. Lebih kecil lebih baik. Tanda — berarti tidak diukur pada beban itu; DNF berarti tidak selesai dalam timeout 20 detik."
-data-en="Median of 15 whole-process runs including startup, milliseconds, on a lab VPS under load. Lower is better. A dash means not measured on that workload; DNF means it did not finish within the 20 second timeout.">Median of 15 whole-process runs including startup, milliseconds, on a lab VPS under load. Lower is better. A dash means not measured on that workload; DNF means it did not finish within the 20 second timeout.</caption>
+data-en="Median of 15 whole-process runs including startup, milliseconds, on a lab VPS under load. Lower is better. A dash means not measured on that workload; DNF means it did not finish
+within the 20 second timeout.">Median of 15 whole-process runs including startup, milliseconds, on a lab VPS under load. Lower is better. A dash means not measured on that workload; DNF
+means it did not finish within the 20 second timeout.</caption>
 <thead><tr>
 <th data-id="Beban" data-en="Workload">Workload</th>
 <th class="num">gw --release</th><th class="num">gwc --release</th><th class="num">Go</th>
@@ -522,11 +583,29 @@ data-en="Median of 15 whole-process runs including startup, milliseconds, on a l
 </table>
 </div>
 <div class="note">
-<p data-id="Pada pengukuran ini, gw --release tercepat pada fib, append, regex, map, dan startup, sebagian dengan selisih tipis (append 8,6 lawan Rust 9,8); Rust lebih cepat pada concatenation (3,3 lawan 3,7), jadi tidak ada klaim tercepat di semua beban. gwc --release self-hosted tidak DNF lagi: append, concatenation, dan regex selesai 15,3, 2,4, dan 45,8, tapi kolomnya dari jalan harness kedua di beban berbeda, jadi angka concat dan regex-nya yang nominal terkecil itu kira-kira seri dengan gw/Rust, bukan kemenangan terbukti; ia masih tertinggal pada fib (46,0, sekitar 4x gw, lebih lambat dari Go dan Rust) dan map (88,2, lebih lambat dari gw dan PHP). Waktu compile paling timpang: build gw bawaan mengompilasi program ini dalam 13-22 ms, sedangkan gwc butuh 3,6-4,5 detik per program kecil, sekitar 200x lebih lambat — celah kecepatan compiler yang diketahui. Binary gw --release 53,8-77,8 KiB dan gwc --release 37,6-89,6 KiB, lawan Go sekitar 1,85 MiB dan Rust sekitar 4,25 MiB tanpa strip; rincian waktu compile, ukuran, dan peak RSS ada di benchmark/README.id.md."
-data-en="In this run, gw --release was fastest on fib, append, regex, map, and startup, some by narrow margins (append 8.6 against Rust 9.8); Rust was faster on concatenation (3.3 against 3.7), so there is no fastest-on-everything claim. The self-hosted gwc --release no longer DNFs: append, concatenation, and regex finish in 15.3, 2.4, and 45.8, but its column comes from a second harness run under different load, so its nominally smallest concat and regex numbers are roughly tied with gw/Rust, not proven wins; it is still behind on fib (46.0, about 4x gw, slower than Go and Rust) and map (88.2, slower than gw and PHP). Compile time splits hardest: the default gw build compiles these programs in 13-22 ms, while gwc takes 3.6-4.5 seconds per small program, roughly 200x slower — a known compiler-speed gap. gw --release binaries were 53.8-77.8 KiB and gwc --release 37.6-89.6 KiB, against Go at about 1.85 MiB and Rust at about 4.25 MiB unstripped; compile-time, size, and peak RSS details are in benchmark/README.md.">In this run, gw --release was fastest on fib, append, regex, map, and startup, some by narrow margins (append 8.6 against Rust 9.8); Rust was faster on concatenation (3.3 against 3.7), so there is no fastest-on-everything claim. The self-hosted gwc --release no longer DNFs: append, concatenation, and regex finish in 15.3, 2.4, and 45.8, but its column comes from a second harness run under different load, so its nominally smallest concat and regex numbers are roughly tied with gw/Rust, not proven wins; it is still behind on fib (46.0, about 4x gw, slower than Go and Rust) and map (88.2, slower than gw and PHP). Compile time splits hardest: the default gw build compiles these programs in 13-22 ms, while gwc takes 3.6-4.5 seconds per small program, roughly 200x slower — a known compiler-speed gap. gw --release binaries were 53.8-77.8 KiB and gwc --release 37.6-89.6 KiB, against Go at about 1.85 MiB and Rust at about 4.25 MiB unstripped; compile-time, size, and peak RSS details are in benchmark/README.md.</p>
+<p data-id="Pada pengukuran ini, gw --release tercepat pada fib, append, regex, map, dan startup, sebagian dengan selisih tipis (append 8,6 lawan Rust 9,8); Rust lebih cepat pada
+concatenation (3,3 lawan 3,7), jadi tidak ada klaim tercepat di semua beban. gwc --release self-hosted tidak DNF lagi: append, concatenation, dan regex selesai 15,3, 2,4, dan 45,8, tapi
+kolomnya dari jalan harness kedua di beban berbeda, jadi angka concat dan regex-nya yang nominal terkecil itu kira-kira seri dengan gw/Rust, bukan kemenangan terbukti; ia masih tertinggal
+pada fib (46,0, sekitar 4x gw, lebih lambat dari Go dan Rust) dan map (88,2, lebih lambat dari gw dan PHP). Waktu compile paling timpang: build gw bawaan mengompilasi program ini dalam
+13-22 ms, sedangkan gwc butuh 3,6-4,5 detik per program kecil, sekitar 200x lebih lambat — celah kecepatan compiler yang diketahui. Binary gw --release 53,8-77,8 KiB dan gwc --release
+37,6-89,6 KiB, lawan Go sekitar 1,85 MiB dan Rust sekitar 4,25 MiB tanpa strip; rincian waktu compile, ukuran, dan peak RSS ada di benchmark/README.id.md."
+data-en="In this run, gw --release was fastest on fib, append, regex, map, and startup, some by narrow margins (append 8.6 against Rust 9.8); Rust was faster on concatenation (3.3 against
+3.7), so there is no fastest-on-everything claim. The self-hosted gwc --release no longer DNFs: append, concatenation, and regex finish in 15.3, 2.4, and 45.8, but its column comes from a
+second harness run under different load, so its nominally smallest concat and regex numbers are roughly tied with gw/Rust, not proven wins; it is still behind on fib (46.0, about 4x gw,
+slower than Go and Rust) and map (88.2, slower than gw and PHP). Compile time splits hardest: the default gw build compiles these programs in 13-22 ms, while gwc takes 3.6-4.5 seconds per
+small program, roughly 200x slower — a known compiler-speed gap. gw --release binaries were 53.8-77.8 KiB and gwc --release 37.6-89.6 KiB, against Go at about 1.85 MiB and Rust at about
+4.25 MiB unstripped; compile-time, size, and peak RSS details are in benchmark/README.md.">In this run, gw --release was fastest on fib, append, regex, map, and startup, some by narrow
+margins (append 8.6 against Rust 9.8); Rust was faster on concatenation (3.3 against 3.7), so there is no fastest-on-everything claim. The self-hosted gwc --release no longer DNFs: append,
+concatenation, and regex finish in 15.3, 2.4, and 45.8, but its column comes from a second harness run under different load, so its nominally smallest concat and regex numbers are roughly
+tied with gw/Rust, not proven wins; it is still behind on fib (46.0, about 4x gw, slower than Go and Rust) and map (88.2, slower than gw and PHP). Compile time splits hardest: the default
+gw build compiles these programs in 13-22 ms, while gwc takes 3.6-4.5 seconds per small program, roughly 200x slower — a known compiler-speed gap. gw --release binaries were 53.8-77.8 KiB
+and gwc --release 37.6-89.6 KiB, against Go at about 1.85 MiB and Rust at about 4.25 MiB unstripped; compile-time, size, and peak RSS details are in benchmark/README.md.</p>
 <p><span data-id="Mesin lab dipakai bersama, jadi angka absolut bergeser antarjalan. Ulangi di mesinmu:"
 data-en="The lab machine is shared, so absolute numbers shift between runs. Repeat it on your machine:">The lab machine is shared, so absolute numbers shift between runs. Repeat it on your machine:</span>
 <code>python3 benchmark/perf.py --runs 15 --timeout 20</code></p>
+<p data-id="Targetnya margin 2 kali lipat dari bahasa pembanding pada beban yang sama; itu tujuan yang sedang dikejar, bukan klaim hasil hari ini."
+data-en="The goal is a 2x margin over the comparison languages on the same workloads; that is a target being worked toward, not a claim about today's numbers.">The goal is a 2x margin over
+the comparison languages on the same workloads; that is a target being worked toward, not a claim about today's numbers.</p>
 </div>
 </div>
 </section>
@@ -537,21 +616,33 @@ data-en="The lab machine is shared, so absolute numbers shift between runs. Repe
 <h2 id="installation-h" data-id="Instalasi"
 data-en="Installation">Installation</h2></div>
 <p class="sec-intro"
-data-id="Belum ada unduhan siap pakai. Perlu Linux x86-64, Rust/Cargo 1.77 atau lebih baru, GCC, binutils, dan GNU Make. TinyCC dan sumber musl sudah terbundel di vendor/, dan compiler tidak punya dependensi crate eksternal."
-data-en="There is no prebuilt download yet. You need Linux x86-64, Rust/Cargo 1.77 or newer, GCC, binutils, and GNU Make. TinyCC and the musl sources are vendored under vendor/, and the compiler has no external crate dependencies.">There is no prebuilt download yet. You need Linux x86-64, Rust/Cargo 1.77 or newer, GCC, binutils, and GNU Make. TinyCC and the musl sources are vendored under vendor/, and the compiler has no external crate dependencies.</p>
+data-id="Unduh binary gw jadi dari GitHub Release v2.1.6 untuk Android ARM64, Linux x86-64/ARM64, dan macOS ARM64, periksa SHA-256-nya, lalu jalankan ./gw --version. Perintahnya gw di semua
+platform. Windows dan 32-bit belum diterbitkan karena leg CI-nya belum hijau."
+data-en="Download the prebuilt gw binary from GitHub Release v2.1.6 for Android ARM64, Linux x86-64/ARM64, and macOS ARM64, verify its SHA-256, then run ./gw --version. The command is gw on
+every platform. Windows and 32-bit builds are not published yet because their CI legs are not green.">Download the prebuilt gw binary from GitHub Release v2.1.6 for Android ARM64, Linux
+x86-64/ARM64, and macOS ARM64, verify its SHA-256, then run ./gw --version. The command is gw on every platform. Windows and 32-bit builds are not published yet because their CI legs are
+not green.</p>
+<p class="sec-intro"><a href="https://github.com/gwejhLabs/gwejh-code/releases/tag/v2.1.6">https://github.com/gwejhLabs/gwejh-code/releases/tag/v2.1.6</a></p>
 <div class="term">
 <button class="copy" id="copybtn" type="button" onclick="copyInstall()"
 data-id="Salin perintah" data-en="Copy commands">Copy commands</button>
-<pre id="installcode"><code>git clone https://github.com/gwejhLabs/gwejh-code.git
-cd gwejh-code
-make test       <span class="c"># 162 tests</span>
-make build      <span class="c"># target/release/gw</span>
-./target/release/gw --version   <span class="c"># Gwejh Code 2.1.6</span>
-./target/release/gw run examples/stock.gw</code></pre>
+<pre id="installcode"><code><span class="c"># Linux / macOS: extract the archive for your platform</span>
+tar -xzf &lt;archive&gt;.tar.gz
+./gw --version
+
+<span class="c"># Android ARM64 (Termux): one bare file</span>
+mv gwejh-code-2.1.6-android-arm64 gw &amp;&amp; chmod +x gw
+./gw --version</code></pre>
 </div>
 <p class="spec-note"
-data-id="Untuk binary ./gw statis yang portabel, tambahkan target musl lalu jalankan make portable. Perintah gw check tidak pernah menjalankan kode; gw run dan gw eval menjalankan kode yang diberikan, keduanya bukan sandbox."
-data-en="For the static, portable ./gw binary, add the musl target and run make portable. gw check never runs your code; gw run and gw eval execute the code you give them, and neither is a sandbox.">For the static, portable ./gw binary, add the musl target and run make portable. gw check never runs your code; gw run and gw eval execute the code you give them, and neither is a sandbox.</p>
+data-id="Di Android, Linux ARM64, dan macOS, gw run/gw build memakai cc sistem (clang Termux di Android, Xcode Command Line Tools di macOS); di Linux x86-64 payload TinyCC tertanam, jadi
+tidak perlu cc. Membangun dari sumber tetap bisa: clone repositori lalu make seed (tanpa Rust) atau make build (Rust/Cargo 1.77+). gw check tidak pernah menjalankan kode; gw run dan gw eval
+menjalankan kode yang diberikan dan bukan sandbox tanpa flag --allow."
+data-en="On Android, Linux ARM64, and macOS, gw run/gw build use the system cc (Termux clang on Android, Xcode Command Line Tools on macOS); on Linux x86-64 the TinyCC payload is embedded,
+so no cc is needed. Building from source still works: clone the repository, then make seed (no Rust) or make build (Rust/Cargo 1.77+). gw check never runs your code; gw run and gw eval
+execute the code you give them and are not a sandbox without the --allow flags.">On Android, Linux ARM64, and macOS, gw run/gw build use the system cc (Termux clang on Android, Xcode
+Command Line Tools on macOS); on Linux x86-64 the TinyCC payload is embedded, so no cc is needed. Building from source still works: clone the repository, then make seed (no Rust) or make
+build (Rust/Cargo 1.77+). gw check never runs your code; gw run and gw eval execute the code you give them and are not a sandbox without the --allow flags.</p>
 </div>
 </section>
 
@@ -562,8 +653,12 @@ data-en="For the static, portable ./gw binary, add the musl target and run make 
 data-en="Current limits">Current limits</h2></div>
 <ul class="plain-list">
 <li><strong data-id="Rilis awal." data-en="Early release.">Early release.</strong>
-<span data-id="2.1.6 ditujukan untuk program CLI kecil, Linux x86-64 sebagai referensi. Portabilitas macOS/Windows masuk di 1.7.2 tapi belum terverifikasi di runner CI nyata; Windows x86-64 membangun program lewat MinGW-w64 gcc atau clang dengan context switch coroutine Win64, terbukti melawan header Win32 stub dan harness native saja, belum ada bukti MinGW/Wine atau .exe nyata."
-data-en="2.1.6 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows x86-64 builds programs through MinGW-w64 gcc or clang with a Win64 coroutine switch, proven against stub Win32 headers and a native harness only, with no MinGW/Wine or real .exe proof yet.">2.1.6 targets small CLI programs, with Linux x86-64 as the reference. macOS/Windows portability landed in 1.7.2 but is not yet verified on real CI runners; Windows x86-64 builds programs through MinGW-w64 gcc or clang with a Win64 coroutine switch, proven against stub Win32 headers and a native harness only, with no MinGW/Wine or real .exe proof yet.</span></li>
+<span data-id="2.1.6 ditujukan untuk program CLI kecil. Binary gw jadi terbit untuk Android ARM64, Linux x86-64/ARM64, dan macOS ARM64 (Release v2.1.6); Linux x86-64 tetap platform
+referensi. Windows dan 32-bit belum diterbitkan: leg CI-nya belum hijau, jadi belum diklaim."
+data-en="2.1.6 targets small CLI programs. Prebuilt gw binaries are published for Android ARM64, Linux x86-64/ARM64, and macOS ARM64 (Release v2.1.6); Linux x86-64 stays the reference
+platform. Windows and 32-bit builds are not published yet: their CI legs are not green, so they are not claimed.">2.1.6 targets small CLI programs. Prebuilt gw binaries are published for
+Android ARM64, Linux x86-64/ARM64, and macOS ARM64 (Release v2.1.6); Linux x86-64 stays the reference platform. Windows and 32-bit builds are not published yet: their CI legs are not green,
+so they are not claimed.</span></li>
 <li><strong>await</strong>
 <span data-id="memblokir thread saat ini sampai future selesai; ini bukan suspensi kooperatif."
 data-en="blocks the current thread until the future completes; it is not cooperative suspension.">blocks the current thread until the future completes; it is not cooperative suspension.</span></li>
@@ -622,26 +717,34 @@ data-en="Use, modify, and distribute, including commercially, with the license n
 <summary data-id="Kenapa sintaksnya dibuat sempit?"
 data-en="Why keep the syntax narrow?">Why keep the syntax narrow?</summary>
 <p data-id="Supaya satu tugas punya satu cara yang jelas. Kode lebih mudah dihafal manusia dan diperiksa AI karena pilihan bentuknya sedikit. Harganya: pola bahasa lain harus ditulis dengan cara bahasa ini."
-data-en="So one task has one clear way to do it. Code is easier to memorize and to check because there are fewer shapes to choose from. The cost: patterns from other languages must be written this way.">So one task has one clear way to do it. Code is easier to memorize and to check because there are fewer shapes to choose from. The cost: patterns from other languages must be written this way.</p>
+data-en="So one task has one clear way to do it. Code is easier to memorize and to check because there are fewer shapes to choose from. The cost: patterns from other languages must be
+written this way.">So one task has one clear way to do it. Code is easier to memorize and to check because there are fewer shapes to choose from. The cost: patterns from other languages
+must be written this way.</p>
 </details>
 <details>
 <summary data-id="Apakah gw run aman untuk kode asing?"
 data-en="Is gw run safe for untrusted code?">Is gw run safe for untrusted code?</summary>
 <p data-id="Tidak. gw run dan gw eval menjalankan kode yang diberikan dan bukan sandbox. Untuk memeriksa tanpa menjalankan, pakai gw check."
-data-en="No. gw run and gw eval execute the code you give them and are not a sandbox. To check without running, use gw check.">No. gw run and gw eval execute the code you give them and are not a sandbox. To check without running, use gw check.</p>
+data-en="No. gw run and gw eval execute the code you give them and are not a sandbox. To check without running, use gw check.">No. gw run and gw eval execute the code you give them and are
+not a sandbox. To check without running, use gw check.</p>
 </details>
 <details>
 <summary data-id="Sudah bisa dipakai untuk program sungguhan?"
 data-en="Can it be used for real programs yet?">Can it be used for real programs yet?</summary>
-<p data-id="Ya, untuk program CLI kecil, terutama di Linux x86-64. macOS bisa membangun dan menjalankan program lewat compiler C sistem; Windows saat ini hanya mendukung perintah frontend. Belum ada unduhan siap pakai. Compiler self-hosted gwc membangun dirinya sampai titik tetap dan binary pertamanya sekarang dibangun dari seed C ter-check-in hanya dengan cc + gzip, tanpa Rust, tetapi cakupannya subset bahasa dan belum menggantikan gw."
-data-en="Yes, for small CLI programs, primarily on Linux x86-64. macOS can build and run programs through the system C compiler; Windows currently supports frontend commands only. There is no prebuilt download yet. The self-hosted compiler, gwc, builds itself to a fixed point and its first binary now builds from a checked-in C seed with cc + gzip only, no Rust, but it covers a subset of the language and does not yet replace gw.">Yes, for small CLI programs, primarily on Linux x86-64. macOS can build and run programs through the system C compiler; Windows currently supports frontend commands only. There is no prebuilt download yet. The self-hosted compiler, gwc, builds itself to a fixed point and its first binary now builds from a checked-in C seed with cc + gzip only, no Rust, but it covers a subset of the language and does not yet replace gw.</p>
+<p data-id="Ya, untuk program CLI kecil di Android ARM64, Linux x86-64/ARM64, dan macOS ARM64: unduh binary gw dari Release v2.1.6. Windows dan 32-bit belum diterbitkan. Compiler
+self-hosted membangun dirinya sampai titik tetap dan binary pertamanya dibangun dari seed C ter-check-in hanya dengan cc + gzip, tanpa Rust, tetapi cakupannya subset bahasa."
+data-en="Yes, for small CLI programs on Android ARM64, Linux x86-64/ARM64, and macOS ARM64: download the gw binary from Release v2.1.6. Windows and 32-bit builds are not published yet. The
+self-hosted compiler builds itself to a fixed point and its first binary builds from a checked-in C seed with cc + gzip only, no Rust, but it covers a subset of the language.">Yes, for
+small CLI programs on Android ARM64, Linux x86-64/ARM64, and macOS ARM64: download the gw binary from Release v2.1.6. Windows and 32-bit builds are not published yet. The self-hosted
+compiler builds itself to a fixed point and its first binary builds from a checked-in C seed with cc + gzip only, no Rust, but it covers a subset of the language.</p>
 </details>
 <details>
 <summary data-id="Bagaimana AI memakai bahasa ini?"
 data-en="How does AI use this language?">How does AI use this language?</summary>
 <p><code>gw guide --mini</code>
 <span data-id="mencetak ringkasan sintaks yang bisa dijalankan, cocok sebagai konteks. Error satu baris dan diagnostik JSON membuat putaran perbaiki-dan-periksa-lagi pendek."
-data-en="prints a runnable syntax summary that works as context. One-line errors and JSON diagnostics keep the fix-and-recheck loop short.">prints a runnable syntax summary that works as context. One-line errors and JSON diagnostics keep the fix-and-recheck loop short.</span></p>
+data-en="prints a runnable syntax summary that works as context. One-line errors and JSON diagnostics keep the fix-and-recheck loop short.">prints a runnable syntax summary that works as
+context. One-line errors and JSON diagnostics keep the fix-and-recheck loop short.</span></p>
 </details>
 </div>
 </section>
@@ -652,12 +755,17 @@ data-en="prints a runnable syntax summary that works as context. One-line errors
 <h2 id="project-h" data-id="Proyek"
 data-en="Project">Project</h2></div>
 <p class="sec-intro" data-id="Bintang, bahasa, dan tim diambil langsung dari API publik GitHub saat halaman dibuka. Angka cadangan di bawah adalah potret terverifikasi 30 Des 2026 kalau API tidak terjangkau."
-data-en="Stars, languages, and the team are fetched live from the public GitHub API when this page opens. The fallback figures below are a verified snapshot from 30 Dec 2026 if the API is unreachable.">Stars, languages, and the team are fetched live from the public GitHub API when this page opens. The fallback figures below are a verified snapshot from 30 Dec 2026 if the API is unreachable.</p>
+data-en="Stars, languages, and the team are fetched live from the public GitHub API when this page opens. The fallback figures below are a verified snapshot from 30 Dec 2026 if the API is
+unreachable.">Stars, languages, and the team are fetched live from the public GitHub API when this page opens. The fallback figures below are a verified snapshot from 30 Dec 2026 if the API
+is unreachable.</p>
 <div class="st-grid">
 <div class="st-row"><h3 data-id="Total pengunjung" data-en="Total visitors">Total visitors</h3>
 <div><span class="st-big" id="st-visitors">—</span>
-<p class="st-note" data-id="Kunjungan terhitung sejak penghitung dipasang 30 Des 2026, satu hitungan per sesi browser. GitHub Pages tidak menyediakan jumlah pengunjung sepanjang masa, jadi angka sebelum tanggal itu memang tidak ada, bukan disembunyikan."
-data-en="Visits counted since the counter was installed on 30 Dec 2026, one count per browser session. GitHub Pages provides no all-time visitor total, so visits before that date are uncounted, not hidden.">Visits counted since the counter was installed on 30 Dec 2026, one count per browser session. GitHub Pages provides no all-time visitor total, so visits before that date are uncounted, not hidden.</p></div></div>
+<p class="st-note" data-id="Kunjungan terhitung sejak penghitung dipasang 30 Des 2026, satu hitungan per sesi browser. GitHub Pages tidak menyediakan jumlah pengunjung sepanjang masa, jadi
+angka sebelum tanggal itu memang tidak ada, bukan disembunyikan."
+data-en="Visits counted since the counter was installed on 30 Dec 2026, one count per browser session. GitHub Pages provides no all-time visitor total, so visits before that date are
+uncounted, not hidden.">Visits counted since the counter was installed on 30 Dec 2026, one count per browser session. GitHub Pages provides no all-time visitor total, so visits before that
+date are uncounted, not hidden.</p></div></div>
 <div class="st-row"><h3 data-id="Bintang repo" data-en="Repository stars">Repository stars</h3>
 <div><span class="st-big" id="st-stars">0</span>
 <p class="st-note"><a href="https://github.com/gwejhLabs/gwejh-code">gwejhLabs/gwejh-code</a> ·
@@ -672,7 +780,8 @@ data-en="Visits counted since the counter was installed on 30 Dec 2026, one coun
 <li><span>Makefile</span><span class="st-bar"><i style="width:1.5%"></i></span><b>0.05%</b></li>
 </ul>
 <p class="st-note" data-id="Menurut GitHub Linguist. Program .gw belum dikenal Linguist, jadi bahasa Gwejh Code sendiri belum terhitung di sini."
-data-en="As measured by GitHub Linguist. .gw programs are not known to Linguist yet, so Gwejh Code itself is not counted here.">As measured by GitHub Linguist. .gw programs are not known to Linguist yet, so Gwejh Code itself is not counted here.</p></div></div>
+data-en="As measured by GitHub Linguist. .gw programs are not known to Linguist yet, so Gwejh Code itself is not counted here.">As measured by GitHub Linguist. .gw programs are not known to
+Linguist yet, so Gwejh Code itself is not counted here.</p></div></div>
 <div class="st-row"><h3 data-id="Tim pengembang" data-en="Development team">Development team</h3>
 <div><p class="st-note"><a href="https://github.com/gwejhLabs">gwejhLabs</a>
 <span data-id="organisasi" data-en="organization">organization</span> ·
@@ -682,7 +791,8 @@ data-en="As measured by GitHub Linguist. .gw programs are not known to Linguist 
 <li><a href="https://github.com/RFL-KSPULLX">RFL-KSPULLX</a><span>2 contributions</span></li>
 </ul>
 <p class="st-note" data-id="Kontributor publik yang dicatat GitHub untuk repo ini. Anggota organisasi yang profilnya privat tidak tampil di API publik."
-data-en="Public contributors GitHub records for this repository. Organization members with private profiles do not appear in the public API.">Public contributors GitHub records for this repository. Organization members with private profiles do not appear in the public API.</p></div></div>
+data-en="Public contributors GitHub records for this repository. Organization members with private profiles do not appear in the public API.">Public contributors GitHub records for this
+repository. Organization members with private profiles do not appear in the public API.</p></div></div>
 </div>
 </div>
 </section>
@@ -693,8 +803,9 @@ data-en="Public contributors GitHub records for this repository. Organization me
 <div class="foot-grid">
 <div>
 <a class="wordmark" href="#home">gwejh<b>Code</b></a>
-<p data-id="Bahasa bertipe statis untuk program CLI. Build Linux x86-64 menghasilkan satu executable statis."
-data-en="A statically typed language for CLI programs. Linux x86-64 builds produce one static executable.">A statically typed language for CLI programs. Linux x86-64 builds produce one static executable.</p>
+<p data-id="Bahasa bertipe statis untuk program CLI di Android ARM64, Linux x86-64/ARM64, dan macOS ARM64. Satu build menghasilkan satu executable."
+data-en="A statically typed language for CLI programs on Android ARM64, Linux x86-64/ARM64, and macOS ARM64. One build produces one executable.">A statically typed language for CLI programs
+on Android ARM64, Linux x86-64/ARM64, and macOS ARM64. One build produces one executable.</p>
 </div>
 <div>
 <h3 data-id="Halaman" data-en="Pages">Pages</h3>
@@ -717,8 +828,8 @@ data-en="A statically typed language for CLI programs. Linux x86-64 builds produ
 <h3 data-id="Keadaan" data-en="State">State</h3>
 <ul>
 <li>v2.1.6</li>
-<li>Linux x86-64</li>
-<li data-id="Build dari sumber" data-en="Build from source">Build from source</li>
+<li>Android ARM64 · Linux x86-64/ARM64 · macOS ARM64</li>
+<li><a href="https://github.com/gwejhLabs/gwejh-code/releases/tag/v2.1.6" data-id="Unduh gw (v2.1.6)" data-en="Download gw (v2.1.6)">Download gw (v2.1.6)</a></li>
 </ul>
 </div>
 </div>
@@ -829,11 +940,12 @@ set('st-org-followers',num(d.followers));}})
 </script>
 <style>
 /* winter scene: tree, twinkling lights, gifts (SVG, no emoji) */
-.winter-lights{position:fixed;top:0;left:0;width:100%;height:56px;pointer-events:none;z-index:61}
-.winter-tree{position:fixed;right:10px;bottom:6px;width:150px;height:auto;pointer-events:none;z-index:59;filter:drop-shadow(0 4px 10px rgba(0,0,0,.35))}
+.winter-lights{position:fixed;top:0;left:0;width:100%;height:36px;pointer-events:none;z-index:61}
+main,header,footer{position:relative;z-index:1}
+.winter-tree{position:fixed;right:10px;bottom:6px;width:120px;height:auto;pointer-events:none;z-index:0;opacity:.92;filter:drop-shadow(0 4px 10px rgba(0,0,0,.35))}
 .wl{animation:wtw 1.6s ease-in-out infinite alternate}
 @keyframes wtw{from{opacity:.35}to{opacity:1}}
-@media(max-width:640px){.winter-tree{width:96px;right:4px}.winter-lights{height:40px}}
+@media(max-width:640px){.winter-tree{width:68px;right:2px;bottom:2px}.winter-lights{height:30px}}
 @media(prefers-reduced-motion:reduce){.wl{animation:none}}
 </style><svg class="winter-lights" viewBox="0 0 1200 64" preserveAspectRatio="none" aria-hidden="true"><path d="M0,6 L50,23 L100,33 L150,36 L200,33 L250,23 L300,6 L350,23 L400,33 L450,36 L500,33 L550,23 L600,6 L650,23 L700,33 L750,36 L800,33 L850,23 L900,6 L950,23 L1000,33 L1050,36 L1100,33 L1150,23 L1200,6" fill="none" stroke="#0E2A5E" stroke-width="2.5"/><line x1="0" y1="6" x2="0" y2="16" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.00s" cx="0" cy="23" r="7" fill="#FFC531"/><line x1="50" y1="23" x2="50" y2="33" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.35s" cx="50" cy="40" r="7" fill="#67E8F9"/><line x1="100" y1="33" x2="100" y2="43" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.70s" cx="100" cy="50" r="7" fill="#e23b3b"/><line x1="150" y1="36" x2="150" y2="46" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.05s" cx="150" cy="53" r="7" fill="#37c978"/><line x1="200" y1="33" x2="200" y2="43" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.40s" cx="200" cy="50" r="7" fill="#ffd23f"/><line x1="250" y1="23" x2="250" y2="33" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.00s" cx="250" cy="40" r="7" fill="#FFC531"/><line x1="300" y1="6" x2="300" y2="16" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.35s" cx="300" cy="23" r="7" fill="#67E8F9"/><line x1="350" y1="23" x2="350" y2="33" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.70s" cx="350" cy="40" r="7" fill="#e23b3b"/><line x1="400" y1="33" x2="400" y2="43" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.05s" cx="400" cy="50" r="7" fill="#37c978"/><line x1="450" y1="36" x2="450" y2="46" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.40s" cx="450" cy="53" r="7" fill="#ffd23f"/><line x1="500" y1="33" x2="500" y2="43" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.00s" cx="500" cy="50" r="7" fill="#FFC531"/><line x1="550" y1="23" x2="550" y2="33" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.35s" cx="550" cy="40" r="7" fill="#67E8F9"/><line x1="600" y1="6" x2="600" y2="16" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.70s" cx="600" cy="23" r="7" fill="#e23b3b"/><line x1="650" y1="23" x2="650" y2="33" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.05s" cx="650" cy="40" r="7" fill="#37c978"/><line x1="700" y1="33" x2="700" y2="43" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.40s" cx="700" cy="50" r="7" fill="#ffd23f"/><line x1="750" y1="36" x2="750" y2="46" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.00s" cx="750" cy="53" r="7" fill="#FFC531"/><line x1="800" y1="33" x2="800" y2="43" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.35s" cx="800" cy="50" r="7" fill="#67E8F9"/><line x1="850" y1="23" x2="850" y2="33" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.70s" cx="850" cy="40" r="7" fill="#e23b3b"/><line x1="900" y1="6" x2="900" y2="16" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.05s" cx="900" cy="23" r="7" fill="#37c978"/><line x1="950" y1="23" x2="950" y2="33" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.40s" cx="950" cy="40" r="7" fill="#ffd23f"/><line x1="1000" y1="33" x2="1000" y2="43" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.00s" cx="1000" cy="50" r="7" fill="#FFC531"/><line x1="1050" y1="36" x2="1050" y2="46" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.35s" cx="1050" cy="53" r="7" fill="#67E8F9"/><line x1="1100" y1="33" x2="1100" y2="43" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:0.70s" cx="1100" cy="50" r="7" fill="#e23b3b"/><line x1="1150" y1="23" x2="1150" y2="33" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.05s" cx="1150" cy="40" r="7" fill="#37c978"/><line x1="1200" y1="6" x2="1200" y2="16" stroke="#0E2A5E" stroke-width="2"/><circle class="wl" style="animation-delay:1.40s" cx="1200" cy="23" r="7" fill="#ffd23f"/></svg><svg class="winter-tree" viewBox="0 0 150 190" aria-hidden="true">
 <ellipse cx="75" cy="180" rx="72" ry="12" fill="#ffffff" opacity=".92"/>
