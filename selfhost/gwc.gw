@@ -2941,8 +2941,10 @@ debug: bool, compiler_entry: bool) -> int {
     // slash-less temporary with ./, as run does for the
     // built program.
     let c_arg = count_substr(c_path, "/") == 0
+            && count_substr(c_path, "\\") == 0
         ? "./" + c_path : c_path
     let bin_arg = count_substr(bin_path, "/") == 0
+            && count_substr(bin_path, "\\") == 0
         ? "./" + bin_path : bin_path
     if target == "aarch64" {
         // The gw aarch64 link: static, stripped, -O2 with
@@ -3443,7 +3445,8 @@ sandbox_os: bool) -> int {
         return code
     }
     let exec_path = bin_path
-    if count_substr(bin_path, "/") == 0 {
+    if count_substr(bin_path, "/") == 0
+            && count_substr(bin_path, "\\") == 0 {
         exec_path = "./" + bin_path
     }
     let argv: [str] = [exec_path]
