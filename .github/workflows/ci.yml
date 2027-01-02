@@ -560,9 +560,14 @@ jobs:
         env:
           CC: gcc
         run: |
-          set -o pipefail
+          set +e
           sh selfhost/check-seed-xplat.sh win32 2>&1 \
             | tee seed-windows.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            tail -n 8 seed-windows.log | while IFS= read -r line; do echo "::error title=seed-windows probe::$line"; done
+            exit "$status"
+          fi
       # The POSIX surface in the seed C, counted from the
       # seed itself (guarded branches and the emitter's
       # template strings included; see selfhost/WINDOWS.md
