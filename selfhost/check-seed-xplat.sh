@@ -229,6 +229,14 @@ static void gw_fail(long long loc, const char *error) {
 }
 EOF
     echo 'static char *gw_probe_root;'
+    # The GC block reports out-of-memory through gw_fail,
+    # which the full runtime defines before it; the probe
+    # prologue stands in with the same shape.
+    echo 'static void gw_fail(long long loc, const char *error) {'
+    echo '    (void)loc;'
+    echo '    puts(error);'
+    echo '    exit(1);'
+    echo '}'
     cat "$work/gc-block.c"
     cat <<'EOF'
 static void gw_probe_scrub(int depth) {
@@ -328,6 +336,26 @@ EOF
     echo 'static int gw_argc = 0;'
     echo 'static char **gw_argv = NULL;'
     echo 'static const char *gw_fake_exe;'
+    # The self-exe block canonicalises through gw_realpath,
+    # the emitted runtime's shim (stage 1); the probe
+    # prologue stands in: the Windows spelling on a native
+    # Windows host, the host realpath everywhere else
+    # (including the simulated branches, which run here).
+    if [ "$mode" = win32 ] && [ "$native" = 1 ]; then
+        cat <<'EOF'
+static char *gw_realpath(const char *path, char *buf) {
+    if (!_fullpath(buf, path, 4096)) return NULL;
+    DWORD attrs = GetFileAttributesA(buf);
+    if (attrs == INVALID_FILE_ATTRIBUTES ||
+        (attrs & FILE_ATTRIBUTE_DIRECTORY)) return NULL;
+    return buf;
+}
+EOF
+    else
+        echo 'static char *gw_realpath(const char *path, char *buf) {'
+        echo '    return realpath(path, buf);'
+        echo '}'
+    fi
     cat "$work/self-exe-block.c"
     if [ "$mode" = apple ] && [ "$native" = 0 ]; then
         cat <<'EOF'
