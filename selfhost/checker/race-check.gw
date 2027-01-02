@@ -44,6 +44,7 @@ record RaceWalk {
     marked_sent: [str],
     marked_spawned: [str],
     visiting: [str],
+    handler_visiting: [str],
     live: {str: str},
     holds: {str: str},
     next_id: int,
@@ -917,6 +918,52 @@ fn race_escape_fn_expr(c: Checker, w: RaceWalk, node: Node,
     }
 }
 
+fn race_referenced(c: Checker, node: Node, refs: [str],
+    seen: [str]) -> [str] {
+    if node.kind == "var" {
+        let name = header_rest(node)
+        if starts_with(name, "__lambda_") {
+            if !(name in seen)
+                && map_has(c.fn_nodes_all, name) {
+                seen = append(seen, name)
+                for kid in c.fn_nodes_all[name].kids {
+                    refs = race_referenced(c, kid, refs, seen)
+                }
+            }
+        } else if !(name in refs) {
+            refs = append(refs, name)
+        }
+    }
+    if node.kind == "call" {
+        let name = header_rest(node)
+        if !(name in refs) { refs = append(refs, name) }
+    }
+    for kid in node.kids {
+        refs = race_referenced(c, kid, refs, seen)
+    }
+    return refs
+}
+
+fn race_lambda_referenced(c: Checker, name: str) -> [str] {
+    let refs: [str] = []
+    if !map_has(c.fn_nodes_all, name) { return refs }
+    let seen = [name]
+    for kid in c.fn_nodes_all[name].kids {
+        refs = race_referenced(c, kid, refs, seen)
+    }
+    return refs
+}
+
+fn race_spawned_capture(c: Checker, w: RaceWalk,
+    name: str, pos: int, kind: str) -> void {
+    if map_has(w.closures, name)
+        && contains(w.closures[name], "__lambda_") {
+        let var = nd_at(pos, "var", "var " + name)
+        race_spawned_handler_kind(c, w, var, pos, kind)
+    }
+    race_spawned_stored_kind(c, w, name, pos, kind)
+}
+
 fn race_spawned_handler(c: Checker, w: RaceWalk, node: Node,
     pos: int) -> void {
     race_spawned_handler_kind(c, w, node, pos, "handler")
@@ -926,6 +973,10 @@ fn race_spawned_handler_kind(c: Checker, w: RaceWalk,
     node: Node, pos: int, kind: str) -> void {
     for binding in split(race_binding_of(c, w, node), ";") {
         if starts_with(binding, "__lambda_") {
+            if binding in w.handler_visiting { continue }
+            w.handler_visiting = append(w.handler_visiting,
+                binding)
+            let refs = race_lambda_referenced(c, binding)
             if map_has(c.captures, binding)
                 && c.captures[binding] != "" {
                 for entry in split(c.captures[binding], ";") {
@@ -934,14 +985,18 @@ fn race_spawned_handler_kind(c: Checker, w: RaceWalk,
                         let capture = substr(entry, 0, tab)
                         let ty = substr(entry, tab + 1,
                             len(entry))
-                        if !starts_with(ty, "Channel[")
-                            && !starts_with(ty, "Future[")
-                            && kind != "serve" {
-                            let identity = capture
-                            if map_has(w.taint, capture) {
-                                identity = w.taint[capture]
+                        if capture in refs
+                            && !starts_with(ty, "Channel[")
+                            && !starts_with(ty, "Future[") {
+                            if kind != "serve" {
+                                let identity = capture
+                                if map_has(w.taint, capture) {
+                                    identity = w.taint[capture]
+                                }
+                                race_mark_live(w, identity, kind)
                             }
-                            race_mark_live(w, identity, kind)
+                            race_spawned_capture(c, w, capture,
+                                pos, kind)
                         }
                     }
                 }
@@ -951,6 +1006,8 @@ fn race_spawned_handler_kind(c: Checker, w: RaceWalk,
             let no_args: [Node] = []
             race_walk_lambda(c, w, binding, pos, no_args, false)
             w.mode = saved_mode
+            w.handler_visiting = slice(w.handler_visiting, 0,
+                len(w.handler_visiting) - 1)
         } else if binding == "?" || binding == "" {
             if w.mode == "summary" {
                 let path = race_path(node)
@@ -1025,13 +1082,19 @@ fn race_spawned_container_closures(c: Checker, w: RaceWalk,
 
 fn race_spawned_stored(c: Checker, w: RaceWalk, root: str,
     pos: int) -> void {
+    race_spawned_stored_kind(c, w, root, pos, "handler")
+}
+
+fn race_spawned_stored_kind(c: Checker, w: RaceWalk,
+    root: str, pos: int, kind: str) -> void {
     for path in map_keys(w.closures) {
         if starts_with(path, root + ".") {
             for binding in split(w.closures[path], ";") {
                 if starts_with(binding, "__lambda_") {
                     let var = nd_at(pos, "var",
                         "var " + binding)
-                    race_spawned_handler(c, w, var, pos)
+                    race_spawned_handler_kind(c, w, var, pos,
+                        kind)
                 }
             }
         }
@@ -2000,6 +2063,41 @@ fn race_method_call(c: Checker, w: RaceWalk, node: Node) -> void {
         }
         return
     }
+    let field_ty = record_field_ty(c, record, method)
+    let has_method = map_has(c.fns, record + "." + method)
+        || map_has(c.fns, base + "." + method)
+    if !has_method {
+        for sup in super_closure(c, base) {
+            if map_has(c.fns, sup + "." + method) {
+                has_method = true
+            }
+        }
+    }
+    if !has_method && starts_with(field_ty, "fn(") {
+        let field = nd_at(node.pos, "field",
+            "field " + method)
+        add(field, object)
+        let field_path = race_path(field)
+        let handler_known = field_path != ""
+            && map_has(w.closures, field_path)
+        if handler_known || w.mode == "summary" {
+            race_escape_fn_expr(c, w, field, node.pos, args,
+                true)
+        } else if w.mode == "spawn" {
+            let origin = race_taint_of_expr(w, field)
+            if origin != "" {
+                race_report(c, w, node.pos, origin)
+            } else {
+                race_report_unknown_fn(c, w, node.pos,
+                    root == "" ? "handler" : root)
+            }
+        } else {
+            race_report_unknown_fn(c, w, node.pos,
+                root == "" ? "handler" : root)
+        }
+        race_check_call_args(c, w, node.pos, "", args, 0)
+        return
+    }
     let summary = race_method_summary(c, receiver_ty, method)
     let origin = race_identity_of_expr(c, w, object)
     if origin == "" && w.mode != "body" {
@@ -2041,6 +2139,7 @@ fn race_spawn_call(c: Checker, w: RaceWalk, node: Node) -> void {
     race_check_read(c, w, arg.pos, arg)
     for binding in split(race_binding_of(c, w, arg), ";") {
         if starts_with(binding, "__lambda_") {
+            let refs = race_lambda_referenced(c, binding)
             if map_has(c.captures, binding)
                 && c.captures[binding] != "" {
                 for entry in split(c.captures[binding], ";") {
@@ -2049,15 +2148,16 @@ fn race_spawn_call(c: Checker, w: RaceWalk, node: Node) -> void {
                         let capture = substr(entry, 0, tab)
                         let ty = substr(entry, tab + 1,
                             len(entry))
-                        if !starts_with(ty, "Channel[")
+                        if capture in refs
+                            && !starts_with(ty, "Channel[")
                             && !starts_with(ty, "Future[") {
                             let identity = capture
                             if map_has(w.taint, capture) {
                                 identity = w.taint[capture]
                             }
                             race_mark_live(w, identity, "spawn")
-                            race_spawned_stored(c, w, capture,
-                                node.pos)
+                            race_spawned_capture(c, w, capture,
+                                node.pos, "spawn")
                         }
                     }
                 }
@@ -2224,6 +2324,7 @@ fn race_new_walk(mode: str) -> RaceWalk {
         marked_mutated: empty_list, marked_calls: empty_list,
         marked_escaped: empty_list, marked_sent: empty_list,
         marked_spawned: empty_list, visiting: empty_list,
+        handler_visiting: empty_list,
         live: empty_live, holds: empty_holds, next_id: 0,
         in_spawn: 0, loop_depth: 0, pending: empty_list,
         chain_visited: empty_chain, chain_level: false,

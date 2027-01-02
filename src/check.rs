@@ -2690,6 +2690,10 @@ struct RaceWalk<'a, 'b> {
     marked_sent: std::collections::HashSet<usize>,
     marked_spawned_calls: std::collections::HashSet<usize>,
     visiting: Vec<String>,
+    /// Handler lambdas whose captures are being marked live
+    /// by spawned_handler_kind, so a closure capturing a
+    /// closure that captures it back terminates.
+    handler_visiting: Vec<String>,
     /// Body mode: identity ("counter#3", or a plain capture
     /// name for a handler defined elsewhere) -> how another
     /// thread may reach it: "spawn", "async", "handler",
@@ -2734,6 +2738,7 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
             marked_sent: Default::default(),
             marked_spawned_calls: Default::default(),
             visiting: Vec::new(),
+            handler_visiting: Vec::new(),
             live: HashMap::new(),
             holds: HashMap::new(),
             next_id: 0,
@@ -3670,29 +3675,53 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
         for binding in self.binding_of(e) {
             match binding {
                 Some(fname) if fname.starts_with("__lambda_") => {
-                    if let Some(captures) =
-                        self.ctx.captures.get(&fname).cloned()
-                    {
-                        for (capture, ty) in &captures {
-                            if is_channel_or_future(ty) {
-                                continue;
-                            }
-                            let identity = self
-                                .taint
-                                .get(capture)
-                                .cloned()
-                                .unwrap_or_else(|| capture.clone());
-                            if kind != "serve" {
-                                self.mark_live(&identity, kind, None);
+                    if self.handler_visiting.iter().any(|v| v == &fname) {
+                        continue;
+                    }
+                    self.handler_visiting.push(fname.clone());
+                    let result = (|| {
+                        if let Some(captures) =
+                            self.ctx.captures.get(&fname).cloned()
+                        {
+                            for (capture, ty) in &captures {
+                                if is_channel_or_future(ty) {
+                                    continue;
+                                }
+                                let identity = self
+                                    .taint
+                                    .get(capture)
+                                    .cloned()
+                                    .unwrap_or_else(|| capture.clone());
+                                if kind != "serve" {
+                                    self.mark_live(
+                                        &identity, kind, None,
+                                    );
+                                }
+                                // A captured closure (or a
+                                // container holding handlers)
+                                // reads its own captures on
+                                // this thread too: mark them
+                                // live with the same kind, so
+                                // spawn(fn = get()) keeps
+                                // what get reads live until
+                                // the spawn future is awaited,
+                                // exactly like a direct
+                                // capture.
+                                self.spawned_capture(
+                                    capture, pos, kind,
+                                )?;
                             }
                         }
-                    }
-                    let saved = std::mem::replace(
-                        &mut self.mode,
-                        RaceMode::Spawn,
-                    );
-                    let result = self.walk_lambda(&fname, pos, None);
-                    self.mode = saved;
+                        let saved = std::mem::replace(
+                            &mut self.mode,
+                            RaceMode::Spawn,
+                        );
+                        let result =
+                            self.walk_lambda(&fname, pos, None);
+                        self.mode = saved;
+                        result
+                    })();
+                    self.handler_visiting.pop();
                     result?;
                 }
                 Some(_) => {}
@@ -3725,6 +3754,15 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
         root: &str,
         pos: usize,
     ) -> Result<(), Error> {
+        self.spawned_stored_kind(root, pos, "handler")
+    }
+
+    fn spawned_stored_kind(
+        &mut self,
+        root: &str,
+        pos: usize,
+        kind: &str,
+    ) -> Result<(), Error> {
         let prefix = format!("{root}.");
         let paths: Vec<String> = self
             .closures
@@ -3741,13 +3779,45 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                                 pos,
                                 kind: ExprKind::Var(fname),
                             };
-                            self.spawned_handler(&var, pos)?;
+                            self.spawned_handler_kind(
+                                &var, pos, kind,
+                            )?;
                         }
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    /// A name captured by a handler running on another
+    /// thread: if it is itself a known closure, or a
+    /// container holding known handlers, those handlers
+    /// run there too and their captures stay live with
+    /// the same kind (spawn stays spawn, so the wording
+    /// names the spawn closure and awaiting its future
+    /// joins the reader).
+    fn spawned_capture(
+        &mut self,
+        name: &str,
+        pos: usize,
+        kind: &str,
+    ) -> Result<(), Error> {
+        let known_closure = self.closures.get(name).is_some_and(|list| {
+            list.iter().any(|binding| {
+                binding
+                    .as_deref()
+                    .is_some_and(|f| f.starts_with("__lambda_"))
+            })
+        });
+        if known_closure {
+            let var = Expr {
+                pos,
+                kind: ExprKind::Var(name.to_string()),
+            };
+            self.spawned_handler_kind(&var, pos, kind)?;
+        }
+        self.spawned_stored_kind(name, pos, kind)
     }
 
     /// Handlers nested in a literal container that escapes to
@@ -4800,6 +4870,65 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
         }
     }
 
+    /// The fn type of a record field named like the called
+    /// method, when no method of that name exists on the
+    /// record or its parents: h.cb() where cb is a stored
+    /// handler. Generic field types are substituted from
+    /// the receiver's type arguments.
+    fn fn_field_type(
+        &self,
+        receiver_ty: Option<&Type>,
+        method: &str,
+    ) -> Option<Type> {
+        let ty = receiver_ty?;
+        let record = match ty {
+            Type::Record(name) => name.as_str(),
+            Type::Optional(inner) => match &**inner {
+                Type::Record(name) => name.as_str(),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let (base, type_args) = match split_mangled(record) {
+            Some((base, args)) => (base, args),
+            None => (record, Vec::new()),
+        };
+        let mut current = base;
+        let field_ty = loop {
+            if self
+                .ctx
+                .ids
+                .contains_key(format!("{current}.{method}").as_str())
+            {
+                return None;
+            }
+            let decl = self.ctx.records.get(current)?;
+            if let Some((_, field_ty)) =
+                decl.fields.iter().find(|(n, _)| n == method)
+            {
+                break if current == base
+                    && decl.type_params.len() == type_args.len()
+                    && !type_args.is_empty()
+                {
+                    let map: HashMap<String, Type> = decl
+                        .type_params
+                        .iter()
+                        .cloned()
+                        .zip(type_args.iter().cloned())
+                        .collect();
+                    subst_type(field_ty, &map)
+                } else {
+                    field_ty.clone()
+                };
+            }
+            current = decl.parent.as_deref()?;
+        };
+        match field_ty {
+            Type::Func(..) => Some(field_ty),
+            _ => None,
+        }
+    }
+
     fn method_call(
         &mut self,
         pos: usize,
@@ -4933,6 +5062,48 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
             }
             return Ok(());
         }
+        // h.cb(): no method named cb, but a fn-typed field.
+        // The ordinary checker rejects the spelling (E217,
+        // write (h.cb)() instead), yet inside spawn the
+        // stored handler is what would run there, so the
+        // race check walks it like jobs[0](): a handler
+        // writing a capture is E233 naming that capture,
+        // not the holder. A real method wins over a field
+        // of the same name, as in the ordinary checker.
+        if self.fn_field_type(receiver_ty.as_ref(), method).is_some() {
+            let field = Expr {
+                pos,
+                kind: ExprKind::Field(
+                    Box::new(object.clone()),
+                    method.to_string(),
+                ),
+            };
+            let known = Self::path_of(&field).is_some_and(|path| {
+                self.closures.contains_key(&path)
+            });
+            if known || self.mode == RaceMode::Summary {
+                self.escape_fn_expr(&field, pos, Some(args))?;
+            } else if self.mode == RaceMode::Spawn {
+                if let Some(origin) = self.taint_of_expr(&field) {
+                    self.report(pos, &origin)?;
+                } else {
+                    let name = if root.is_empty() {
+                        "handler"
+                    } else {
+                        root.as_str()
+                    };
+                    self.report_unknown_fn(pos, name)?;
+                }
+            } else {
+                let name = if root.is_empty() {
+                    "handler"
+                } else {
+                    root.as_str()
+                };
+                self.report_unknown_fn(pos, name)?;
+            }
+            return self.check_call_args(pos, None, args, 0);
+        }
         let summary = self.method_summary(receiver_ty.as_ref(), method);
         let origin = self.identity_of_expr(object).or_else(|| {
             if self.mode == RaceMode::Body {
@@ -5013,7 +5184,9 @@ impl<'a, 'b> RaceWalk<'a, 'b> {
                                 .cloned()
                                 .unwrap_or_else(|| capture.clone());
                             self.mark_live(&identity, "spawn", None);
-                            self.spawned_stored(capture, pos)?;
+                            self.spawned_capture(
+                                capture, pos, "spawn",
+                            )?;
                         }
                     }
                     if self.mode == RaceMode::Summary {
@@ -8484,6 +8657,11 @@ impl<'a> Body<'a, '_> {
         if name == "spawn" && !self.locals.contains_key(name) {
             if args.len() != 1 {
                 return Err(arity("1"));
+            }
+            if matches!(&args[0].kind, ExprKind::Var(n)
+                if n.starts_with("__lambda_"))
+            {
+                self.check_spawn_race(pos, &args[0])?;
             }
             let got = self.value(&args[0])?;
             return match got {

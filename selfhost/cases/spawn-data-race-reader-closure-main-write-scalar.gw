@@ -1,0 +1,5 @@
+let total = 0
+let get = fn() -> int { return total }
+let f = spawn(fn() -> int = get())
+total += 1
+print(await f)

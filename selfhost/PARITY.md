@@ -223,6 +223,43 @@ record-callback host, 3 atexit host, 0 negative, 5
 invalid refused by both), bounded nice 19 on cores 0-6.
 The seed is stale by design in this lane; merging must
 refresh it.
+Lane gw212-e233 (2027-01-02, base ef468d7 / 2.0.8; lane
+commit only, not merged, seed not refreshed): the Rust
+checker accepted an enclosing-thread write after
+spawn(fn() -> int = get()) where the captured reader
+closure reads a record field or a scalar, while
+checker.gw rejected it E233. Captures of a captured
+closure (or of handlers stored under a captured
+container) now stay live transitively with the escaping
+context's kind in both checkers, so the write is E233
+naming the spawn closure and awaiting the future joins
+the reader; the same propagation closes the channel-send
+and async wrapper variants. An array-element reader
+called inside spawn now also names the spawn closure in
+Rust (it said "handler", and awaiting never joined it).
+h.cb() inside spawn, where cb is a fn-typed field whose
+handler writes a capture, is E233 naming that capture in
+both checkers (Rust said E217, checker.gw E233 naming the
+holder; outside spawn the spelling stays E217 in both,
+write (h.cb)() instead): the race walk treats it as the
+stored-handler call it is, and the Rust spawn site
+race-checks a lambda argument before its body, mirroring
+the .gw order. checker.gw also stops marking the whole
+definition-site environment live: only captures the
+lambda body references (nested lambda bodies included)
+stay live, so spawn(fn() -> int = 1) no longer keeps
+every enclosing local live. Six checker cases and three
+ok-cases cover the cluster (checker 545 cases); a
+52-case probe cluster around spawn/async/channel reader
+closures, stored handlers, and h.cb() agrees exactly
+(exit code and message) between gw check and
+checker.gw. cargo test passes (173 tests) and
+sh selfhost/check.sh passes (parser 175 files, checker
+545 cases, emit corpus 175 positive and 44 negative, 9
+runtime-fail and 48 runtime-error cases, emitter fixed
+point stage2.c == stage3.c at 4,656,664 bytes), bounded
+nice 19 on cores 0-6. The seed is stale by design in
+this lane; merging must refresh it.
 
 Lane gw208-errprefix (2027-01-02, base 8dbd9f9 / 2.0.6;
 lane commit only, not merged, seed not refreshed): a

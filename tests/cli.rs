@@ -1397,6 +1397,33 @@ fn spawn_data_race_rejected_and_channel_pattern_exact() {
          let counter = Counter{n: 0}\n\
          ch.send(counter)\n\
          counter.n += 1",
+        // Enclosing thread writes while a reader closure
+        // captured by the spawn closure may still run: the
+        // reader's captures stay live transitively.
+        "record Counter { n: int }\n\
+         let counter = Counter{n: 0}\n\
+         let get = fn() -> int { return counter.n }\n\
+         let f = spawn(fn() -> int = get())\n\
+         counter.n += 1\n\
+         print(await f)",
+        // Stored field handler called inside spawn writes
+        // its capture (E233, not the E217 the h.cb()
+        // spelling gets outside spawn).
+        "record Counter { n: int }\n\
+         record Holder { cb: fn() -> int }\n\
+         let counter = Counter{n: 0}\n\
+         let h = Holder{cb: fn() -> int { counter.n += 1; return counter.n }}\n\
+         let f = spawn(fn() -> int { return h.cb() })\n\
+         print(await f)",
+        // Array-element reader inside spawn: the enclosing
+        // write names the spawn closure, like a direct
+        // capture, so awaiting the future joins it.
+        "record Counter { n: int }\n\
+         let counter = Counter{n: 0}\n\
+         let jobs = [fn() -> int { return counter.n }]\n\
+         let f = spawn(fn() -> int { return jobs[0]() })\n\
+         counter.n += 1\n\
+         print(await f)",
     ] {
         let project = Project::new(source);
         let out = execute(&mut project.gw("check"), false);
@@ -1408,6 +1435,28 @@ fn spawn_data_race_rejected_and_channel_pattern_exact() {
         "record Counter { n: int }\n\
          let counter = Counter{n: 41}\n\
          let f = spawn(fn() -> int { return counter.n })\n\
+         print(await f)\n\
+         counter.n += 1\n\
+         print(counter.n)",
+    );
+    assert_eq!(out, "41\n42\n");
+    // The scalar reader-closure variant is rejected too,
+    // and awaiting an array-element reader joins it.
+    let project = Project::new(
+        "let total = 0\n\
+         let get = fn() -> int { return total }\n\
+         let f = spawn(fn() -> int = get())\n\
+         total += 1\n\
+         print(await f)",
+    );
+    let out = execute(&mut project.gw("check"), false);
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("E233 data race: 'total'"), "{stderr}");
+    let out = run(
+        "record Counter { n: int }\n\
+         let counter = Counter{n: 41}\n\
+         let jobs = [fn() -> int { return counter.n }]\n\
+         let f = spawn(fn() -> int { return jobs[0]() })\n\
          print(await f)\n\
          counter.n += 1\n\
          print(counter.n)",

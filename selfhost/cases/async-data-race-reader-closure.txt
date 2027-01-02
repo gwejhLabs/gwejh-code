@@ -1,0 +1,1 @@
+data race: 'counter' is written here while an async function that received it may still be reading it; await the async future before writing 'counter', or send the value through a channel instead

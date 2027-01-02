@@ -1,0 +1,7 @@
+record Counter { n: int }
+let counter = Counter{n: 0}
+let get = fn() -> int { return counter.n }
+let ch = channel[fn() -> int]()
+ch.send(fn() -> int = get())
+counter.n += 1
+print(counter.n)
