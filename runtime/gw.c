@@ -12077,7 +12077,6 @@ static int gc_list_dir_cb(const char *name, void *ctx_) {
     ctx->out = gc_append(ctx->out, &item, GC_STR);
     return ctx->out.len > 100000;
 }
-gc_arr gc_list_dir(gc_str path) {
 static gc_arr gc_list_dir_impl(gc_str);
 struct GcListDirJob { gc_str path; gc_arr result; };
 static void gc_list_dir_job(void *p) {
