@@ -216,6 +216,18 @@ static void gw_fake_pe_init(void *root) {
 }
 EOF
     fi
+    # The GC block calls gw_fail on out-of-memory; in the
+    # full seed that helper is defined in the runtime header
+    # above the extracted block, so the probe prologue must
+    # provide it (same signature, fail-loud) or every mode
+    # fails to link with an undefined gw_fail.
+    cat <<'EOF'
+static void gw_fail(long long loc, const char *error) {
+    fprintf(stderr, "probe FAIL: gw_fail(%lld, %s)\n",
+            loc, error);
+    exit(1);
+}
+EOF
     echo 'static char *gw_probe_root;'
     cat "$work/gc-block.c"
     cat <<'EOF'
@@ -359,7 +371,14 @@ int main(int argc, char **argv) {
         char dir[4096];
         char *slash;
         strcpy(dir, want);
+        /* Native Windows paths separate with a backslash;
+           realpath there returns that form, so the bare-name
+           run must split on whichever separator comes last. */
         slash = strrchr(dir, '/');
+        {
+            char *back = strrchr(dir, '\\');
+            if (back && (!slash || back > slash)) slash = back;
+        }
         if (!slash) return 2;
         *slash = 0;
         setenv("PATH", dir, 1);

@@ -20,6 +20,18 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # Manual dispatch is a dry run: every build/seed leg runs,
+  # packages, and is verified by the release job, but nothing
+  # is published or attested. Until now the only way to prove
+  # a release leg (Linux arm64, macOS, Windows archives) was
+  # to cut a real tag, so no leg had ever run.
+  workflow_dispatch:
+
+# Never cancel a release run: a second tag push queues
+# behind the first instead of clobbering its upload.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -52,7 +64,7 @@ jobs:
             archive: tar.gz
             python: python3
           - name: windows-x86_64-msvc
-            os: windows-latest
+            os: windows-2025
             target: x86_64-pc-windows-msvc
             bin: gw.exe
             mode: frontend
@@ -60,15 +72,27 @@ jobs:
             python: python
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
     steps:
       - uses: actions/checkout@v7
-      - name: Tag matches Cargo.toml version
+        with:
+          persist-credentials: false
+      - name: Resolve release name (tag must match Cargo.toml)
         shell: bash
         run: |
           version="$(${{ matrix.python }} -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['package']['version'])")"
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "tag $GITHUB_REF_NAME != Cargo.toml version v$version" >&2
-            exit 1
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "tag $GITHUB_REF_NAME != Cargo.toml version v$version" >&2
+              exit 1
+            fi
+            echo "RELEASE_NAME=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+          else
+            echo "RELEASE_NAME=v$version" >> "$GITHUB_ENV"
+            echo "::notice title=release dry run::workflow_dispatch builds and verifies every leg for v$version; nothing is published"
           fi
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -84,7 +108,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          pkg="gwejh-code-$GITHUB_REF_NAME-${{ matrix.name }}"
+          pkg="gwejh-code-$RELEASE_NAME-${{ matrix.name }}"
           mkdir -p "dist/$pkg"
           cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/$pkg/"
           cp README.md README.id.md LICENSE "dist/$pkg/"
@@ -102,6 +126,11 @@ jobs:
                   fh.write(f"{digest}  {os.path.basename(path)}\n")
           PY
           ls -l dist
+      - name: Attest archive provenance
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/gwejh-code-${{ env.RELEASE_NAME }}-${{ matrix.name }}.${{ matrix.archive }}
       - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.name }}
@@ -143,15 +172,27 @@ jobs:
             payload: "no"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
     steps:
       - uses: actions/checkout@v7
-      - name: Tag matches Cargo.toml version
+        with:
+          persist-credentials: false
+      - name: Resolve release name (tag must match Cargo.toml)
         shell: bash
         run: |
           version="$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['package']['version'])")"
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "tag $GITHUB_REF_NAME != Cargo.toml version v$version" >&2
-            exit 1
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "tag $GITHUB_REF_NAME != Cargo.toml version v$version" >&2
+              exit 1
+            fi
+            echo "RELEASE_NAME=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+          else
+            echo "RELEASE_NAME=v$version" >> "$GITHUB_ENV"
+            echo "::notice title=release dry run::workflow_dispatch builds and verifies every leg for v$version; nothing is published"
           fi
       # Seed failures raise a public ::error annotation
       # with the build log tail, and the log uploads below,
@@ -168,6 +209,7 @@ jobs:
           if [ "$status" -ne 0 ]; then
             echo "::error title=gwc-seed ${{ matrix.name }} build failed::sh selfhost/seed-build.sh build-seed/gwc ${{ matrix.seed_args }} exited $status on ${{ matrix.os }}; last 100 log lines follow and seed-${{ matrix.name }}.log is uploaded as an artifact"
             tail -n 100 "seed-${{ matrix.name }}.log" || true
+            { echo "### gwc-seed ${{ matrix.name }} build failure (log tail)"; echo '```'; tail -n 100 "seed-${{ matrix.name }}.log" || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             exit "$status"
           fi
           echo "::notice title=gwc-seed ${{ matrix.name }}::seed-build.sh passed on ${{ matrix.os }}; smoke step follows"
@@ -207,7 +249,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          pkg="gwejh-code-$GITHUB_REF_NAME-${{ matrix.name }}"
+          pkg="gwejh-code-$RELEASE_NAME-${{ matrix.name }}"
           mkdir -p "dist/$pkg"
           cp build-seed/gwc "dist/$pkg/"
           cp selfhost/seed/gwc-seed.c.gz \
@@ -225,6 +267,11 @@ jobs:
                   fh.write(f"{digest}  {os.path.basename(path)}\n")
           PYEOF
           ls -l dist
+      - name: Attest archive provenance
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/gwejh-code-${{ env.RELEASE_NAME }}-${{ matrix.name }}.tar.gz
       - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.name }}
@@ -251,12 +298,54 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Resolve release name
+        shell: bash
+        run: |
+          version="$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['package']['version'])")"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "RELEASE_NAME=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+          else
+            echo "RELEASE_NAME=v$version" >> "$GITHUB_ENV"
+          fi
       - uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           path: dist
           merge-multiple: true
+      # The release is exactly seven archives, each with its
+      # .sha256, and every sum must verify before anything is
+      # published; a missing, extra, or corrupt file fails
+      # here instead of shipping. SHA256SUMS then covers all
+      # archives in one file for download verification.
+      - name: Verify archive inventory and checksums
+        shell: bash
+        run: |
+          set -eu
+          ls -l dist
+          for suffix in linux-x86_64-musl.tar.gz \
+              linux-arm64-musl.tar.gz macos-arm64.tar.gz \
+              windows-x86_64-msvc.zip \
+              linux-x86_64-gwc-seed.tar.gz \
+              linux-arm64-gwc-seed.tar.gz \
+              macos-arm64-gwc-seed.tar.gz; do
+            archive="gwejh-code-$RELEASE_NAME-$suffix"
+            test -f "dist/$archive"
+            test -f "dist/$archive.sha256"
+          done
+          test "$(find dist -type f | wc -l)" -eq 14
+          (cd dist && sha256sum -c ./*.sha256)
+          (cd dist && sha256sum *.tar.gz *.zip > SHA256SUMS)
+          cat dist/SHA256SUMS
+      - name: Dry run complete (nothing published)
+        if: github.event_name != 'push'
+        run: |
+          echo "::notice title=release dry run::all seven archives built, smoke-tested, packaged, and checksum-verified for $RELEASE_NAME; dispatch publishes nothing, push tag $RELEASE_NAME to release"
+          { echo "### Release dry run $RELEASE_NAME"; echo "All seven archives verified; nothing published."; echo '```'; cat dist/SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Publish GitHub release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -299,7 +388,11 @@ jobs:
           | Linux arm64, seed-built `gwc` (no Rust) | `linux-arm64-gwc-seed.tar.gz` | Yes — plain `gwc`, via the system `cc` (dynamic executables); subset checker/emitter |
           | macOS arm64, seed-built `gwc` (no Rust) | `macos-arm64-gwc-seed.tar.gz` | Yes — plain `gwc`, via the system `cc` (Xcode Command Line Tools, dynamic executables); subset checker/emitter |
 
-          Verify downloads against the matching `.sha256` file.
+          Verify downloads against the matching `.sha256` file
+          or the combined `SHA256SUMS`. Each archive also
+          carries a GitHub build-provenance attestation from
+          the job that built it (`gh attestation verify
+          <archive> --repo gwejhLabs/gwejh-code`).
           EOF
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber --repo "$GITHUB_REPOSITORY"

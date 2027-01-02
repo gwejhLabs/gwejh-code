@@ -13,7 +13,12 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Main runs are never cancelled by a newer push: with
+  # cancel-in-progress the slow macOS seed leg was cancelled
+  # in run after run (queue time plus a long seed build) and
+  # never reached a verdict, so its platform stayed
+  # unproven. Pull-request runs still cancel superseded work.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -25,7 +30,9 @@ permissions:
 # before any suite finished; macos-14 was retired on
 # 2026-11-02, so macOS legs use macos-15 (arm64). Moving a
 # leg to a newer image is a deliberate change with a green
-# dispatched run as its proof, not a label drift.
+# dispatched run as its proof, not a label drift. Windows
+# legs are pinned to windows-2025 for the same reason (they
+# previously floated on windows-latest).
 
 jobs:
   test:
@@ -33,6 +40,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
         run: cargo build --release --locked
@@ -69,6 +78,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Cache cargo registry and target (bounded)
         uses: actions/cache@v6
@@ -120,6 +131,8 @@ jobs:
     timeout-minutes: ${{ matrix.timeout }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Fetch the shared gw
         uses: actions/download-artifact@v8
         with:
@@ -185,6 +198,14 @@ jobs:
             parity-measure.log
           grep -Eq '^checker: agree=[0-9]+ disagree=0 ' \
             parity-measure.log
+      - name: Summarize parity failure
+        if: failure()
+        shell: bash
+        run: |
+          for log in parity-*.log; do
+            [ -f "$log" ] || continue
+            { echo "### parity ${{ matrix.suite }} failure ($log tail)"; echo '```'; tail -n 100 "$log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done
       - name: Upload parity log on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -225,6 +246,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Toolchain evidence
         run: |
           uname -a
@@ -247,6 +270,7 @@ jobs:
           if [ "$status" -ne 0 ]; then
             echo "::error title=seed ${{ matrix.name }} build failed::sh selfhost/seed-build.sh ./gwc --no-payload exited $status on ${{ matrix.os }}; last 100 log lines follow and seed-${{ matrix.name }}.log is uploaded as an artifact"
             tail -n 100 "seed-${{ matrix.name }}.log" || true
+            { echo "### seed ${{ matrix.name }} build failure (log tail)"; echo '```'; tail -n 100 "seed-${{ matrix.name }}.log" || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             exit "$status"
           fi
           echo "::notice title=seed ${{ matrix.name }}::seed-build.sh passed on ${{ matrix.os }}; fixture and probe steps follow"
@@ -256,11 +280,13 @@ jobs:
           ./gwc check selfhost/fixture.gw
           test "$(GW_NO_CACHE=1 ./gwc run selfhost/fixture.gw)" = "12503"
       - name: Probe guarded GC root scans (native + simulated)
+        shell: bash
         run: |
-          set -eu
-          sh selfhost/check-seed-xplat.sh linux
-          sh selfhost/check-seed-xplat.sh apple
-          sh selfhost/check-seed-xplat.sh win32
+          set -o pipefail
+          { sh selfhost/check-seed-xplat.sh linux
+            sh selfhost/check-seed-xplat.sh apple
+            sh selfhost/check-seed-xplat.sh win32
+          } 2>&1 | tee seed-probe.log
       - name: Package seed-built gwc artifact (plain, no payload)
         run: |
           set -eu
@@ -288,7 +314,7 @@ jobs:
           path: dist-ci/*
           if-no-files-found: error
       - name: Build gwc (payload embedded by default), prove no-cc use
-        if: matrix.name == 'linux-x86_64'
+        if: ${{ !cancelled() && matrix.name == 'linux-x86_64' }}
         run: |
           set -eu
           set -o pipefail
@@ -301,7 +327,7 @@ jobs:
       # payload once in a labelled setup phase (the one
       # step that may use a cc), then proves the rest.
       - name: Bootstrap seed with no cc/gzip on PATH
-        if: matrix.name == 'linux-x86_64'
+        if: ${{ !cancelled() && matrix.name == 'linux-x86_64' }}
         run: |
           set -o pipefail
           sh selfhost/check-seed-no-cc.sh 2>&1 \
@@ -313,6 +339,7 @@ jobs:
           name: seed-${{ matrix.name }}-log
           path: |
             seed-${{ matrix.name }}.log
+            seed-probe.log
             seed-payload.log
           if-no-files-found: ignore
           retention-days: 7
@@ -340,6 +367,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Toolchain evidence
         run: |
           uname -a
@@ -368,6 +397,7 @@ jobs:
           if [ "$status" -ne 0 ]; then
             echo "::error title=seed-macos build failed::sh selfhost/seed-build.sh ./gwc exited $status on macos-15; last 100 log lines follow and seed-macos.log is uploaded as an artifact"
             tail -n 100 seed-macos.log || true
+            { echo "### seed-macos build failure (log tail)"; echo '```'; tail -n 100 seed-macos.log || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             exit "$status"
           fi
           echo "::notice title=seed-macos::seed-build.sh passed on macos-15; fixture and probe steps follow"
@@ -430,10 +460,12 @@ jobs:
   # gcc and real windows.h/winpthreads. Added before any
   # Windows runner had verified it.
   seed-windows:
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Toolchain evidence
         shell: bash
         run: |
@@ -443,15 +475,30 @@ jobs:
         shell: bash
         env:
           CC: gcc
-        run: sh selfhost/check-seed-xplat.sh win32
+        run: |
+          set -o pipefail
+          sh selfhost/check-seed-xplat.sh win32 2>&1 \
+            | tee seed-windows.log
       # The remaining port surface, counted from the seed C
       # itself so the log shows exactly which POSIX calls a
       # Windows runtime port still has to replace. This is
       # an inventory, not a build claim: it passes while the
       # blockers exist and shrinks as they are ported.
       - name: Inventory POSIX blockers in the seed C
+        if: ${{ !cancelled() }}
         shell: bash
-        run: sh selfhost/check-seed-windows-inventory.sh
+        run: |
+          set -o pipefail
+          sh selfhost/check-seed-windows-inventory.sh 2>&1 \
+            | tee -a seed-windows.log
+      - name: Upload seed-windows log on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: seed-windows-log
+          path: seed-windows.log
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Annotate seed-windows failure
         if: failure()
         shell: bash
@@ -485,7 +532,7 @@ jobs:
             mode: native
             python: python3
           - name: windows-x86_64-msvc
-            os: windows-latest
+            os: windows-2025
             target: x86_64-pc-windows-msvc
             bin: target/x86_64-pc-windows-msvc/release/gw.exe
             mode: frontend
@@ -494,6 +541,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
