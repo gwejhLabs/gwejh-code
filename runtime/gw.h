@@ -1,6 +1,17 @@
 /* ABI shared by the prelinked runtime and generated, header-free C. */
 typedef long long gc_int;
 typedef int gc_bool;
+/* Runtime traps (overflow, depth, index, div-zero) never return:
+ * they print the R-code and exit. Saying so lets the release
+ * compiler keep trap branches cold and prove checked arithmetic
+ * that survives did not overflow, instead of merging a phantom
+ * return path after every operator. TinyCC takes the plain
+ * declaration. */
+#if defined(__GNUC__) && !defined(__TINYC__)
+#define GW_NORETURN __attribute__((noreturn, cold))
+#else
+#define GW_NORETURN
+#endif
 /* cap > len only for growable buffers made by concat/append: spare
  * capacity past len, with a tip header before data (see gw.c). Other
  * strings have cap 0. Copies share the buffer; the tip check makes
@@ -202,7 +213,7 @@ void gc_cb_leave(gc_cb_pool *, int);
  * bounded ring; the oldest is freed when the ring wraps. */
 void gc_cstr_pin(char *);
 void gc_enter(gc_int);
-void gc_too_deep(gc_int);
+GW_NORETURN void gc_too_deep(gc_int);
 void gc_leave(void);
 /* Safe-point preemption (M:N stage 2): set while a task is
  * queued runnable; generated loop back-edges and gc_enter
@@ -224,7 +235,7 @@ void gc_safepoint(void);
  * the gc_enter/gc_leave counter in the runtime. */
 extern gc_int gc_main_depth;
 extern gc_int gc_depth_limit;
-void gc_overflow(gc_int);
+GW_NORETURN void gc_overflow(gc_int);
 /* Exceptions: throw/catch over setjmp. A frame lives on the C stack
  * of the try block; throw stores the value and longjmps to the
  * innermost frame, restoring the call depth recorded at push. */
@@ -359,7 +370,7 @@ gc_int gc_sub(gc_int, gc_int, gc_int);
 gc_int gc_mul(gc_int, gc_int, gc_int);
 gc_int gc_div(gc_int, gc_int, gc_int);
 gc_int gc_mod(gc_int, gc_int, gc_int);
-void gc_div_zero(gc_int);
+GW_NORETURN void gc_div_zero(gc_int);
 /* Multiply/divide/modulo inline too: a runtime call per operator
  * dominated numeric loops. The checks are the same R001/R002
  * traps; only the call is gone. */
@@ -688,10 +699,10 @@ gc_int gc_sum(gc_arr, gc_int);
 gc_arr gc_cumsum(gc_arr, gc_int);
 gc_int gc_min_arr(gc_arr, gc_int);
 gc_int gc_max_arr(gc_arr, gc_int);
-void gc_empty(gc_int);
+GW_NORETURN void gc_empty(gc_int);
 static inline gc_int gc_min(gc_int x, gc_int y) { return x < y ? x : y; }
 static inline gc_int gc_max(gc_int x, gc_int y) { return x > y ? x : y; }
-void gc_index_fail(gc_int);
+GW_NORETURN void gc_index_fail(gc_int);
 #ifdef GW_RUNTIME_IMPL
 void *gc_index(gc_arr, gc_int, gc_int);
 gc_int gc_index_int(gc_arr, gc_int, gc_int);

@@ -1075,13 +1075,18 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "    if (loc) fprintf(stderr, \"%s:%lld:%lld \", " +
         "gw_file, loc >> 32, loc & 0xffffffffLL);\n" +
         "}\n" +
-        "static __attribute__((unused)) void " +
+        "#if defined(__GNUC__) && !defined(__TINYC__)\n" +
+        "#define GW_NORETURN __attribute__((noreturn, cold))\n" +
+        "#else\n" +
+        "#define GW_NORETURN\n" +
+        "#endif\n" +
+        "static __attribute__((unused)) GW_NORETURN void " +
         "gw_fail(long long loc, const char *error) {\n" +
         "    gw_fail_prefix(loc);\n" +
         "    fprintf(stderr, \"%s\\n\", error);\n" +
         "    exit(1);\n" +
         "}\n" +
-        "static __attribute__((unused)) void " +
+        "static __attribute__((unused)) GW_NORETURN void " +
         "gw_fail_map_key(long long loc, const char *k) {\n" +
         "    gw_fail_prefix(loc);\n" +
         "    fprintf(stderr, \"R009 map has no key '\");\n" +
@@ -1214,7 +1219,7 @@ fn c_header_part1(ctx: EmitCtx, record_names: [str],
         "        if (b->seq > seq) {\n" +
         "            *link = b->next;\n" +
         "            gw_gc_live_bytes -= b->size;\n" +
-        "            free(b);\n" +
+        "            gw_gc_block_release(b);\n" +
         "        } else link = &b->next;\n" +
         "    }\n" +
         "    gw_arena_marks_len = at;\n" +

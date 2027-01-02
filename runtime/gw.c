@@ -57,7 +57,7 @@
 #endif
 
 /* A location is a 1-based line:column pair, not the source text. */
-static void fail(gc_int loc, const char *error) {
+static GW_NORETURN void fail(gc_int loc, const char *error) {
     if (loc) fprintf(stderr, "%s:%lld:%lld ", gc_file, loc >> 32, loc & 0xffffffffLL);
     fprintf(stderr, "%s\n", error);
     exit(1);
@@ -1111,6 +1111,24 @@ typedef struct Block {
 } Block;
 static Block *pool;    /* every block, most recent first */
 static Block *current; /* small-allocation bump block, if any */
+/* Dead large blocks kept for reuse (bounded): the payload musl
+ * malloc mmaps every large block and munmaps on free, so a loop
+ * building large results (regex rows, append buffers) refaults
+ * the same pages every iteration. Reusing the block keeps its
+ * pages resident; the cap bounds retained RSS. */
+static Block *gc_large_cache;
+static size_t gc_large_cache_bytes;
+#define GC_LARGE_CACHE_MAX (16u * 1024u * 1024u)
+static void gc_block_release(Block *block) {
+    if (block->capacity > 8192 &&
+        gc_large_cache_bytes + block->capacity <= GC_LARGE_CACHE_MAX) {
+        block->prev = gc_large_cache;
+        block->left = 0;
+        block->live = 0;
+        gc_large_cache = block;
+        gc_large_cache_bytes += block->capacity;
+    } else free(block);
+}
 static unsigned char arena_dummy[8];
 
 #include <stdatomic.h>
@@ -1222,7 +1240,24 @@ static void *allocate_locked(size_t bytes) {
     size_t size = (bytes + 7) & ~(size_t)7;
     if (size > 8192) {
         /* Dedicated exact-size block: a large value must not strand the
-         * remaining space of the small bump block, nor vice versa. */
+         * remaining space of the small bump block, nor vice versa.
+         * Reuse a cached dead block when one fits without much waste. */
+        Block **link = &gc_large_cache, **best = NULL;
+        for (; *link; link = &(*link)->prev)
+            if ((*link)->capacity >= size &&
+                (!best || (*link)->capacity < (*best)->capacity))
+                best = link;
+        if (best && (*best)->capacity <= size + size / 2 + 65536) {
+            Block *block = *best;
+            *best = block->prev;
+            gc_large_cache_bytes -= block->capacity;
+            block->prev = pool;
+            block->left = 0;
+            block->live = 0;
+            pool = block;
+            gc_register_object(block->bytes, size, block);
+            return block->bytes;
+        }
         Block *block = malloc(sizeof(Block) + size);
         if (!block) fail(0, "R004 out of memory");
 #if defined(__linux__) && defined(MADV_HUGEPAGE)
@@ -1732,7 +1767,7 @@ gc_bool gc_arena_reset(gc_int id) {
     free(ranges);
     while (pool != mark.pool) {
         Block *prev = pool->prev;
-        free(pool);
+        gc_block_release(pool);
         pool = prev;
     }
     current = mark.current;
@@ -2098,7 +2133,7 @@ GW_HOT static gc_int gc_collect_locked(void) {
             *link = block->prev;
             if (current == block) current = NULL;
             freed += (gc_int)block->capacity;
-            free(block);
+            gc_block_release(block);
         }
     }
     gc_arena_publish();
@@ -2161,6 +2196,8 @@ typedef struct {
     int foreign_noted; /* gc_note_foreign_thread already ran here */
     GcTask *task; /* coroutine running on this worker, else NULL */
     gc_int depth_limit; /* per-task limit, 0 = gc_depth_limit */
+    void *regex_span_buf; /* reusable regex_find_all span scratch */
+    long regex_span_cap;
     uintptr_t sched_regs[GW_CTX_REGS]; /* worker-loop context */
 } GcThreadState;
 /* gc_enter/gc_leave run per user call, so the main thread (where
@@ -2174,8 +2211,13 @@ static unsigned long long gc_main_tid;
 static int gc_main_ready;
 static gw_plat_tls gc_state_key;
 static gw_plat_once gc_state_once = GW_PLAT_ONCE_INIT;
+static void gc_state_free(void *p) {
+    GcThreadState *state = p;
+    if (state) free(state->regex_span_buf);
+    free(state);
+}
 static void gc_state_key_init(void) {
-    gw_plat_tls_create(&gc_state_key, free);
+    gw_plat_tls_create(&gc_state_key, gc_state_free);
 }
 static GcThreadState *gc_state(void) {
     if (gc_main_ready && gw_plat_thread_id() == gc_main_tid)
@@ -9839,6 +9881,8 @@ typedef struct {
     unsigned char set[256]; /* bytes >= 128 are never in the set */
     int min, max;           /* max -1 = unbounded */
     int greedy;
+    int lo, hi; /* set is exactly lo..hi when lo >= 0: range scans
+                 * beat dependent table lookups and can vectorize */
 } GwreSeqAtom;
 
 struct gwre_prog {
@@ -10335,6 +10379,17 @@ static void gwre_prog_build_seq(gwre_prog *prog, GwreNode *ast) {
     for (int i = 1; i < n; i++)
         for (int c = 0; c < 128; c++)
             if (atoms[i - 1].set[c] && atoms[i].set[c]) return;
+    for (int i = 0; i < n; i++) {
+        int lo = -1, hi = -1, holes = 0;
+        for (int c = 0; c < 128; c++)
+            if (atoms[i].set[c]) {
+                if (lo < 0) lo = c;
+                else if (c > hi + 1) holes = 1;
+                hi = c;
+            }
+        atoms[i].lo = holes ? -1 : lo;
+        atoms[i].hi = hi;
+    }
     prog->seq = malloc((size_t)n * sizeof *prog->seq);
     if (!prog->seq) return; /* OOM here only loses the fast path */
     memcpy(prog->seq, atoms, (size_t)n * sizeof *prog->seq);
@@ -10538,6 +10593,7 @@ static int gwre_vm_init(GwreVM *vm, const gwre_prog *prog,
     vm->step_cost = 1 + vm->ncaps / 8;
     vm->err = err;
     vm->err_cap = err_cap;
+    if (prog->seq) return 1; /* seq search uses no thread lists */
     /* One workspace block: both thread lists, both visited sets, and
      * the capture-copy slots, so the hot loop touches one allocation
      * and init is a single calloc. */
@@ -10723,7 +10779,31 @@ static inline int gwre_inst_matches(GwreVM *vm, const GwreInst *in, long cp) {
  * megabyte of letters with no digits. Steps are charged per byte
  * examined (x2, roughly Pike's per-position thread charge) so the
  * shared step budget still bounds the operation. */
-static int gwre_seq_search(GwreVM *vm, long start_pos, gwre_span *spans) {
+static __attribute__((always_inline)) inline long gwre_seq_run(
+        const GwreSeqAtom *atom, const unsigned char *text, long pos,
+        long len) {
+    if (atom->lo >= 0) {
+        unsigned lo = (unsigned)atom->lo;
+        unsigned span = (unsigned)(atom->hi - atom->lo);
+        while (pos < len && (unsigned)(text[pos] - lo) <= span) pos++;
+    } else {
+        while (pos < len && atom->set[text[pos]]) pos++;
+    }
+    return pos;
+}
+static __attribute__((always_inline)) inline long gwre_seq_skip(
+        const GwreSeqAtom *atom, const unsigned char *text, long pos,
+        long len) {
+    if (atom->lo >= 0) {
+        unsigned lo = (unsigned)atom->lo;
+        unsigned span = (unsigned)(atom->hi - atom->lo);
+        while (pos < len && (unsigned)(text[pos] - lo) > span) pos++;
+    } else {
+        while (pos < len && !atom->set[text[pos]]) pos++;
+    }
+    return pos;
+}
+GW_HOT static int gwre_seq_search(GwreVM *vm, long start_pos, gwre_span *spans) {
     const gwre_prog *prog = vm->prog;
     const GwreSeqAtom *atoms = prog->seq;
     const unsigned char *text = vm->text;
@@ -10733,11 +10813,9 @@ static int gwre_seq_search(GwreVM *vm, long start_pos, gwre_span *spans) {
     while (pos < len) {
         long run_start = pos, run_end, s, cur;
         int i, ok = 1;
-        while (run_start < len && !atoms[0].set[text[run_start]])
-            run_start++;
+        run_start = gwre_seq_skip(&atoms[0], text, run_start, len);
         if (run_start >= len) { examined += len - pos; break; }
-        run_end = run_start + 1;
-        while (run_end < len && atoms[0].set[text[run_end]]) run_end++;
+        run_end = gwre_seq_run(&atoms[0], text, run_start + 1, len);
         examined += run_end - pos;
         s = run_start;
         if (prog->nseq > 1 && atoms[0].max >= 0 &&
@@ -10746,8 +10824,8 @@ static int gwre_seq_search(GwreVM *vm, long start_pos, gwre_span *spans) {
         if (run_end - s < atoms[0].min) { pos = run_end; continue; }
         cur = run_end;
         for (i = 1; i < prog->nseq; i++) {
-            long e = cur, cnt, take;
-            while (e < len && atoms[i].set[text[e]]) e++;
+            long e, cnt, take;
+            e = gwre_seq_run(&atoms[i], text, cur, len);
             examined += e - cur;
             cnt = e - cur;
             if (cnt < atoms[i].min) { ok = 0; break; }
@@ -10800,7 +10878,7 @@ static int gwre_seq_search(GwreVM *vm, long start_pos, gwre_span *spans) {
 /* Search from start_pos. vm->steps is NOT reset here: top-level
  * operations reset it once, so find_all/replace/split share one budget
  * across their internal searches. Returns 1/0/<0. */
-static int gwre_vm_search(GwreVM *vm, long start_pos, gwre_span *spans) {
+GW_HOT static int gwre_vm_search(GwreVM *vm, long start_pos, gwre_span *spans) {
     long caps0_stack[66], match_stack[66];
     long *caps0 = caps0_stack, *match_caps = match_stack;
     long sp = start_pos;
@@ -10982,14 +11060,15 @@ static int gwre_cp_len_at(const char *text, long len, long pos) {
                        NULL);
 }
 
-int gwre_find_all(const gwre_prog *prog, const char *text, long text_len,
-                  gwre_matches *out, char *err, long err_cap) {
+GW_HOT static int gwre_find_all_into(const gwre_prog *prog, const char *text,
+                              long text_len, gwre_span **buf, long *buf_cap,
+                              long *count_out, char *err, long err_cap) {
     GwreVM vm;
-    gwre_span *spans = NULL, *tmp;
-    long count = 0, cap = 0, pos = 0;
+    gwre_span *spans = *buf, *tmp;
+    long count = 0, cap = *buf_cap, pos = 0;
     int stride, rc = gwre_check_text(prog, text, text_len, err, err_cap);
-    if (out) { out->spans = NULL; out->count = 0; out->ngroups = 0; }
-    if (rc != GWRE_OK || !out) return rc != GWRE_OK ? rc : GWRE_ERR_PATTERN;
+    *count_out = 0;
+    if (rc != GWRE_OK) return rc;
     stride = prog->ngroups + 1;
     tmp = malloc((size_t)stride * sizeof *tmp);
     if (!tmp) {
@@ -11040,11 +11119,24 @@ int gwre_find_all(const gwre_prog *prog, const char *text, long text_len,
     }
     gwre_vm_free(&vm);
     free(tmp);
-    if (rc < 0) {
-        free(spans);
-        return rc;
-    }
-    out->spans = spans;
+    *buf = spans;
+    *buf_cap = cap;
+    if (rc < 0) return rc;
+    *count_out = count;
+    return GWRE_OK;
+}
+
+int gwre_find_all(const gwre_prog *prog, const char *text, long text_len,
+                  gwre_matches *out, char *err, long err_cap) {
+    gwre_span *buf = NULL;
+    long cap = 0, count = 0;
+    int rc;
+    if (out) { out->spans = NULL; out->count = 0; out->ngroups = 0; }
+    if (!out) return GWRE_ERR_PATTERN;
+    rc = gwre_find_all_into(prog, text, text_len, &buf, &cap, &count,
+                            err, err_cap);
+    if (rc != GWRE_OK) { free(buf); return rc; }
+    out->spans = buf;
     out->count = count;
     out->ngroups = prog->ngroups;
     return GWRE_OK;
@@ -11487,31 +11579,67 @@ gc_arr gc_regex_find(gc_str pattern, gc_str text, gc_str flags) {
     return out;
 }
 
-gc_arr gc_regex_find_all(gc_str pattern, gc_str text, gc_str flags) {
+GW_HOT gc_arr gc_regex_find_all(gc_str pattern, gc_str text, gc_str flags) {
     GcRegexEntry *entry = gc_regex_acquire(pattern, flags);
     gwre_prog *prog = entry ? entry->prog : NULL;
-    gwre_matches matches;
-    gc_arr out;
-    long i;
+    /* Reusable per-thread span scratch: a fresh malloc per call
+     * mmaps under the payload musl and refaults on every growth
+     * step. No user code runs while the spans are live, so one
+     * buffer per thread is safe; oversized buffers are dropped.
+     * It lives in GcThreadState, not _Thread_local: TLS
+     * relocations in the runtime object cannot be linked by the
+     * embedded TinyCC. */
+    GcThreadState *state = gc_state();
+    gwre_span *span_buf = state->regex_span_buf;
+    long span_cap = state->regex_span_cap;
+    long count = 0, i;
     int stride;
+    gc_arr out;
     if (!prog) return gc_array(0, GC_ARR);
-    if (gwre_find_all(prog, text.data, text.len, &matches, NULL, 0) !=
-        GWRE_OK) {
+    if (gwre_find_all_into(prog, text.data, text.len, &span_buf,
+                           &span_cap, &count, NULL, 0) != GWRE_OK) {
+        state->regex_span_buf = span_buf;
+        state->regex_span_cap = span_cap;
         gc_regex_release(entry);
         return gc_array(0, GC_ARR);
     }
-    stride = matches.ngroups + 1;
-    out = gc_array(matches.count, GC_ARR);
-    /* One arena block for every inner [str] instead of one allocation
-     * per match; inner arrays keep cap 0, so append still copies. */
-    gc_arr storage = gc_array(matches.count * stride, GC_STR);
-    for (i = 0; i < matches.count; i++) {
-        gc_str *row = (gc_str *)storage.data + i * stride;
-        for (int g = 0; g < stride; g++)
-            row[g] = gc_regex_span_str(text, matches.spans[i * stride + g]);
-        ((gc_arr *)out.data)[i] = (gc_arr){row, stride, 0, 0, GC_STR, 0};
+    state->regex_span_buf = span_buf;
+    state->regex_span_cap = span_cap;
+    stride = prog->ngroups + 1;
+    /* Outer rows and every inner [str] in one arena block instead
+     * of an allocation per match (or two); inner arrays keep
+     * cap 0, so append still copies. Interior row pointers keep
+     * the block alive under the conservative collector. */
+    {
+        size_t row_bytes = (size_t)count * sizeof(gc_arr);
+        size_t str_bytes = (size_t)count * (size_t)stride * sizeof(gc_str);
+        char *block = allocate(row_bytes + str_bytes);
+        gc_arr *rows = (gc_arr *)block;
+        gc_str *storage = (gc_str *)(block + row_bytes);
+        if (stride == 1 && prog->seq) {
+            /* Seq atoms match ASCII bytes only, so cp == len and
+             * the span needs no UTF-8 scan or word check. */
+            for (i = 0; i < count; i++) {
+                long start = span_buf[i].start;
+                long mlen = span_buf[i].end - start;
+                storage[i] = make_str(text.data + start, mlen, 0, mlen);
+                rows[i] = (gc_arr){storage + i, 1, 0, 0, GC_STR, 0};
+            }
+        } else {
+            for (i = 0; i < count; i++) {
+                gc_str *row = storage + i * stride;
+                for (int g = 0; g < stride; g++)
+                    row[g] = gc_regex_span_str(text, span_buf[i * stride + g]);
+                rows[i] = (gc_arr){row, stride, 0, 0, GC_STR, 0};
+            }
+        }
+        out = (gc_arr){rows, count, 0, 0, GC_ARR, 0};
     }
-    gwre_matches_free(&matches);
+    if (span_cap > 262144) {
+        free(span_buf);
+        state->regex_span_buf = NULL;
+        state->regex_span_cap = 0;
+    }
     gc_regex_release(entry);
     return out;
 }
