@@ -1606,7 +1606,11 @@ c_text: str) -> str {
 //   blanks, so __asm__ label names are collected as
 //   roots explicitly (gwc_c_asm_roots): without that,
 //   pruning dropped gwejh_gwc_self_exe_path and a
-//   payload build of gwc.gw itself failed to link.
+//   payload build of gwc.gw itself failed to link. The
+//   scheduler's GW_ASM_LABEL/GW_ASM_NAME names in the
+//   runtime are rooted the same way; unrooted, their
+//   quoted names tripped the dlsym guard and pruning
+//   silently gave up on every payload build.
 //
 //   gwc_strip_payload_elf is the -s equivalent for
 //   --release payload builds: it zeroes the section
@@ -1697,9 +1701,11 @@ into: {str: bool}) -> void {
 }
 
 // Collect __asm__("name") label names in data into
-// into: an extern declaration's only reference to its
-// symbol is that string literal, which gwc_c_idents
-// blanks, so the pruner roots these names explicitly.
+// into, and the runtime scheduler's GW_ASM_LABEL /
+// GW_ASM_NAME("name") spellings of the same thing: an
+// extern declaration's only reference to its symbol is
+// that string literal, which gwc_c_idents blanks, so
+// the pruner roots these names explicitly.
 // Comments and other literals are skipped in one pass,
 // like gwc_c_idents, so a label mentioned in a comment
 // or a template string roots nothing.
@@ -1722,7 +1728,9 @@ fn gwc_c_asm_roots(data: bytes, into: {str: bool}) -> void {
             }
             let word = str(slice(data, i, j))
             i = j
-            if word == "__asm__" || word == "__asm" {
+            if word == "__asm__" || word == "__asm"
+                || word == "GW_ASM_LABEL"
+                || word == "GW_ASM_NAME" {
                 let k = i
                 while k < n && (data[k] == 32 || data[k] == 9
                     || data[k] == 10 || data[k] == 13
@@ -2004,9 +2012,18 @@ fn gwc_prune_runtime(c_text: str) -> str {
         if name != "" { fn_names[name] = true }
     }
     if len(map_keys(fn_names)) == 0 { return c_text }
+    // Runtime asm labels (the scheduler's context
+    // switch) name runtime functions in string literals
+    // too. Those names are rooted below, so they are
+    // kept and a dlsym of one would still find it; only
+    // a quoted name that is not an asm root defeats
+    // pruning.
+    let runtime_asm: {str: bool} = {}
+    gwc_c_asm_roots(data, runtime_asm)
     if count_substr(runtime, "dlsym") > 0 {
         for name in map_keys(fn_names) {
-            if contains(runtime, "\"" + name + "\"") {
+            if contains(runtime, "\"" + name + "\"")
+                && !map_has(runtime_asm, name) {
                 return c_text
             }
         }
@@ -2029,6 +2046,9 @@ fn gwc_prune_runtime(c_text: str) -> str {
     let program_data = bytes(program)
     gwc_c_idents(program_data, 0, len(program_data), roots)
     gwc_c_asm_roots(program_data, roots)
+    for name in map_keys(runtime_asm) {
+        roots[name] = true
+    }
     let keep: {str: bool} = {}
     let work: [str] = []
     for name in map_keys(roots) {

@@ -71,7 +71,17 @@ runtime has no gwejh_gwc_self_exe_path, which only
 the gwc emitter header carries; the documented
 stage-0 route is `gw run selfhost/emit.gw --
 selfhost/gwc.gw`, and the candidate above came from
-the previous gwc.) The seed is refreshed once from
+the previous gwc.) check-payload.sh on the
+seed-built gwc first failed: the scheduler's
+GW_ASM_LABEL/GW_ASM_NAME quoted names in the runtime
+tripped the payload pruner's dlsym guard, so pruning
+silently gave up and the payload fixture was 446,712
+bytes. The pruner now roots runtime asm label names
+like program __asm__ labels (kept, so a dlsym of one
+still finds it) and exempts them from that guard;
+the payload fixture is 61,532 bytes and
+check-payload.sh passes on the refreshed seed-built
+gwc. The seed is refreshed once from
 the merged tree after this measurement; its
 provenance and sums are recorded in
 selfhost/seed/README.md. The pinned CI legs are
