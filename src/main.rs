@@ -60,10 +60,16 @@ const PLATFORM_NOTE: &str =
 const PLATFORM_NOTE: &str =
     "run/build compile with the system cc (set CC to override); \
      the result is a normal dynamic executable, not a static one.";
-#[cfg(not(unix))]
+#[cfg(windows)]
 const PLATFORM_NOTE: &str =
-    "On Windows, check/fmt/lsp/wasm/bindgen/emit-c/ast/signatures/guide/pkg \
-     work; run/build/test/eval need Linux or macOS (E_BUILD).";
+    "run/build compile with MinGW-w64 gcc or clang (set CC to \
+     override; MSVC cl is not supported); the result is a normal \
+     .exe, not a static one. --target aarch64 needs a Unix host.";
+#[cfg(not(any(unix, windows)))]
+const PLATFORM_NOTE: &str =
+    "On this platform, check/fmt/lsp/wasm/bindgen/emit-c/ast/\
+     signatures/guide/pkg work; run/build/test/eval need Linux, \
+     macOS, or Windows (E_BUILD).";
 
 const HELP: &str = "Gwejh Code
   gw check FILE [--json] [--lib] [--strict-effects]  check a program or functions only
@@ -562,7 +568,16 @@ fn cli() -> Result<u8, String> {
         let path = match output {
             Some(path) => path,
             None if is_stdin => return Err("E_CLI build from stdin needs -o PATH".into()),
-            None => PathBuf::from(OsString::from_vec(basename)).with_extension(""),
+            None => {
+                let path = PathBuf::from(OsString::from_vec(basename))
+                    .with_extension("");
+                // Windows runs executables by their .exe name.
+                if cfg!(windows) {
+                    path.with_extension("exe")
+                } else {
+                    path
+                }
+            }
         };
         match target.as_deref() {
             None => backend::build(&program, Path::new(&input), &path, release, &libs, ffi)?,

@@ -19,14 +19,19 @@
  * a level-triggered readiness reactor (epoll on Linux,
  * poll/WSAPoll elsewhere), and a job object so killing a
  * Windows child kills its whole tree. runtime/gw.c now spells
- * every OS call through this header; the remaining Windows
- * gaps are outside it: the coroutine context switch stays
- * POSIX-only (Windows keeps thread-per-future), the self-
- * hosted emitter/seed still embed the POSIX spelling, and no
- * MinGW/Wine proof exists on the build machine, so the
- * _WIN32 branch is proven against stub Win32 headers by
- * tools/check-platform.sh, which also compiles runtime/gw.c
- * itself under _WIN32 against those stubs. */
+ * every OS call through this header. Stage 3 adds the Win64
+ * coroutine context switch in runtime/gw.c (TEB stack bounds
+ * swapped with the registers) and the Windows cc route in
+ * the Rust backend, so run/build no longer refuse Windows.
+ * The remaining Windows gaps are outside this header: the
+ * self-hosted emitter/seed still embed the POSIX spelling
+ * (95 sites counted by
+ * selfhost/check-seed-windows-inventory.sh), Windows aarch64
+ * keeps thread-per-future, and no MinGW/Wine proof exists on
+ * the build machine, so the _WIN32 branch is proven against
+ * stub Win32 headers by tools/check-platform.sh, which also
+ * compiles runtime/gw.c itself under _WIN32 against those
+ * stubs. That is not a real .exe run. */
 #ifndef GW_PLATFORM_H
 #define GW_PLATFORM_H
 

@@ -1324,6 +1324,12 @@ gc_arr gc_result_ok(const void *, int, void *);
  * always on. libssl is dlopened at the first call (GW_LIBSSL
  * names a bundled one); without it the call returns err. */
 gc_arr gc_https_request(gc_str, gc_str, gc_str, gc_str, gc_int, gc_int);
+/* Runtime dynamic loading for generated shims (the std:sql
+ * sqlite3 loader): dlopen/dlsym on POSIX, LoadLibraryA/
+ * GetProcAddress on Windows, so generated C never spells a
+ * platform loader itself. NULL on failure. */
+void *gc_dl_open(const char *);
+void *gc_dl_sym(void *, const char *);
 gc_arr gc_result_err(const void *, int, void *);
 gc_str gc_enum_str(gc_int, gc_str *, gc_int);
 gc_str gc_opt_str(gc_arr, int, void *);

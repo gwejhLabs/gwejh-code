@@ -4,46 +4,57 @@
 //! - macOS and other Unix: the system `cc` compiles the generated C
 //!   plus `runtime/gw.c` into a normal dynamic executable. There is
 //!   no embedded TinyCC/musl payload on these hosts (see build.rs).
-//! - Windows: no POSIX runtime yet, so run/build/test/eval fail
-//!   with a clear `E_BUILD`; the frontend commands still work.
+//! - Windows: the system C compiler (MinGW-w64 gcc or clang;
+//!   MSVC `cl` does not take these flags) compiles the
+//!   generated C plus `runtime/gw.c`, whose Win32 branch lives
+//!   in `runtime/gw_platform.h`, into a normal `.exe` linked
+//!   against ws2_32/advapi32. No embedded payload. The
+//!   aarch64 cross target still refuses a Windows host.
 use std::env;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::ffi::OsString;
 use std::fs;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::io::ErrorKind;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::process::{self, Command};
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const RUNTIME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/runtime.o"));
-#[cfg(all(unix, not(all(target_os = "linux", target_arch = "x86_64"))))]
+#[cfg(all(any(unix, windows), not(all(target_os = "linux", target_arch = "x86_64"))))]
 const RUNTIME: &[u8] = &[];
 // FFI programs link system libraries (glibc SDL2, libm, ...), which a
 // static musl binary cannot do, so they are compiled from the runtime
 // source with the system cc instead. Only extern programs pay this:
 // they need cc and the named libraries on the build machine, and the
 // result is a normal dynamic binary, not a standalone static one.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const RUNTIME_C: &str = include_str!("../runtime/gw.c");
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const RUNTIME_H: &str = include_str!("../runtime/gw.h");
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const RUNTIME_PLATFORM_H: &str =
     include_str!("../runtime/gw_platform.h");
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn unsupported_native() -> String {
-    "E_BUILD native run/build/test/eval is not supported on Windows yet; \
-     gw check/fmt/lsp/wasm/emit-c/ast/signatures/guide/pkg work here, \
-     and gw emit-c shows the generated C — build and run programs on \
-     Linux or macOS".into()
+    "E_BUILD native run/build/test/eval is not supported on this \
+     platform yet; gw check/fmt/lsp/wasm/emit-c/ast/signatures/\
+     guide/pkg work here, and gw emit-c shows the generated C — \
+     build and run programs on Linux, macOS, or Windows".into()
+}
+
+/// The scratch/cache executable name: Windows only runs a
+/// file through CreateProcess under its `.exe` name.
+#[cfg(any(unix, windows))]
+fn program_name() -> &'static str {
+    if cfg!(windows) { "program.exe" } else { "program" }
 }
 
 /// Mark a freshly linked or cached executable runnable.
@@ -51,6 +62,9 @@ fn unsupported_native() -> String {
 fn make_executable(path: &Path) {
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
 }
+/// Windows has no executable bit; the `.exe` name is the mark.
+#[cfg(windows)]
+fn make_executable(_path: &Path) {}
 
 // See vendor/tcc.tar.bz2:libtcc.h. A state never escapes `tinycc` and the
 // compiler CLI makes one compilation per process (libtcc has global state).
@@ -108,15 +122,18 @@ fn tinycc(source: &str, object: &Path, executable: &Path) -> Result<(), String> 
         .ok_or_else(|| "E_BUILD TinyCC failed".into())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 struct Scratch(PathBuf);
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Scratch {
     fn new(parent: &Path) -> Result<Self, String> {
         for n in 0..1024 {
             let dir = parent.join(format!(".gw-{}-{n}", process::id()));
-            match fs::DirBuilder::new().mode(0o700).create(&dir) {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            builder.mode(0o700);
+            match builder.create(&dir) {
                 Ok(()) => return Ok(Self(dir)),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(format!("E_IO {}: {e}", parent.display())),
@@ -126,7 +143,7 @@ impl Scratch {
     }
 
     fn compile(&self, source: &str, release: bool, libs: &[String], ffi: bool) -> Result<PathBuf, String> {
-        let exe = self.0.join("program");
+        let exe = self.0.join(program_name());
         let cache = cache_path(source, release, libs, ffi);
         if let Some(cached) = &cache {
             if valid_cached(cached) && fs::copy(cached, &exe).is_ok() {
@@ -194,10 +211,10 @@ impl Scratch {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Scratch {
     fn compile_cc(&self, source: &str, libs: &[String], release: bool, https: bool) -> Result<PathBuf, String> {
-        let exe = self.0.join("program");
+        let exe = self.0.join(program_name());
         let input = self.0.join("program.c");
         let runtime = self.0.join("gw.c");
         fs::write(&input, source).map_err(io_error)?;
@@ -205,7 +222,11 @@ impl Scratch {
         fs::write(self.0.join("gw.h"), RUNTIME_H).map_err(io_error)?;
         fs::write(self.0.join("gw_platform.h"), RUNTIME_PLATFORM_H)
             .map_err(io_error)?;
-        let cc = env::var_os("CC").unwrap_or_else(|| "cc".into());
+        // MinGW-w64 provides gcc (and clang takes the same
+        // flags); there is no `cc` alias by default on Windows.
+        let cc = env::var_os("CC").unwrap_or_else(|| {
+            if cfg!(windows) { "gcc".into() } else { "cc".into() }
+        });
         let mut cmd = Command::new(&cc);
         // -w: generated C redeclares libc builtins for extern
         // records (puts/strlen/... with struct types), so cc
@@ -222,7 +243,7 @@ impl Scratch {
         ]);
         // Dead-strip unused runtime sections with each linker's own
         // spelling; neither flag exists on the other platform.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         cmd.arg("-Wl,--gc-sections");
         #[cfg(target_os = "macos")]
         cmd.arg("-Wl,-dead_strip");
@@ -237,9 +258,14 @@ impl Scratch {
         cmd.arg("-lm");
         #[cfg(target_os = "linux")]
         cmd.arg("-ldl");
+        // Winsock2 and RtlGenRandom (SystemFunction036).
+        #[cfg(windows)]
+        cmd.args(["-lws2_32", "-ladvapi32"]);
         #[cfg(target_os = "macos")]
         let cc_hint = " (install Xcode Command Line Tools: xcode-select --install, or set CC)";
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        let cc_hint = " (install MinGW-w64 gcc or clang, or set CC; MSVC cl is not supported)";
+        #[cfg(not(any(target_os = "macos", windows)))]
         let cc_hint = " (install a C compiler or set CC)";
         let status = cmd.status().map_err(|e| {
             format!("E_BUILD needs {cc:?}{cc_hint} and libraries {libs:?}: {e}")
@@ -258,6 +284,12 @@ impl Scratch {
 /// still link by path, and the binary records the library's own
 /// SONAME/install name either way. A leading `:` is GNU ld's
 /// exact-soname syntax (`-l:libfoo.so.3`) and passes through.
+/// Windows: the import library is found by the linker search
+/// path; there is no soname file to point at.
+#[cfg(windows)]
+fn lib_arg(name: &str) -> OsString {
+    OsString::from(format!("-l{}", name.trim_start_matches(':')))
+}
 #[cfg(unix)]
 fn lib_arg(name: &str) -> OsString {
     if name.starts_with(':') {
@@ -316,7 +348,7 @@ fn lib_arg(name: &str) -> OsString {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -333,12 +365,12 @@ fn io_error(e: std::io::Error) -> String {
 /// inherited marker, so it never sandboxes a program the
 /// user did not ask to sandbox (test/eval included).
 pub fn run(source: &str, args: &[OsString], libs: &[String], ffi: bool, material: Option<&str>, allow: Option<&str>) -> Result<u8, String> {
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (source, args, libs, ffi, material, allow);
         return Err(unsupported_native());
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
     let dir = Scratch::new(&env::temp_dir())?;
     let exe = dir.compile(source, false, libs, ffi)?;
@@ -402,12 +434,12 @@ pub fn build(
     libs: &[String],
     ffi: bool,
 ) -> Result<(), String> {
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (source, input, output, release, libs, ffi);
         return Err(unsupported_native());
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
     let output = guard_output(input, output)?;
     // Keep the build next to the destination for atomic publication. Both the
@@ -440,7 +472,14 @@ fn find_zig() -> Option<PathBuf> {
     })
 }
 pub fn build_aarch64(source: &str, input: &Path, output: &Path, libs: &[String]) -> Result<(), String> {
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let _ = (source, input, output, libs);
+        return Err("E_BUILD --target aarch64 cross builds are not \
+                    supported from a Windows host yet; native \
+                    run/build work here".into());
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (source, input, output, libs);
         return Err(unsupported_native());
@@ -506,20 +545,24 @@ pub fn build_aarch64(source: &str, input: &Path, output: &Path, libs: &[String])
 // ---- 0.9: build cache + dead runtime elimination ----
 // Cache key covers compiler version, generated C, runtime bytes and
 // link mode. GW_NO_CACHE=1 disables; GW_CACHE_DIR overrides location.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn fnv(data: &[u8], mut h: u128) -> u128 {
     for &b in data { h ^= b as u128; h = h.wrapping_mul(0x0000000001000000000000000000013b); }
     h
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn cache_path(source: &str, release: bool, libs: &[String], ffi: bool) -> Option<PathBuf> {
     if env::var_os("GW_NO_CACHE").is_some() { return None; }
     let dir = env::var_os("GW_CACHE_DIR").map(PathBuf::from).or_else(|| {
+        #[cfg(windows)]
+        {
+            env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("gwejh-code"))
+        }
         #[cfg(target_os = "macos")]
         {
             env::var_os("HOME").map(|d| PathBuf::from(d).join("Library/Caches/gwejh-code"))
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             env::var_os("XDG_CACHE_HOME").map(|d| PathBuf::from(d).join("gwejh-code"))
                 .or_else(|| env::var_os("HOME").map(|d| PathBuf::from(d).join(".cache/gwejh-code")))
@@ -550,7 +593,7 @@ fn cache_path(source: &str, release: bool, libs: &[String], ffi: bool) -> Option
     for l in libs { h = fnv(l.as_bytes(), h); }
     Some(dir.join(format!("{h:032x}-{}", source.len())))
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn valid_cached(p: &Path) -> bool {
     // Reject missing/truncated/corrupt entries; a bad cache is a miss.
     let Ok(mut f) = fs::File::open(p) else { return false };
@@ -580,12 +623,16 @@ fn valid_cached(p: &Path) -> bool {
                 | [0xbe, 0xba, 0xfe, 0xca]
         )
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    {
+        magic[0] == b'M' && magic[1] == b'Z'
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         true
     }
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn store_cache(cached: &Path, exe: &Path) {
     let Some(parent) = cached.parent() else { return };
     if fs::create_dir_all(parent).is_err() { return; }
@@ -794,20 +841,20 @@ const char gc_file").nth(1).unwrap_or(source);
 
 /// CLI-level cache: keyed by entry source plus every imported file's
 /// contents, so a repeat run/build skips load, check, emit and link.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn cli_cache_lookup(material: &str, release: bool) -> Option<PathBuf> {
     let path = cache_path(material, release, &[], false)?;
     valid_cached(&path).then_some(path)
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn cli_cache_store(material: &str, release: bool, exe: &Path) {
     if let Some(path) = cache_path(material, release, &[], false) {
         store_cache(&path, exe);
     }
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn cli_cache_lookup(_material: &str, _release: bool) -> Option<PathBuf> {
     None
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn cli_cache_store(_material: &str, _release: bool, _exe: &Path) {}

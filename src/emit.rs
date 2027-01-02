@@ -1218,8 +1218,13 @@ impl<'a> Emitter<'a> {
     /// sql_open maps to its clear unavailable err, the count/id
     /// readers return 0, column_text a null pointer, other int
     /// results 1
-    /// (SQLITE_ERROR) -- never exit(1). Mirrors the shim in
-    /// selfhost/emit/objects-ffi-callback-error.gw.
+    /// (SQLITE_ERROR) -- never exit(1). The load goes through
+    /// the runtime's gc_dl_open/gc_dl_sym (dlopen on POSIX,
+    /// LoadLibraryA on Windows), so the shim works on Windows
+    /// too; the selfhost mirror in
+    /// selfhost/emit/objects-ffi-callback-error.gw still spells
+    /// dlopen behind an _WIN32 guard until the seed runtime
+    /// ports (see check-seed-windows-inventory.sh).
     fn sqlite_shim(&mut self, decl: &ExternDecl, params: &str) {
         let ret = self.c_abi_ret(&decl.ret);
         let args: Vec<String> = (0..decl.args.len())
@@ -1258,27 +1263,25 @@ impl<'a> Emitter<'a> {
             format!("return {call};")
         };
         self.line("char *getenv(const char *);".to_string());
-        self.line("void *dlopen(const char *, int);".to_string());
-        self.line("void *dlsym(void *, const char *);".to_string());
+        self.line("void *gc_dl_open(const char *);".to_string());
+        self.line("void *gc_dl_sym(void *, const char *);".to_string());
         self.open(format!("static {ret} {}({named})", decl.name));
         self.line(format!(
             "static {ret} (*real)({params}) = 0;"
         ));
         self.open("if (!real)".to_string());
-        self.line("#ifndef _WIN32".to_string());
         self.line("void *gw_h = 0;".to_string());
         self.line(
             "const char *gw_env = getenv(\"GW_LIBSQLITE3\");"
                 .to_string(),
         );
         self.open("if (gw_env && *gw_env)".to_string());
-        // 2 is RTLD_NOW on Linux, macOS, and musl; the
-        // generated C has no headers to take the macro from.
-        self.line("gw_h = dlopen(gw_env, 2);".to_string());
+        self.line("gw_h = gc_dl_open(gw_env);".to_string());
         self.close();
         self.open("else".to_string());
         self.line(
-            "const char *gw_names[] = { \"libsqlite3.so.0\", \
+            "const char *gw_names[] = { \"sqlite3.dll\", \
+             \"libsqlite3-0.dll\", \"libsqlite3.so.0\", \
              \"libsqlite3.so\", \"libsqlite3.0.dylib\", \
              \"libsqlite3.dylib\", \
              \"/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib\", \
@@ -1286,16 +1289,15 @@ impl<'a> Emitter<'a> {
                 .to_string(),
         );
         self.open("for (int gw_i = 0; gw_names[gw_i] && !gw_h; gw_i++)".to_string());
-        self.line("gw_h = dlopen(gw_names[gw_i], 2);".to_string());
+        self.line("gw_h = gc_dl_open(gw_names[gw_i]);".to_string());
         self.close();
         self.close();
         self.open("if (gw_h)".to_string());
         self.line(format!(
-            "real = ({ret} (*)({params}))dlsym(gw_h, \"{}\");",
+            "real = ({ret} (*)({params}))gc_dl_sym(gw_h, \"{}\");",
             decl.name
         ));
         self.close();
-        self.line("#endif".to_string());
         self.open("if (!real)".to_string());
         self.line(fail);
         self.close();

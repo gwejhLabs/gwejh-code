@@ -21,10 +21,24 @@
 #if !defined(_WIN32)
 #include <strings.h>
 #endif
-#if (defined(__x86_64__) || defined(__aarch64__)) && !defined(_WIN32)
+/* Coroutine context switch: SysV x86-64, AAPCS64, and Win64
+ * (stage 3 of the Windows port; the Win64 switch also swaps
+ * the TEB stack bounds, see gc_ctx_switch). Windows on
+ * aarch64 and other platforms keep thread-per-future. */
+#if defined(__x86_64__) || (defined(__aarch64__) && !defined(_WIN32))
 #define GC_CORO 1
 #else
 #define GC_CORO 0
+#endif
+/* Saved-context slots, pointer-sized on every platform (long
+ * is 32-bit on Windows, so the context cannot be long[]).
+ * Win64 needs callee-saved rbx/rbp/rdi/rsi/r12-r15, rsp, rip,
+ * xmm6-xmm15 (16 bytes each) and the TEB stack base/limit:
+ * 32 slots. SysV x86-64 and aarch64 fit in 16. */
+#if defined(_WIN32) && defined(__x86_64__)
+#define GW_CTX_REGS 32
+#else
+#define GW_CTX_REGS 16
 #endif
 
 /* The runtime object is built -Os for size (tools/native.sh), which
@@ -533,7 +547,7 @@ typedef struct GcTask {
     struct GcTask *next_run;
     struct GcTask *next_timer;
     void *stack; /* mmap base (guard page first), cached on done */
-    long regs[16]; /* saved context (callee-saved + sp + pc) */
+    uintptr_t regs[GW_CTX_REGS]; /* saved context (see GW_CTX_REGS) */
     gc_int depth;
     gc_exc_frame *exc;
     int str_depth;
@@ -1142,7 +1156,7 @@ typedef struct {
     int foreign_noted; /* gc_note_foreign_thread already ran here */
     GcTask *task; /* coroutine running on this worker, else NULL */
     gc_int depth_limit; /* per-task limit, 0 = gc_depth_limit */
-    long sched_regs[16]; /* worker-loop context for task switches */
+    uintptr_t sched_regs[GW_CTX_REGS]; /* worker-loop context */
 } GcThreadState;
 /* gc_enter/gc_leave run per user call, so the main thread (where
  * almost every program lives) keeps its state in a plain global
@@ -1373,10 +1387,85 @@ __asm__(
  * a plain function call from the compiler's view: caller-
  * saved registers are clobbered, callee-saved ones are the
  * saved context's. */
-void gc_ctx_switch(long *from, long *to);
+void gc_ctx_switch(uintptr_t *from, uintptr_t *to);
 void gc_ctx_trampoline(void);
 void gc_task_entry(GcTask *task);
-#if defined(__x86_64__)
+#if defined(_WIN32) && defined(__x86_64__)
+/* Win64: from in rcx, to in rdx. Callee-saved rbx/rbp/rdi/
+ * rsi/r12-r15 and xmm6-xmm15, rsp/rip, and the TEB stack
+ * bounds (StackBase gs:0x08, StackLimit gs:0x10) so SEH
+ * unwinding and stack checks see the task stack while it
+ * runs; the worker's own bounds are saved on switch-out and
+ * restored on switch-back. The task stack is fully committed
+ * (gw_plat_stack_alloc), so there is no guard-page growth to
+ * emulate: overflow hits the NOACCESS guard page, as on
+ * POSIX. No .pdata covers this asm, so a foreign exception
+ * cannot unwind through the trampoline; gc_task_entry's
+ * setjmp frame is the boundary, as with gc_longjmp. Slots:
+ * 0-7 rbx/rbp/rdi/rsi/r12-r15, 8 rsp, 9 rip, 10-29
+ * xmm6-xmm15, 30 StackBase, 31 StackLimit. A fresh task
+ * enters the trampoline with rsp = top-8 (rsp%16==8, as after
+ * a call); the trampoline reserves the 32-byte shadow space
+ * plus alignment before calling gc_task_entry. */
+__asm__(
+    GW_ASM_LABEL("gc_ctx_switch")
+    " mov %rbx, 0(%rcx)\n"
+    " mov %rbp, 8(%rcx)\n"
+    " mov %rdi, 16(%rcx)\n"
+    " mov %rsi, 24(%rcx)\n"
+    " mov %r12, 32(%rcx)\n"
+    " mov %r13, 40(%rcx)\n"
+    " mov %r14, 48(%rcx)\n"
+    " mov %r15, 56(%rcx)\n"
+    " lea 8(%rsp), %rax\n"
+    " mov %rax, 64(%rcx)\n"
+    " mov (%rsp), %rax\n"
+    " mov %rax, 72(%rcx)\n"
+    " movups %xmm6, 80(%rcx)\n"
+    " movups %xmm7, 96(%rcx)\n"
+    " movups %xmm8, 112(%rcx)\n"
+    " movups %xmm9, 128(%rcx)\n"
+    " movups %xmm10, 144(%rcx)\n"
+    " movups %xmm11, 160(%rcx)\n"
+    " movups %xmm12, 176(%rcx)\n"
+    " movups %xmm13, 192(%rcx)\n"
+    " movups %xmm14, 208(%rcx)\n"
+    " movups %xmm15, 224(%rcx)\n"
+    " mov %gs:0x08, %rax\n"
+    " mov %rax, 240(%rcx)\n"
+    " mov %gs:0x10, %rax\n"
+    " mov %rax, 248(%rcx)\n"
+    " mov 0(%rdx), %rbx\n"
+    " mov 8(%rdx), %rbp\n"
+    " mov 16(%rdx), %rdi\n"
+    " mov 24(%rdx), %rsi\n"
+    " mov 32(%rdx), %r12\n"
+    " mov 40(%rdx), %r13\n"
+    " mov 48(%rdx), %r14\n"
+    " mov 56(%rdx), %r15\n"
+    " movups 80(%rdx), %xmm6\n"
+    " movups 96(%rdx), %xmm7\n"
+    " movups 112(%rdx), %xmm8\n"
+    " movups 128(%rdx), %xmm9\n"
+    " movups 144(%rdx), %xmm10\n"
+    " movups 160(%rdx), %xmm11\n"
+    " movups 176(%rdx), %xmm12\n"
+    " movups 192(%rdx), %xmm13\n"
+    " movups 208(%rdx), %xmm14\n"
+    " movups 224(%rdx), %xmm15\n"
+    " mov 240(%rdx), %rax\n"
+    " mov %rax, %gs:0x08\n"
+    " mov 248(%rdx), %rax\n"
+    " mov %rax, %gs:0x10\n"
+    " mov 64(%rdx), %rsp\n"
+    " jmp *72(%rdx)\n"
+    GW_ASM_LABEL("gc_ctx_trampoline")
+    " mov %rbx, %rcx\n"
+    " xor %ebp, %ebp\n"
+    " sub $40, %rsp\n"
+    " call " GW_ASM_NAME("gc_task_entry") "\n"
+    " ud2\n");
+#elif defined(__x86_64__)
 __asm__(
     GW_ASM_LABEL("gc_ctx_switch")
     " mov %rbx, 0(%rdi)\n"
@@ -1621,6 +1710,12 @@ static int gw_https_load(void) {
 static int SSL_set_tlsext_host_name(SSL *ssl, const char *name) {
     return (int)SSL_ctrl(ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME,
                          TLSEXT_NAMETYPE_host_name, (void *)name);
+}
+void *gc_dl_open(const char *name) {
+    return gw_plat_dl_open(name);
+}
+void *gc_dl_sym(void *lib, const char *name) {
+    return gw_plat_dl_sym(lib, name);
 }
 gc_arr gc_https_request(gc_str method, gc_str url, gc_str headers,
                         gc_str body, gc_int timeout_ms, gc_int max_bytes) {
@@ -2170,14 +2265,20 @@ gc_rec gc_spawn(gc_rec closure, gc_slot (*thunk)(gc_rec), int tag, void *aux) {
     long page = gw_plat_page_size();
     uintptr_t top = (uintptr_t)task->stack + (uintptr_t)page +
                     GC_TASK_STACK_SIZE;
-#if defined(__x86_64__)
-    task->regs[0] = (long)(uintptr_t)task;
-    task->regs[6] = (long)(top - 16);
-    task->regs[7] = (long)(uintptr_t)gc_ctx_trampoline;
+#if defined(_WIN32) && defined(__x86_64__)
+    task->regs[0] = (uintptr_t)task; /* rbx, trampoline arg */
+    task->regs[8] = top - 8; /* rsp, rsp%16==8 at trampoline */
+    task->regs[9] = (uintptr_t)gc_ctx_trampoline;
+    task->regs[30] = top; /* TEB StackBase */
+    task->regs[31] = (uintptr_t)task->stack + (uintptr_t)page;
+#elif defined(__x86_64__)
+    task->regs[0] = (uintptr_t)task;
+    task->regs[6] = top - 16;
+    task->regs[7] = (uintptr_t)gc_ctx_trampoline;
 #elif defined(__aarch64__)
-    task->regs[0] = (long)(uintptr_t)task;
-    task->regs[11] = (long)(uintptr_t)gc_ctx_trampoline;
-    task->regs[12] = (long)(top & ~(uintptr_t)15);
+    task->regs[0] = (uintptr_t)task;
+    task->regs[11] = (uintptr_t)gc_ctx_trampoline;
+    task->regs[12] = top & ~(uintptr_t)15;
 #endif
     gw_plat_mutex_lock(&gc_sched_mutex);
     gc_sched_ensure_locked();

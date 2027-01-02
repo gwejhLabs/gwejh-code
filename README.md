@@ -13,9 +13,8 @@ English · [Bahasa Indonesia](README.id.md)
 Gwejh Code is a small language for command-line programs. Source files end
 in `.gw` and the compiler is called `gw`. On Linux x86-64 a build produces
 a single static executable you can copy to another Linux x86-64 machine and
-run as-is; macOS arm64 builds and runs programs through the system `cc`,
-and Windows currently supports the frontend commands only (see the
-platform table under Installation). The syntax stays deliberately narrow: one clear way to do each
+run as-is; macOS arm64 and Windows x86-64 build and run programs through a
+system C compiler (see the platform table under Installation). The syntax stays deliberately narrow: one clear way to do each
 task, types checked before anything runs, and errors reported in one line
 with the exact file, line, and column.
 
@@ -52,7 +51,7 @@ is not equal on every platform yet — this table is the honest state:
 | Linux x86-64 | static musl | yes | yes, embedded TinyCC (`--release` needs `cc`) | one static executable |
 | Linux arm64 | static musl | yes | yes, via the system `cc` | normal dynamic executable |
 | macOS arm64 | dynamic | yes | yes, via the system `cc` (Xcode Command Line Tools, `xcode-select --install`) | normal dynamic executable |
-| Windows x86-64 | dynamic | yes | not yet — clear `E_BUILD` error | — |
+| Windows x86-64 | dynamic | yes | yes, via MinGW-w64 `gcc` or `clang` (`CC` overrides; MSVC `cl` unsupported) | normal `.exe` |
 
 HTTPS and `std:sql` programs link neither OpenSSL nor SQLite:
 `libssl`/`libsqlite3` are dlopened at the first call, so the
@@ -343,7 +342,7 @@ stated plainly so you can decide whether the language fits your program.
   every channel is closed and drained; see
   `examples/scheduler.gw`). No preemption: a task that never
   awaits, sleeps, or yields, or blocks in a syscall, holds its
-  worker; per-task call depth is limited to 8192. Windows and
+  worker; per-task call depth is limited to 8192. Windows aarch64 and
   other arches without a context switch keep thread-per-future
   with blocking `await`/`recv`.
   Awaiting a future more than once, or from several tasks at once,
@@ -483,7 +482,7 @@ stated plainly so you can decide whether the language fits your program.
   spawn/await progresses even with GW_WORKERS=1, and
   per-task call depth is limited to 8192; no
   preemption, the main thread still blocks, and
-  Windows/other arches without a context switch keep
+  Windows aarch64/other arches without a context switch keep
   thread-per-future (examples/scheduler.gw).
   runtime/gw_platform.h spells the runtime's POSIX
   surface in Winsock2/Win32 behind _WIN32 --

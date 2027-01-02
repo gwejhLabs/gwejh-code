@@ -14,9 +14,8 @@ Gwejh Code adalah bahasa kecil untuk program command-line. Berkas
 sumbernya berakhiran `.gw` dan compiler-nya bernama `gw`. Di Linux
 x86-64 hasil build-nya satu executable statis yang bisa disalin ke
 mesin Linux x86-64 lain lalu langsung dijalankan; macOS arm64
-membangun dan menjalankan program lewat `cc` sistem, dan Windows saat
-ini baru mendukung perintah frontend (lihat tabel platform di bagian
-Instalasi). Sintaksnya sengaja sempit: satu cara jelas
+dan Windows x86-64 membangun dan menjalankan program lewat compiler
+C sistem (lihat tabel platform di bagian Instalasi). Sintaksnya sengaja sempit: satu cara jelas
 untuk tiap tugas, tipe diperiksa sebelum program jalan, dan pesan galat
 satu baris dengan berkas, baris, dan kolom yang tepat.
 
@@ -54,7 +53,7 @@ sebenarnya:
 | Linux x86-64 | musl statis | ya | ya, TinyCC tertanam (`--release` butuh `cc`) | satu executable statis |
 | Linux arm64 | musl statis | ya | ya, lewat `cc` sistem | executable dinamis biasa |
 | macOS arm64 | dinamis | ya | ya, lewat `cc` sistem (Xcode Command Line Tools, `xcode-select --install`) | executable dinamis biasa |
-| Windows x86-64 | dinamis | ya | belum — galat `E_BUILD` yang jelas | — |
+| Windows x86-64 | dinamis | ya | ya, lewat `gcc` MinGW-w64 atau `clang` (`CC` menimpa; MSVC `cl` tidak didukung) | `.exe` biasa |
 
 Program HTTPS dan `std:sql` tidak menautkan OpenSSL maupun SQLite:
 `libssl`/`libsqlite3` di-dlopen pada panggilan pertama, jadi
@@ -304,7 +303,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   tertutup dan kosong; lihat `examples/scheduler.gw`). Tanpa
   preemption: task yang tidak pernah await, sleep, atau
   yield, atau memblokir di syscall, memegang pekerjanya;
-  kedalaman panggilan per task dibatasi 8192. Windows dan
+  kedalaman panggilan per task dibatasi 8192. Windows aarch64 dan
   arsitektur lain tanpa context switch tetap satu thread per
   future dengan `await`/`recv` memblokir. Nilai mutable
   bersama perlu channel atau sinkronisasi lain.
@@ -429,7 +428,7 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   spawn/await bersarang tetap maju bahkan dengan
   GW_WORKERS=1, dan kedalaman panggilan per tugas
   dibatasi 8192; tanpa preemption, thread utama tetap
-  memblokir, dan Windows/arsitektur lain tanpa context
+  memblokir, dan Windows aarch64/arsitektur lain tanpa context
   switch tetap thread-per-future
   (examples/scheduler.gw). runtime/gw_platform.h
   menulis permukaan POSIX runtime dalam Winsock2/Win32
