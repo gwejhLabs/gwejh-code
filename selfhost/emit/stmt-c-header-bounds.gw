@@ -546,7 +546,6 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "    if (gw_blocking_run(gw_list_dir_job, &job)) return job.result;\n" +
         "    return gw_list_dir_impl(path);\n" +
         "}\n" +
-        "static __attribute__((unused)) GwArrS gw_list_dir_impl(const char *path) {\n    gw_sandbox_require_fs_path(path);\n" +
     // Driver helpers beside the self-exe path, reached the
     // same extern way: gwc needs to know it is on Windows
     // (gcc by default, the winpthread/Winsock link flags, a
@@ -569,7 +568,7 @@ fn c_header_part2(ctx: EmitCtx, record_names: [str],
         "        stderr);\n" +
         "    fflush(stderr);\n" +
         "}\n"
-    out = out + "static __attribute__((unused)) GwArrS gw_list_dir(const char *path) {\n    gw_sandbox_require_fs();\n" +
+    out = out + "static __attribute__((unused)) GwArrS gw_list_dir_impl(const char *path) {\n    gw_sandbox_require_fs_path(path);\n" +
         "    GwArrS r; r.data = NULL; r.len = 0;\n" +
         "    DIR *dir = opendir(path);\n" +
         "    if (!dir) return r;\n" +
