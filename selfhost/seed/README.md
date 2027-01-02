@@ -203,6 +203,18 @@ this document should not pretend otherwise:
   platforms fall back to the main-parameter stack address
   with no data-segment scan. `MSG_NOSIGNAL` also gets a
   fallback define where the platform lacks it (macOS).
+  Extern declarations reach their symbol through an
+  `__asm__` label, and Mach-O prefixes C symbols with an
+  underscore, so the label carries it under `__APPLE__`
+  (`"_fclose"`) and stays bare elsewhere; a bare label
+  alone links on ELF and fails on macOS with undefined
+  `fclose`/`fopen`/... , which is what kept the
+  `seed-macos` leg red through the 2.1.x runs while the
+  portable macOS `gw` (whose Rust emitter declares the
+  real name directly) stayed green.
+  `selfhost/check-seed-xplat.sh` now extracts every such
+  declaration from this seed and fails on any label
+  without the paired underscore spelling, on any host.
   What is proven today: the Linux x86-64 seed build end
   to end, and each guarded branch compiled, linked, and
   run by `selfhost/check-seed-xplat.sh`, which extracts

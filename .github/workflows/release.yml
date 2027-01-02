@@ -137,7 +137,7 @@ jobs:
   # seed-build.sh enforces that itself with failing shims and
   # proves the fixed point (seed-built gwc re-emits the seed C
   # byte-identically, then builds itself) plus a fixture
-  # check/build/run before this job packages anything. Three
+  # check/build/run before this job packages anything. Four
   # legs: Linux x86-64 carries the embedded TinyCC/musl
   # payload; Linux arm64, macOS arm64, and Windows x86-64
   # are the plain gwc/gwc.exe (build/run through a system
@@ -177,8 +177,16 @@ jobs:
             archive: tar.gz
             cc: cc
             python: python3
-          # No macOS self-host leg yet: seed-macos CI is
-          # not green; macOS ships the Rust gw only.
+          - name: macos-arm64-selfhost
+            os: macos-15
+            seed_args: --no-payload
+            payload: "no"
+            bin: gwc
+            pkg_bin: gw
+            fixture_bin: fixture-bin
+            archive: tar.gz
+            cc: cc
+            python: python3
           - name: windows-x86_64-selfhost
             os: windows-2025
             seed_args: --no-payload
@@ -414,9 +422,9 @@ jobs:
           pattern: dist-*
           path: dist
           merge-multiple: true
-      # The release is exactly six archives plus the bare
+      # The release is exactly seven archives plus the bare
       # Android arm64 binary and one SHA256SUMS file
-      # covering all seven assets; a missing or extra file
+      # covering all eight assets; a missing or extra file
       # fails here instead of shipping, and the sums are
       # verified before anything is published.
       - name: Verify archive inventory and checksums
@@ -429,22 +437,23 @@ jobs:
               linux-x86_64-selfhost.tar.gz \
               linux-arm64-selfhost.tar.gz \
               windows-x86_64-selfhost.zip \
+              macos-arm64-selfhost.tar.gz \
               android-arm64; do
             archive="gwejh-code-${RELEASE_NAME#v}-$suffix"
             test -f "dist/$archive"
           done
-          test "$(find dist -type f | wc -l)" -eq 7
+          test "$(find dist -type f | wc -l)" -eq 8
           (cd dist && sha256sum *.tar.gz *.zip \
             "gwejh-code-${RELEASE_NAME#v}-android-arm64" \
             > SHA256SUMS)
           (cd dist && sha256sum -c SHA256SUMS)
-          test "$(find dist -type f | wc -l)" -eq 8
+          test "$(find dist -type f | wc -l)" -eq 9
           cat dist/SHA256SUMS
       - name: Dry run complete (nothing published)
         if: github.event_name != 'push'
         run: |
-          echo "::notice title=release dry run::all six archives and the Android arm64 binary built, smoke-tested, packaged, and checksum-verified for $RELEASE_NAME; dispatch publishes nothing, push tag $RELEASE_NAME to release"
-          { echo "### Release dry run $RELEASE_NAME"; echo "All six archives and the Android arm64 binary verified; nothing published."; echo '```'; cat dist/SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=release dry run::all seven archives and the Android arm64 binary built, smoke-tested, packaged, and checksum-verified for $RELEASE_NAME; dispatch publishes nothing, push tag $RELEASE_NAME to release"
+          { echo "### Release dry run $RELEASE_NAME"; echo "All seven archives and the Android arm64 binary verified; nothing published."; echo '```'; cat dist/SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Publish GitHub release
         if: github.event_name == 'push'
         env:
@@ -495,12 +504,11 @@ jobs:
           | Linux arm64, self-host `gw` (no Rust) | `linux-arm64-selfhost.tar.gz` | Yes — plain `gw`, via the system `cc` (dynamic executables); subset checker/emitter |
           | Android arm64 (phone), self-host `gw` | `gwejh-code-<version>-android-arm64` (single file) | `mv gwejh-code-<version>-android-arm64 gw && chmod +x gw && ./gw --version` |
           | Windows x86-64, self-host `gw` (no Rust) | `windows-x86_64-selfhost.zip` | Yes — plain `gw.exe`, via a system `cc` (MinGW-w64 `gcc` or `clang`; no Windows payload, dynamic `.exe`); subset checker/emitter |
+          | macOS arm64, self-host `gw` (no Rust) | `macos-arm64-selfhost.tar.gz` | Yes — plain `gw`, via the system `cc` (Xcode Command Line Tools, dynamic executables); subset checker/emitter |
 
-          A macOS self-host seed archive is not published
-          yet: its CI leg is not green, so no archive is
-          claimed for it. The Windows archive exists only
-          because the seed-windows proof passed on this
-          release's Windows runner.
+          The Windows and macOS self-host archives exist
+          only because their seed proofs passed on this
+          release's Windows and macOS runners.
 
           Verify downloads with the single `SHA256SUMS`
           file: put it beside the downloaded assets and run

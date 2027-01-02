@@ -4,7 +4,7 @@
 
 **Bahasa bertipe statis yang ringkas dan menghasilkan satu executable statis — mudah dipelajari manusia, mudah ditulis dan diperbaiki AI.**
 
-[![Versi](https://img.shields.io/badge/version-2.1.8-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Versi](https://img.shields.io/badge/version-2.1.9-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![Lisensi](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Linux%20%7C%20macOS-lightgrey)](#instalasi)
 
@@ -160,7 +160,7 @@ Untuk binary `./gw` yang statis dan portabel, tambahkan target musl dulu:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # membangun lalu memasang ./gw
-./gw --version  # Gwejh Code 2.1.8
+./gw --version  # Gwejh Code 2.1.9
 ```
 
 ## Langsung coba
@@ -356,7 +356,7 @@ mesinmu: `python3 benchmark/perf.py --runs 15 --timeout 20`.
 
 ## Status dan batasan
 
-Versi 2.1.8 adalah rilis awal untuk program CLI kecil. Binary
+Versi 2.1.9 adalah rilis awal untuk program CLI kecil. Binary
 `gw` jadi terbit untuk Android arm64, Linux x86-64 (platform
 acuan), Linux arm64, macOS arm64, dan Windows x86-64
 (self-host); build 32-bit belum diterbitkan, seperti
@@ -475,6 +475,20 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 
 ## Rilis terakhir
 
+- **2.1.9** — perbaikan seed macOS: deklarasi
+  extern mencapai simbolnya lewat label asm polos,
+  yang ter-link di ELF tetapi menamai simbol yang
+  tidak diekspor libSystem di macOS (Mach-O memberi
+  awalan underscore pada simbol C), sehingga job
+  seed-macos gagal saat link sementara build macOS
+  portable tetap hijau. Emitter sekarang membawa
+  ejaan underscore di bawah `__APPLE__` dan nama
+  polos di tempat lain, guard di host gagal pada
+  label yang tidak berpasangan, dan arsip self-host
+  macOS masuk release hanya bila bukti seed-macos
+  lulus di runner release. Seed disegarkan sekali
+  di rilis ini.
+
 - **2.1.8** — seed Windows tahap 4-5: dynamic
   loading lewat LoadLibrary/GetProcAddress,
   sehingga loader sqlite dan https menjalankan
@@ -552,22 +566,3 @@ apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
   modul Rust, dan delegasi Wasm dijaga probe
   diferensial signature/origin untuk semua 46
   modul. Seed disegarkan sekali di rilis ini.
-
-- **2.1.4** — margin runtime jauh di depan: kunci
-  map yang langsung dipakai operasi map dibangun
-  di buffer stack (lookup tidak mengalokasi apa
-  pun, insert menyalin ke blob kunci milik map),
-  pertumbuhan builder langsung lompat ke buffer
-  kerjanya, dan local yang terbukti tanpa alias
-  append/concat tanpa cek tip tiap iterasi; fungsi
-  trap noreturn+cold sehingga aritmetika tercek
-  menjaga jalur cepatnya, blok arena besar yang
-  mati di-cache dan dipakai ulang alih-alih
-  refault halaman, dan regex_find_all memakai
-  ulang scratch span per-thread. RSS map 100k
-  8,9 ke 3,6 MiB pada pengukuran lane. Workflow
-  release kini menerbitkan hanya platform yang
-  hijau di CI dengan nama perintah `gw` dan nama
-  aset gwejh-code-<versi>-<platform>, termasuk
-  berkas tunggal Android arm64. Seed disegarkan
-  sekali di rilis ini.

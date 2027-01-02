@@ -4,7 +4,7 @@
 
 **A statically typed language for command-line programs on Android ARM64, Linux x86-64/ARM64, and macOS ARM64. One build produces one executable.**
 
-[![Version](https://img.shields.io/badge/version-2.1.8-blue)](https://github.com/gwejhLabs/gwejh-code)
+[![Version](https://img.shields.io/badge/version-2.1.9-blue)](https://github.com/gwejhLabs/gwejh-code)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Linux%20%7C%20macOS-lightgrey)](#installation)
 
@@ -160,7 +160,7 @@ For the static, portable `./gw` binary, add the musl target first:
 ```sh
 rustup target add x86_64-unknown-linux-musl
 make portable   # builds and installs ./gw
-./gw --version  # Gwejh Code 2.1.8
+./gw --version  # Gwejh Code 2.1.9
 ```
 
 ## Quick start
@@ -398,7 +398,7 @@ repeat it on yours: `python3 benchmark/perf.py --runs 15
 
 ## Status and limitations
 
-Version 2.1.8 is an early release aimed at small CLI programs.
+Version 2.1.9 is an early release aimed at small CLI programs.
 Prebuilt `gw` binaries are published for Android arm64, Linux
 x86-64 (the reference platform), Linux arm64, macOS arm64, and
 Windows x86-64 (self-host); 32-bit builds are not published
@@ -534,6 +534,20 @@ stated plainly so you can decide whether the language fits your program.
 
 ## Recent releases
 
+- **2.1.9** — macOS seed fix: extern declarations
+  reached their symbol through a bare asm label,
+  which links on ELF but names a symbol libSystem
+  does not export on macOS (Mach-O prefixes C
+  symbols with an underscore), so the seed-macos
+  job failed at link while the portable macOS
+  build stayed green. The emitter now carries the
+  underscore spelling under `__APPLE__` and the
+  bare name elsewhere, a host-side guard fails on
+  any unpaired label, and the macOS self-host
+  archive joins the release only when the
+  seed-macos proof passes on the release runner.
+  Seed refreshed once in this release.
+
 - **2.1.8** — Windows seed stages 4-5: dynamic
   loading through LoadLibrary/GetProcAddress, so
   the sqlite and https loaders run the same code
@@ -608,21 +622,3 @@ stated plainly so you can decide whether the language fits your program.
   delegation are guarded by signature/origin
   differential probes for all 46 modules. Seed
   refreshed once in this release.
-
-- **2.1.4** — runtime margin far ahead: map keys
-  consumed directly by a map operation build in a
-  stack buffer (lookups allocate nothing, inserts
-  copy into a map-owned key blob), builder growth
-  jumps straight to its working buffer, and a
-  proven-unaliased local appends/concats without
-  the per-iteration tip check; trap functions are
-  noreturn+cold so checked arithmetic keeps its
-  fast path, dead large arena blocks are cached
-  and reused instead of refaulting pages, and
-  regex_find_all reuses a per-thread span scratch.
-  Map 100k RSS 8.9 to 3.6 MiB in the lane
-  measurements. The release workflow now publishes
-  only CI-green platforms under the `gw` command
-  name with gwejh-code-<version>-<platform> asset
-  names, including the Android arm64 single file.
-  Seed refreshed once in this release.
