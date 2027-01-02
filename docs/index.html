@@ -299,9 +299,9 @@ data-id="Unduh gw (v2.1.8)" data-en="Download gw (v2.1.8)">Download gw (v2.1.8)<
 data-id="Baca panduan belajar" data-en="Read the learning guide">Read the learning guide</a>
 </div>
 <p class="actions-note"
-data-id="Binary jadi untuk Android ARM64, Linux x86-64/ARM64, dan macOS ARM64 ada di GitHub Releases. Windows dan 32-bit belum diterbitkan. Cara pasangnya di bagian Instalasi."
-data-en="Prebuilt binaries for Android ARM64, Linux x86-64/ARM64, and macOS ARM64 are on GitHub Releases. Windows and 32-bit builds are not published yet. Install steps are under
-Installation.">Prebuilt binaries for Android ARM64, Linux x86-64/ARM64, and macOS ARM64 are on GitHub Releases. Windows and 32-bit builds are not published yet. Install steps are under
+data-id="Binary jadi untuk Android ARM64, Linux x86-64/ARM64, dan macOS ARM64 ada di GitHub Releases. Windows x86-64 self-host terbit; 32-bit belum diterbitkan. Cara pasangnya di bagian Instalasi."
+data-en="Prebuilt binaries for Android ARM64, Linux x86-64/ARM64, and macOS ARM64 are on GitHub Releases. Windows x86-64 self-host is published; 32-bit builds are not published yet. Install steps are under
+Installation.">Prebuilt binaries for Android ARM64, Linux x86-64/ARM64, and macOS ARM64 are on GitHub Releases. Windows x86-64 self-host is published; 32-bit builds are not published yet. Install steps are under
 Installation.</p>
 </div>
 <div>
@@ -617,10 +617,10 @@ the comparison languages on the same workloads; that is a target being worked to
 data-en="Installation">Installation</h2></div>
 <p class="sec-intro"
 data-id="Unduh binary gw jadi dari GitHub Release v2.1.8 untuk Android ARM64, Linux x86-64/ARM64, dan macOS ARM64, periksa SHA-256-nya, lalu jalankan ./gw --version. Perintahnya gw di semua
-platform. Windows dan 32-bit belum diterbitkan karena leg CI-nya belum hijau."
+platform. Windows x86-64 self-host terbit; 32-bit belum diterbitkan karena leg CI-nya belum hijau."
 data-en="Download the prebuilt gw binary from GitHub Release v2.1.8 for Android ARM64, Linux x86-64/ARM64, and macOS ARM64, verify its SHA-256, then run ./gw --version. The command is gw on
-every platform. Windows and 32-bit builds are not published yet because their CI legs are not green.">Download the prebuilt gw binary from GitHub Release v2.1.8 for Android ARM64, Linux
-x86-64/ARM64, and macOS ARM64, verify its SHA-256, then run ./gw --version. The command is gw on every platform. Windows and 32-bit builds are not published yet because their CI legs are
+every platform. Windows x86-64 self-host is published; 32-bit builds are not published yet because their CI legs are not green.">Download the prebuilt gw binary from GitHub Release v2.1.8 for Android ARM64, Linux
+x86-64/ARM64, and macOS ARM64, verify its SHA-256, then run ./gw --version. The command is gw on every platform. Windows x86-64 self-host is published; 32-bit builds are not published yet because their CI legs are
 not green.</p>
 <p class="sec-intro"><a href="https://github.com/gwejhLabs/gwejh-code/releases/tag/v2.1.8">https://github.com/gwejhLabs/gwejh-code/releases/tag/v2.1.8</a></p>
 <div class="term">
@@ -654,10 +654,10 @@ data-en="Current limits">Current limits</h2></div>
 <ul class="plain-list">
 <li><strong data-id="Rilis awal." data-en="Early release.">Early release.</strong>
 <span data-id="2.1.8 ditujukan untuk program CLI kecil. Binary gw jadi terbit untuk Android ARM64, Linux x86-64/ARM64, dan macOS ARM64 (Release v2.1.8); Linux x86-64 tetap platform
-referensi. Windows dan 32-bit belum diterbitkan: leg CI-nya belum hijau, jadi belum diklaim."
+referensi. Windows x86-64 self-host terbit; 32-bit belum diterbitkan: leg CI-nya belum hijau, jadi belum diklaim."
 data-en="2.1.8 targets small CLI programs. Prebuilt gw binaries are published for Android ARM64, Linux x86-64/ARM64, and macOS ARM64 (Release v2.1.8); Linux x86-64 stays the reference
-platform. Windows and 32-bit builds are not published yet: their CI legs are not green, so they are not claimed.">2.1.8 targets small CLI programs. Prebuilt gw binaries are published for
-Android ARM64, Linux x86-64/ARM64, and macOS ARM64 (Release v2.1.8); Linux x86-64 stays the reference platform. Windows and 32-bit builds are not published yet: their CI legs are not green,
+platform. Windows x86-64 self-host is published; 32-bit builds are not published yet: their CI legs are not green, so they are not claimed.">2.1.8 targets small CLI programs. Prebuilt gw binaries are published for
+Android ARM64, Linux x86-64/ARM64, and macOS ARM64 (Release v2.1.8); Linux x86-64 stays the reference platform. Windows x86-64 self-host is published; 32-bit builds are not published yet: their CI legs are not green,
 so they are not claimed.</span></li>
 <li><strong>await</strong>
 <span data-id="memblokir thread saat ini sampai future selesai; ini bukan suspensi kooperatif."
@@ -731,11 +731,11 @@ not a sandbox. To check without running, use gw check.</p>
 <details>
 <summary data-id="Sudah bisa dipakai untuk program sungguhan?"
 data-en="Can it be used for real programs yet?">Can it be used for real programs yet?</summary>
-<p data-id="Ya, untuk program CLI kecil di Android ARM64, Linux x86-64/ARM64, dan macOS ARM64: unduh binary gw dari Release v2.1.8. Windows dan 32-bit belum diterbitkan. Compiler
+<p data-id="Ya, untuk program CLI kecil di Android ARM64, Linux x86-64/ARM64, dan macOS ARM64: unduh binary gw dari Release v2.1.8. Windows x86-64 self-host terbit; 32-bit belum diterbitkan. Compiler
 self-hosted membangun dirinya sampai titik tetap dan binary pertamanya dibangun dari seed C ter-check-in hanya dengan cc + gzip, tanpa Rust, tetapi cakupannya subset bahasa."
-data-en="Yes, for small CLI programs on Android ARM64, Linux x86-64/ARM64, and macOS ARM64: download the gw binary from Release v2.1.8. Windows and 32-bit builds are not published yet. The
+data-en="Yes, for small CLI programs on Android ARM64, Linux x86-64/ARM64, and macOS ARM64: download the gw binary from Release v2.1.8. Windows x86-64 self-host is published; 32-bit builds are not published yet. The
 self-hosted compiler builds itself to a fixed point and its first binary builds from a checked-in C seed with cc + gzip only, no Rust, but it covers a subset of the language.">Yes, for
-small CLI programs on Android ARM64, Linux x86-64/ARM64, and macOS ARM64: download the gw binary from Release v2.1.8. Windows and 32-bit builds are not published yet. The self-hosted
+small CLI programs on Android ARM64, Linux x86-64/ARM64, and macOS ARM64: download the gw binary from Release v2.1.8. Windows x86-64 self-host is published; 32-bit builds are not published yet. The self-hosted
 compiler builds itself to a fixed point and its first binary builds from a checked-in C seed with cc + gzip only, no Rust, but it covers a subset of the language.</p>
 </details>
 <details>

@@ -50,11 +50,10 @@ skipped there): with a Windows cc in the Wine PATH the
 script builds and runs a program, and without one it
 asserts the named gcc/127 spawn failure instead of
 claiming the build. Stage 5, the native seed release
-proof, is wired up below and runner-pending: until its
-first green run on a real Windows runner, the Rust `gw`
-path remains the proven full Windows path
-(`tools/check-windows-exe.sh`) and no Windows seed
-archive is claimed.
+proof, passed its first green run on a real Windows
+runner in 2.1.8 (CI run 53274476115); the Windows seed
+archive is published from that release, gated on the
+same proof passing on each release runner.
 
 Linking an emitted program on Windows needs
 `-pthread -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
@@ -89,7 +88,7 @@ as `poll(` and `closesocket(` as `socket(`.
 | Dynamic loading | dlopen 6, dlsym 3 | dlopen 2, dlsym 2 | One shim spelling (`gw_dl_open`/`gw_dl_sym`: dlopen/dlsym on POSIX, LoadLibraryA/GetProcAddress on Windows) for the sqlite FFI shim and the https libssl loader, each with its platform name list; a missing library gives the same named error on both. The two counted sites are the shim's POSIX branch, as template literal plus emitted runtime. |
 | Threads | pthread_create 4 | pthread_create 10 | winpthreads, linked statically; spawn is thread-per-future because coroutines are compiled out on Windows, and the Windows run_cmd drain/feed are three more threads (counted as template literal plus emitted runtime). The drain buffers use the real C allocator, so a reader thread never latches the GC foreign-thread flag. |
 | Headers | unistd/poll/dlfcn/sys-wait/sys-socket/arpa-inet/netdb, 2 each | same | All but unistd are behind `#ifndef _WIN32`; winsock2.h/ws2tcpip.h/windows.h are included first on Windows. MinGW provides unistd.h. |
-| **Total** | **89** | **82** | No counted site blocks a MinGW compile or link of the emitted runtime or the seed, and no feature is guarded out on Windows any more; what remains is the stage-5 native release proof, wired up and runner-pending. The stage-3 threads raised the count from the stages 1-2 reading of 81 to 87; stage 4's one dl shim brought it to 82. |
+| **Total** | **89** | **82** | No counted site blocks a MinGW compile or link of the emitted runtime or the seed, and no feature is guarded out on Windows any more; the stage-5 native release proof passed its first green run in 2.1.8. The stage-3 threads raised the count from the stages 1-2 reading of 81 to 87; stage 4's one dl shim brought it to 82. |
 
 Also ported, from the previously uncounted list:
 `/dev/urandom` reads are now `gw_random_bytes`
@@ -122,9 +121,10 @@ splitting, and epoll as a Linux-only reactor branch
 (the reactor falls back to the shim poll elsewhere,
 WSAPoll on Windows).
 
-## Stage 5: native seed release proof (runner-pending)
+## Stage 5: native seed release proof (green since 2.1.8)
 
-The native leg is wired up; its first green run is the
+The native leg passed its first green run in 2.1.8
+(CI run 53274476115, seed-windows job); that run is the
 proof, not this file. `seed-build.sh` no longer refuses
 native Windows: under Git Bash/MSYS2 it builds the plain
 `gwc.exe` with a system cc (MinGW-w64 `gcc` by default,
@@ -151,20 +151,19 @@ a user would: check/run/build the fixture and
 assert the PE imports carry no `libwinpthread-1.dll`,
 probe the GC root scan, and recount this inventory. The
 plain `gwc.exe` is packaged as a CI artifact
-(`gwc-seed-windows-x86_64.zip`, seed and SHA-256 sums
+(`windows-x86_64-selfhost.zip`, seed and SHA-256 sums
 included) only after those steps pass in the same job.
 
 The release workflow carries the matching
-`windows-x86_64-gwc-seed` leg under the same gate as the
+`windows-x86_64-selfhost` leg under the same gate as the
 arm64/macOS seed legs, fail-closed: packaging follows
 the fixed-point proof and fixture smoke on that
 release's Windows runner, and the release job needs
 every leg, so a red Windows leg blocks the release
 instead of publishing an unverified archive. An archive
-in a release is therefore the runner evidence; until
-the first green `seed-windows` run (and, for the
-archive, the first release whose Windows leg passed),
-Windows seed stays runner-pending and is not claimed.
+in a release is therefore the runner evidence. The
+first green `seed-windows` run landed in 2.1.8, so the
+Windows seed archive is claimed from that release.
 
 ## Payload on Windows: system cc, for now
 

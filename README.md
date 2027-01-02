@@ -15,7 +15,8 @@ in `.gw` and the compiler is called `gw`. On Linux x86-64 a build produces
 a single static executable you can copy to another Linux x86-64 machine and
 run as-is; Android arm64, Linux arm64, and macOS arm64 build and run
 programs through a system C compiler (see the platform table under
-Installation). Windows and 32-bit builds are not published yet. The syntax stays deliberately narrow: one clear way to do each
+Installation). Windows x86-64 ships the plain self-host `gw.exe`
+(build/run through a system cc); 32-bit builds are not published yet. The syntax stays deliberately narrow: one clear way to do each
 task, types checked before anything runs, and errors reported in one line
 with the exact file, line, and column.
 
@@ -43,7 +44,7 @@ hello Rina
 ## Installation
 
 Download the prebuilt `gw` binary for your platform from
-[GitHub Release v2.1.7](https://github.com/gwejhLabs/gwejh-code/releases/tag/v2.1.7)
+[GitHub Release v2.1.8](https://github.com/gwejhLabs/gwejh-code/releases/tag/v2.1.8)
 (latest releases: <https://github.com/gwejhLabs/gwejh-code/releases>),
 verify it with the single `SHA256SUMS` file
 (`sha256sum -c SHA256SUMS` beside the download), and check it
@@ -66,11 +67,12 @@ a clear `err` naming the missing library. Install OpenSSL
 (`brew install openssl@3` on macOS) / SQLite, or point
 `GW_LIBSSL` / `GW_LIBSQLITE3` at a bundled copy. The Linux
 arm64 and macOS builds are newer than the Linux x86-64 reference
-platform. Release v2.1.7 publishes Android arm64, Linux x86-64,
-Linux arm64, and macOS arm64; a platform archive is published only
-when its CI runner job passed, so its presence is the evidence.
-Windows and 32-bit builds are not published yet: their CI legs are
-not green, so they are not claimed here.
+platform. Release v2.1.8 publishes Android arm64, Linux x86-64,
+Linux arm64, macOS arm64, and the Windows x86-64 self-host
+archive; a platform archive is published only when its CI runner
+job passed, so its presence is the evidence. 32-bit builds are
+not published yet: their CI leg is not green, so they are not
+claimed here.
 
 ```sh
 # Linux / macOS: extract the archive for your platform, then
@@ -99,9 +101,9 @@ Linux arm64 self-host archive plus the Android arm64 file in
 the latest release are the same seed build published for those
 platforms. CI also carries macOS and Windows seed jobs running
 the same proof (Windows through the runner's MinGW-w64 `gcc`,
-producing the plain `gw.exe`); the Windows proof is
-runner-pending until its first green run, and a macOS
-self-host archive is not published yet (see
+producing the plain `gw.exe`); the Windows proof passed its
+first green run in 2.1.8, and a macOS self-host archive is
+not published yet (see
 `selfhost/seed/README.md` and `selfhost/WINDOWS.md`). The
 self-host `gw` is not a drop-in Rust `gw` (subset
 checker/emitter; `emit`/`emit-wasm` command names), and the
@@ -398,8 +400,9 @@ repeat it on yours: `python3 benchmark/perf.py --runs 15
 
 Version 2.1.8 is an early release aimed at small CLI programs.
 Prebuilt `gw` binaries are published for Android arm64, Linux
-x86-64 (the reference platform), Linux arm64, and macOS arm64;
-Windows and 32-bit builds are not published yet, as described
+x86-64 (the reference platform), Linux arm64, macOS arm64, and
+Windows x86-64 (self-host); 32-bit builds are not published
+yet, as described
 under Installation. The limits below are current and
 deliberate; each one is
 stated plainly so you can decide whether the language fits your program.

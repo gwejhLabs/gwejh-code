@@ -16,7 +16,8 @@ x86-64 hasil build-nya satu executable statis yang bisa disalin ke
 mesin Linux x86-64 lain lalu langsung dijalankan; Android arm64,
 Linux arm64, dan macOS arm64 membangun dan menjalankan program
 lewat compiler C sistem (lihat tabel platform di bagian
-Instalasi). Build Windows dan 32-bit belum diterbitkan. Sintaksnya sengaja sempit: satu cara jelas
+Instalasi). Windows x86-64 menerbitkan `gw.exe` self-host polos
+(build/run lewat cc sistem); build 32-bit belum diterbitkan. Sintaksnya sengaja sempit: satu cara jelas
 untuk tiap tugas, tipe diperiksa sebelum program jalan, dan pesan galat
 satu baris dengan berkas, baris, dan kolom yang tepat.
 
@@ -44,7 +45,7 @@ halo Rina
 ## Instalasi
 
 Unduh binary `gw` jadi untuk platformmu dari
-[GitHub Release v2.1.7](https://github.com/gwejhLabs/gwejh-code/releases/tag/v2.1.7)
+[GitHub Release v2.1.8](https://github.com/gwejhLabs/gwejh-code/releases/tag/v2.1.8)
 (rilis terbaru: <https://github.com/gwejhLabs/gwejh-code/releases>),
 periksa dengan satu berkas `SHA256SUMS`
 (`sha256sum -c SHA256SUMS` di samping unduhan), lalu cek
@@ -68,11 +69,11 @@ library yang hilang. Pasang OpenSSL (`brew install openssl@3`
 di macOS) / SQLite, atau arahkan `GW_LIBSSL` / `GW_LIBSQLITE3`
 ke salinan yang dibundel. Build Linux
 arm64 dan macOS lebih baru dari platform acuan Linux x86-64.
-Release v2.1.7 menerbitkan Android arm64, Linux x86-64, Linux
-arm64, dan macOS arm64; arsip platform hanya diterbitkan bila
-job runner CI-nya lolos, jadi keberadaannya adalah buktinya.
-Build Windows dan 32-bit belum diterbitkan: leg CI-nya belum
-hijau, jadi belum diklaim di sini.
+Release v2.1.8 menerbitkan Android arm64, Linux x86-64, Linux
+arm64, macOS arm64, dan arsip self-host Windows x86-64; arsip
+platform hanya diterbitkan bila job runner CI-nya lolos, jadi
+keberadaannya adalah buktinya. Build 32-bit belum diterbitkan:
+leg CI-nya belum hijau, jadi belum diklaim di sini.
 
 ```sh
 # Linux / macOS: ekstrak arsip untuk platformmu, lalu
@@ -103,8 +104,8 @@ arsip self-host Linux arm64 plus berkas Android arm64 di rilis
 terbaru adalah build seed yang sama untuk platform itu. CI juga
 menjalankan job seed macOS dan Windows dengan bukti yang sama
 (Windows lewat `gcc` MinGW-w64 di runner, menghasilkan
-`gw.exe` polos); bukti Windows masih runner-pending sampai
-hijau pertamanya, dan arsip self-host macOS belum diterbitkan
+`gw.exe` polos); bukti Windows lulus hijau pertamanya di
+2.1.8, dan arsip self-host macOS belum diterbitkan
 (lihat `selfhost/seed/README.md` dan `selfhost/WINDOWS.md`).
 `gw` self-host bukan pengganti langsung `gw` Rust
 (checker/emitter subset; nama perintah `emit`/`emit-wasm`), dan
@@ -357,8 +358,9 @@ mesinmu: `python3 benchmark/perf.py --runs 15 --timeout 20`.
 
 Versi 2.1.8 adalah rilis awal untuk program CLI kecil. Binary
 `gw` jadi terbit untuk Android arm64, Linux x86-64 (platform
-acuan), Linux arm64, dan macOS arm64; build Windows dan 32-bit
-belum diterbitkan, seperti dijelaskan di bagian Instalasi.
+acuan), Linux arm64, macOS arm64, dan Windows x86-64
+(self-host); build 32-bit belum diterbitkan, seperti
+dijelaskan di bagian Instalasi.
 Batasan di bawah ini berlaku sekarang dan disengaja; semuanya ditulis
 apa adanya supaya kamu bisa menilai cocok tidaknya bahasa ini.
 

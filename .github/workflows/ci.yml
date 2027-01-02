@@ -466,9 +466,8 @@ jobs:
   # TinyCC Windows payload is not a drop-in), so
   # --no-payload is explicit and build/run at use time
   # need a system cc beside the user, MinGW gcc by
-  # default. Added before any Windows runner had verified
-  # it: runner-pending until this job's first green run,
-  # and the release workflow's windows-x86_64-selfhost
+  # default. First green run in 2.1.8 (run 53274476115);
+  # the release workflow's windows-x86_64-selfhost
   # archive is gated the same way -- packaging follows
   # this proof on the release runner and the release job
   # needs every leg, so a red leg publishes nothing.

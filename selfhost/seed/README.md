@@ -243,8 +243,9 @@ this document should not pretend otherwise:
   needs every leg, so a failing arm64/macOS/Windows leg
   blocks the release instead of publishing an unverified
   archive -- an archive's presence is the runner
-  evidence, and until the first such release those seed
-  legs stay runner-pending, not claimed. The Rust build
+  evidence. The Windows seed leg passed its first green
+  run in 2.1.8; the macOS seed leg stays runner-pending,
+  not claimed. The Rust build
   remains the stage-0 bootstrap.
 - `gwc` is not a drop-in `gw`: checker, emitter, and Wasm
   stages are the selfhost subsets, and the command surface
